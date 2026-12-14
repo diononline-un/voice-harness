@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en" data-theme="carbon" data-accent="copper">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Voice Harness — UI Shell &amp; Capture Prototype (Issue #4)</title>
+    <meta
+      name="description"
+      content="Throwaway UI-Prototyp für Voice Harness: 3 strukturelle Varianten (Topbar + 3-Zonen-Fokus, Sidebar-Workbench, Studio-Deck) mit OKLCH-Farbthemen."
+    />
+    <meta property="og:title" content="Voice Harness — UI Shell &amp; Capture Prototype" />
+    <meta
+      property="og:description"
+      content="Lokales Spracharchiv mit Krisp-Waveform-Scrubber, Sprecher-Spur, editierbarem Transcript und nicht-destruktiven Polish Outputs."
+    />
+    <meta property="og:image" content="http://127.0.0.1:4188/og-preview-1200x630.svg" />
+    <script>
+      // Resolve theme & accent before first paint (layers/01-color.md)
+      (function () {
+        var p = new URLSearchParams(window.location.search);
+        var th = p.get("theme");
+        var ac = p.get("accent");
+        if (
+          th === "carbon" ||
+          th === "smoke-glass" ||
+          th === "white-glass" ||
+          th === "midnight" ||
+          th === "paper"
+        ) {
+          document.documentElement.setAttribute("data-theme", th);
+        }
+        if (ac === "teal" || ac === "copper" || ac === "cobalt") {
+          document.documentElement.setAttribute("data-accent", ac);
+        }
+      })();
+    </script>
+    <link rel="stylesheet" href="./styles.css" />
+    <style id="user-custom-css"></style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

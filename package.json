@@ -1,0 +1,7 @@
+{
+  "name": "voice-harness-ui-prototype",
+  "private": true,
+  "scripts": {
+    "prototype": "python3 -m http.server 4188 --bind 127.0.0.1 -d prototype"
+  }
+}

@@ -1,0 +1,9 @@
+# Build E1 as a fresh Tauri v2 app, Linux/PipeWire-first and CPU/RAM-first
+
+We are building `voice-harness` E1 as a standalone Tauri v2 application (Rust core, React/TypeScript UI, SQLite with FTS5) rather than forking `cjpais/Handy` directly, while reusing Handy's MIT-licensed building blocks (`transcribe-cpp`, `@handy-computer/models`, GGUF probing/downloading, and BYOK LLM client patterns). Audio capture in E1 targets Linux PipeWire first behind a clean Rust capture trait so per-application streams (Discord, Chrome, Brave) and dual-track mic/app separation work reliably without delaying E1 on macOS/Windows audio drivers. Local transcription and post-recording speaker diarization target CPU and RAM as the first-class baseline (with GPU/Vulkan acceleration optional) so the archive remains usable alongside heavy GPU workloads and on non-dGPU machines.
+
+## Considered Options
+
+- **Forking `cjpais/Handy` UI and state directly**: Rejected because Handy is architected around ephemeral push-to-talk clipboard dictation, whereas `voice-harness` centers on a persistent, searchable multi-area media archive, dual-track/multi-speaker transcripts, and non-destructive post-recording **Polish Profiles**.
+- **Cross-platform per-app audio capture in E1 (Linux + macOS + Windows simultaneously)**: Rejected for E1 because Linux PipeWire, macOS ScreenCaptureKit/CoreAudio taps, and Windows WASAPI process loopback have fundamentally different models; hiding PipeWire behind a Rust trait delivers full value now without locking out future OS adapters.
+- **GPU-mandatory local inference**: Rejected because speech models in the 0.2B–2B GGUF class run comfortably in CPU/RAM for post-recording workflows, avoiding VRAM contention with games or local LLMs while keeping Vulkan acceleration available as an opt-in boost.

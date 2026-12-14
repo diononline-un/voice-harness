@@ -42,6 +42,10 @@ _Avoid_: Call recording, group recording
 The time-aligned, speaker-attributed, user-editable text of a **Capture**; acts as the historical source of truth and is never overwritten by a **Polish Profile**.
 _Avoid_: Raw output, dictation
 
+**Editor Note**:
+A user-authored annotation attached to a time block of a **Transcript**, kept visually distinct from the spoken words and passed as high-priority author intent into **Polish Profiles**.
+_Avoid_: Comment, inline edit
+
 **Polish Profile**:
 A named post-processing configuration that defines how a **Transcript** is transformed or analyzed into a **Polish Output**.
 _Avoid_: Filter, prompt
@@ -53,3 +57,7 @@ _Avoid_: Polished transcript
 **Harness Memory**:
 Persistent **Workspace**-scoped knowledge — including custom vocabulary, recurring transcription corrections, and linked project or personal context — that informs **Polish Profiles** and post-recording correction across **Captures**.
 _Avoid_: System prompt, chat memory, dictionary
+
+**Memory Card**:
+A flashcard review item surfaced through the companion indicator when **Harness Memory** detects an uncertain proper noun or recurring phonetic near-miss, letting the user confirm a vocabulary mapping and optionally self-heal matching **Transcripts**.
+_Avoid_: Spellcheck popup, correction modal

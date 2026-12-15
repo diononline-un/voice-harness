@@ -10,6 +10,7 @@ import {
 import { RightHorizonPane } from "./components/RightHorizonPane";
 import { SearchModal } from "./components/SearchModal";
 import { TelemetryStatusBar } from "./components/TelemetryStatusBar";
+import { TranscriptionEngineModal } from "./components/TranscriptionEngineModal";
 import { vhIpc, type VhIpcClient } from "./lib/ipc";
 import type {
   AppearanceState,
@@ -133,6 +134,7 @@ export function App({
   );
   const [isSearchModalOpen, setIsSearchModalOpen] = useState<boolean>(false);
   const [isExportModalOpen, setIsExportModalOpen] = useState<boolean>(false);
+  const [isEngineModalOpen, setIsEngineModalOpen] = useState<boolean>(false);
   const [showImportModal, setShowImportModal] = useState<boolean>(false);
   const [mediaStreamUrl, setMediaStreamUrl] = useState<string | null>(null);
   const [retentionPolicies, setRetentionPolicies] = useState<
@@ -975,6 +977,7 @@ export function App({
             onDismissPolishError={() => setPolishError(null)}
             onOpenPolishModal={(tab) => setPolishModalTab(tab)}
             onManualCleanup={(mode) => void handleManualCleanup(mode)}
+            onOpenEngine={() => setIsEngineModalOpen(true)}
           />
 
           <RightHorizonPane
@@ -1006,7 +1009,23 @@ export function App({
         />
       )}
 
-      <TelemetryStatusBar telemetry={telemetry} />
+      <TelemetryStatusBar
+        telemetry={telemetry}
+        onOpenEngine={() => setIsEngineModalOpen(true)}
+      />
+
+      <TranscriptionEngineModal
+        isOpen={isEngineModalOpen}
+        workspaceId={activeWorkspaceId}
+        workspaceName={activeWorkspace?.name ?? "Workspace"}
+        activeCapture={activeCapture}
+        client={client}
+        onClose={() => setIsEngineModalOpen(false)}
+        onTranscriptionCompleted={(updatedCap, updatedTelem) => {
+          setActiveCapture(updatedCap);
+          setTelemetry(updatedTelem);
+        }}
+      />
 
       <SearchModal
         isOpen={isSearchModalOpen}

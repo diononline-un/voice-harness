@@ -13,12 +13,14 @@ vh-core = { path = "crates/vh-core" }
 async-trait = "0.1"
 chrono = { version = "0.4", features = ["serde"] }
 getrandom = "0.3"
+libc = "0.2"
 notify = "6.1"
 rubato = "0.16"
 rusqlite = { version = "0.32", features = ["bundled"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+sha2 = "0.11"
 symphonia = { version = "0.5.5", features = ["aac", "alac", "isomp4", "mkv", "mp3", "ogg", "pcm", "vorbis", "wav", "flac"] }
 symphonia-adapter-libopus = { version = "0.2.9", default-features = false }
 tempfile = "3.13"

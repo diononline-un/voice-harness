@@ -9,14 +9,21 @@ import {
   type CaptureFilter,
   type CaptureKind,
   type CaptureSummary,
+  type CloudProviderKeyStatus,
+  type CloudSttProvider,
   type ConfigureLlmProviderInput,
   type CreatePolishProfileInput,
   type DateGroup,
+  type DiscoveredSpeechModel,
+  type EnqueueTranscriptionInput,
   type ExportedCaptureFiles,
   type ExtractedPolishTask,
   type GroupedArchiveView,
+  type HardwareProfile,
+  type HardwareTierRecommendation,
   type IngestMediaRequest,
   type IngestMediaResult,
+  type JobProcessOutcome,
   type LlmProviderStatus,
   type LlmSettingsSnapshot,
   type ManualCleanupMode,
@@ -24,6 +31,7 @@ import {
   type MediaProbeResult,
   type MediaStorageKind,
   type MediaType,
+  type ModelDownloadProgress,
   type PolishOutputSummary,
   type PolishProfileSummary,
   type ProbedAudioTrack,
@@ -33,7 +41,11 @@ import {
   type SearchHit,
   type SplitTranscriptBlocks,
   type TaskItem,
+  type TelemetrySnapshot,
   type TranscriptBlock,
+  type TranscriptionEngineSnapshot,
+  type TranscriptionJobSummary,
+  type TranscriptionTargetSelection,
   type UpcomingCalendarEvent,
   type UpcomingCalendarSnapshot,
   type UpdateAppearanceInput,
@@ -150,6 +162,30 @@ export interface VhIpcClient {
   ): Promise<PolishProfileSummary>;
   deletePolishProfile(profileId: string): Promise<void>;
   runPolishProfile(request: RunPolishRequest): Promise<RunPolishResult>;
+  getTranscriptionEngineSnapshot(
+    workspaceId: string,
+    captureId?: string | null
+  ): Promise<TranscriptionEngineSnapshot>;
+  setWorkspaceTranscriptionSelection(
+    workspaceId: string,
+    selection: TranscriptionTargetSelection
+  ): Promise<TranscriptionTargetSelection>;
+  setCaptureTranscriptionOverride(
+    captureId: string,
+    selection: TranscriptionTargetSelection | null
+  ): Promise<TranscriptionTargetSelection | null>;
+  setCloudSttApiKey(
+    provider: CloudSttProvider,
+    apiKey: string
+  ): Promise<boolean>;
+  clearCloudSttApiKey(provider: CloudSttProvider): Promise<boolean>;
+  downloadSpeechModel(
+    modelId: string,
+    onProgress?: (progress: ModelDownloadProgress) => void
+  ): Promise<DiscoveredSpeechModel>;
+  enqueueAndRunTranscription(
+    input: EnqueueTranscriptionInput
+  ): Promise<JobProcessOutcome>;
 }
 
 function isTauriRuntime(): boolean {
@@ -396,6 +432,48 @@ function createTauriIpcClient(): VhIpcClient {
       call<void>("delete_polish_profile", { profileId }),
     runPolishProfile: (request) =>
       call<RunPolishResult>("run_polish_profile", { request }),
+    getTranscriptionEngineSnapshot: (workspaceId, captureId) =>
+      call<TranscriptionEngineSnapshot>("get_transcription_engine_snapshot", {
+        workspaceId,
+        captureId: captureId ?? null,
+      }),
+    setWorkspaceTranscriptionSelection: (workspaceId, selection) =>
+      call<TranscriptionTargetSelection>(
+        "set_workspace_transcription_selection",
+        { workspaceId, selection }
+      ),
+    setCaptureTranscriptionOverride: (captureId, selection) =>
+      call<TranscriptionTargetSelection | null>(
+        "set_capture_transcription_override",
+        { captureId, selection }
+      ),
+    setCloudSttApiKey: (provider, apiKey) =>
+      call<boolean>("set_cloud_stt_api_key", { provider, apiKey }),
+    clearCloudSttApiKey: (provider) =>
+      call<boolean>("clear_cloud_stt_api_key", { provider }),
+    downloadSpeechModel: async (modelId, onProgress) => {
+      let unlisten: (() => void) | null = null;
+      if (onProgress) {
+        const { listen } = await import("@tauri-apps/api/event");
+        unlisten = await listen<ModelDownloadProgress>(
+          "vh://model-download-progress",
+          (ev) => {
+            if (ev.payload.modelId === modelId) {
+              onProgress(ev.payload);
+            }
+          }
+        );
+      }
+      try {
+        return await call<DiscoveredSpeechModel>("download_speech_model", {
+          modelId,
+        });
+      } finally {
+        if (unlisten) unlisten();
+      }
+    },
+    enqueueAndRunTranscription: (input) =>
+      call<JobProcessOutcome>("enqueue_and_run_transcription", { input }),
   };
 }
 
@@ -444,6 +522,8 @@ export interface InMemoryVhStore extends VhIpcClient {
   registerMockMediaFixture(path: string, config: MockMediaFixtureConfig): void;
   enqueueMockLlmResponse(fixture: MockLlmResponseFixture): void;
   getRecordedPolishPrompts(): RecordedPolishPromptCall[];
+  setMockHardwareProfile(profile: HardwareProfile): void;
+  setMockRecordingActive(active: boolean): void;
 }
 
 const DEFAULT_MATON_ENDPOINT =
@@ -624,6 +704,32 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
   let mockMatonEvents: MockCalendarFixtureEvent[] = [];
   const mockIcsFeeds = new Map<string, MockCalendarFixtureEvent[]>();
   const cssListeners = new Set<(css: string) => void>();
+  let mockHardwareProfile: HardwareProfile = {
+    cpuModel: "AMD Ryzen 7 7800X3D",
+    logicalCores: 16,
+    availableRamMib: 32_768,
+    totalRamMib: 65_536,
+    hasAvx2: true,
+    hasAvx512: true,
+    hasVulkan: true,
+    vulkanDeviceName: "AMD Radeon (Vulkan)",
+  };
+  let mockRecordingActive = false;
+  let mockModels: DiscoveredSpeechModel[] = [];
+  let workspaceTranscriptionDefaults = new Map<
+    string,
+    TranscriptionTargetSelection
+  >();
+  let captureTranscriptionOverrides = new Map<
+    string,
+    TranscriptionTargetSelection
+  >();
+  let cloudApiKeys = new Map<CloudSttProvider, string>();
+  let transcriptionJobs: TranscriptionJobSummary[] = [];
+  let lastTranscriptionTelemetry: {
+    activeModel: string;
+    cpuRtfLabel: string;
+  } | null = null;
   let idSeq = 100;
 
   function nextId(prefix: string): string {
@@ -1027,6 +1133,23 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       ["ws-studio", defaultPoliciesForWorkspace("ws-studio")],
     ]);
     mockMediaFixtures.clear();
+    mockRecordingActive = false;
+    mockHardwareProfile = {
+      cpuModel: "AMD Ryzen 7 7800X3D",
+      logicalCores: 16,
+      availableRamMib: 32_768,
+      totalRamMib: 65_536,
+      hasAvx2: true,
+      hasAvx512: true,
+      hasVulkan: true,
+      vulkanDeviceName: "AMD Radeon (Vulkan)",
+    };
+    mockModels = buildDefaultInMemorySpeechModels();
+    workspaceTranscriptionDefaults = new Map();
+    captureTranscriptionOverrides = new Map();
+    cloudApiKeys = new Map();
+    transcriptionJobs = [];
+    lastTranscriptionTelemetry = null;
 
     captures = [
       {
@@ -1598,11 +1721,6 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       ? structuredClone(captures.find((c) => c.id === firstId) ?? null)
       : null;
 
-    const totalPolishTokens = captures
-      .filter((c) => c.workspaceId === activeWorkspaceId)
-      .flatMap((c) => c.polishOutputs)
-      .reduce((acc, p) => acc + p.tokensUsed, 0);
-
     return {
       workspaces: structuredClone(workspaces),
       activeWorkspaceId,
@@ -1641,15 +1759,10 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
           defaultSubArea: "Professional",
         },
       ],
-      telemetry: {
-        activeModel:
-          activeCapture?.asrModel ?? "cohere-transcribe-2.0 · Q8_0 (CPU)",
-        cpuRtfLabel: "CPU 38x RTF · 612 MiB",
-        sessionPolishTokens: totalPolishTokens,
-        vocabTermCount: 5,
-        contextSourceCount: 2,
-        pendingMemoryCards: 0,
-      },
+      telemetry: buildInMemoryTelemetry(
+        activeWorkspaceId,
+        activeCapture?.asrModel ?? null
+      ),
     };
   }
 
@@ -1672,6 +1785,12 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       events: MockCalendarFixtureEvent[]
     ) {
       mockIcsFeeds.set(endpointOrPath.trim(), [...events]);
+    },
+    setMockHardwareProfile(profile: HardwareProfile) {
+      mockHardwareProfile = structuredClone(profile);
+    },
+    setMockRecordingActive(active: boolean) {
+      mockRecordingActive = active;
     },
     bootstrapWorkbench: buildBootstrap,
     listWorkspaces: async () => {
@@ -3174,7 +3293,225 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
         sessionPolishTokens,
       });
     },
+    getTranscriptionEngineSnapshot: async (workspaceId, captureId) => {
+      const wsDefault =
+        workspaceTranscriptionDefaults.get(workspaceId) ??
+        defaultTranscriptionSelection();
+      const capOverride = captureId
+        ? captureTranscriptionOverrides.get(captureId) ?? null
+        : null;
+      const cloudProviders: CloudProviderKeyStatus[] = (
+        ["groq_whisper", "openai_audio", "deepgram"] as const
+      ).map((prov) => ({
+        provider: prov,
+        label: cloudProviderDisplayLabel(prov),
+        secretKeyName: cloudProviderSecretName(prov),
+        hasApiKey: Boolean(cloudApiKeys.get(prov)),
+        defaultModel: cloudProviderDefaultModel(prov),
+      }));
+      const wsJobs = transcriptionJobs.filter(
+        (j) => !j.workspaceId || j.workspaceId === workspaceId
+      );
+      return structuredClone({
+        workspaceId,
+        captureId: captureId ?? null,
+        hardware: gradeInMemoryHardware(mockHardwareProfile),
+        models: mockModels,
+        workspaceDefault: wsDefault,
+        captureOverride: capOverride,
+        cloudProviders,
+        jobs: wsJobs,
+        isRecordingActive: mockRecordingActive,
+        activeRunningJobs: 0,
+        telemetry: buildInMemoryTelemetry(workspaceId, null),
+      });
+    },
+    setWorkspaceTranscriptionSelection: async (workspaceId, selection) => {
+      const cloned = structuredClone(selection);
+      workspaceTranscriptionDefaults.set(workspaceId, cloned);
+      return structuredClone(cloned);
+    },
+    setCaptureTranscriptionOverride: async (captureId, selection) => {
+      if (selection) {
+        const cloned = structuredClone(selection);
+        captureTranscriptionOverrides.set(captureId, cloned);
+        return structuredClone(cloned);
+      }
+      captureTranscriptionOverrides.delete(captureId);
+      return null;
+    },
+    setCloudSttApiKey: async (provider, apiKey) => {
+      const trimmed = apiKey.trim();
+      if (!trimmed) {
+        throw new Error(`API key for ${provider} cannot be empty`);
+      }
+      cloudApiKeys.set(provider, trimmed);
+      return true;
+    },
+    clearCloudSttApiKey: async (provider) => {
+      cloudApiKeys.delete(provider);
+      return false;
+    },
+    downloadSpeechModel: async (modelId, onProgress) => {
+      const target = mockModels.find((m) => m.id === modelId);
+      if (!target) {
+        throw new Error(`Speech model '${modelId}' not found`);
+      }
+      const totalBytes = Math.round(target.sizeMib * 1024 * 1024);
+      for (const pct of [35, 75, 100]) {
+        onProgress?.({
+          modelId,
+          downloadedBytes: Math.round((totalBytes * pct) / 100),
+          totalBytes,
+          percent: pct,
+        });
+      }
+      target.availability =
+        target.id === "silero-vad-v6.2" ? "bundled" : "ready_downloaded";
+      target.availabilityLabel =
+        target.id === "silero-vad-v6.2" ? "Ready · Bundled" : "Ready · Local";
+      target.localPath = `~/.local/share/voice-harness/models/${target.filename}`;
+      target.ggufVersion = 3;
+      return structuredClone(target);
+    },
+    enqueueAndRunTranscription: async (input) => {
+      const cap = captures.find((c) => c.id === input.captureId);
+      if (!cap) {
+        throw new Error(`Capture '${input.captureId}' not found`);
+      }
+      const effectiveSelection =
+        input.overrideSelection ??
+        captureTranscriptionOverrides.get(cap.id) ??
+        workspaceTranscriptionDefaults.get(cap.workspaceId) ??
+        defaultTranscriptionSelection();
+
+      const preferCpuOnly = effectiveSelection.computeTarget === "cpu_only";
+      const modelLabel =
+        effectiveSelection.backendMode === "local_gguf"
+          ? `${effectiveSelection.localModelId} · Q8_0 (${
+              preferCpuOnly ? "CPU" : "Vulkan"
+            })`
+          : `${cloudProviderDisplayLabel(
+              effectiveSelection.cloudProvider
+            )} · ${effectiveSelection.cloudModel}`;
+
+      if (
+        effectiveSelection.backendMode === "cloud_stt" &&
+        !cloudApiKeys.get(effectiveSelection.cloudProvider)
+      ) {
+        throw new Error(
+          `${cloudProviderSecretName(
+            effectiveSelection.cloudProvider
+          )} is not configured for ${cloudProviderDisplayLabel(
+            effectiveSelection.cloudProvider
+          )}`
+        );
+      }
+
+      const nowIso = "2026-12-15T16:30:00Z";
+      const job: TranscriptionJobSummary = {
+        id: nextId("job"),
+        workspaceId: cap.workspaceId,
+        captureId: cap.id,
+        captureTitle: cap.title,
+        status: "queued",
+        backendMode: effectiveSelection.backendMode,
+        modelLabel,
+        preferCpuOnly,
+        rtfX: null,
+        peakRssMib: null,
+        errorMessage: null,
+        attempts: 0,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      transcriptionJobs.unshift(job);
+
+      if (mockRecordingActive) {
+        return { outcome: "yieldedToRecording" };
+      }
+
+      const rtfX =
+        effectiveSelection.backendMode === "cloud_stt"
+          ? 46.8
+          : preferCpuOnly
+            ? 34.2
+            : 52.4;
+      const peakRssMib =
+        effectiveSelection.backendMode === "cloud_stt"
+          ? 64
+          : effectiveSelection.localModelId === "cohere-transcribe-2.0"
+            ? 2480
+            : effectiveSelection.localModelId === "cohere-transcribe-2.0-nano"
+              ? 640
+              : 684;
+
+      job.status = "succeeded";
+      job.attempts = 1;
+      job.rtfX = rtfX;
+      job.peakRssMib = peakRssMib;
+
+      cap.asrModel = modelLabel;
+      if (cap.blocks.length === 0) {
+        cap.blocks = [
+          {
+            id: nextId("blk"),
+            captureId: cap.id,
+            seq: 0,
+            startMs: 0,
+            endMs: Math.max(4_000, cap.durationMs),
+            speakerId:
+              cap.captureKind === "Capture-Meeting"
+                ? cap.speakers[0]?.id ?? null
+                : null,
+            text: `Transcribed via ${modelLabel} through serial SQLite worker queue.`,
+            editorNote: null,
+          },
+        ];
+      }
+
+      const rtfPrefix =
+        effectiveSelection.backendMode === "cloud_stt"
+          ? "Cloud"
+          : preferCpuOnly
+            ? "CPU"
+            : "Vulkan";
+      lastTranscriptionTelemetry = {
+        activeModel: modelLabel,
+        cpuRtfLabel: `${rtfPrefix} ${rtfX.toFixed(1)}x RTF · ${peakRssMib} MiB`,
+      };
+
+      const telemetry = buildInMemoryTelemetry(cap.workspaceId, cap.asrModel);
+      return structuredClone({
+        outcome: "processed" as const,
+        job,
+        capture: cap,
+        telemetry,
+      });
+    },
   };
+
+  function buildInMemoryTelemetry(
+    workspaceId: string,
+    activeModelOverride: string | null
+  ): TelemetrySnapshot {
+    const totalPolishTokens = captures
+      .filter((c) => c.workspaceId === workspaceId)
+      .flatMap((c) => c.polishOutputs)
+      .reduce((acc, p) => acc + p.tokensUsed, 0);
+    return {
+      activeModel:
+        activeModelOverride ??
+        lastTranscriptionTelemetry?.activeModel ??
+        "cohere-transcribe-2.0 · Q8_0 (CPU)",
+      cpuRtfLabel:
+        lastTranscriptionTelemetry?.cpuRtfLabel ?? "CPU 38x RTF · 612 MiB",
+      sessionPolishTokens: totalPolishTokens,
+      vocabTermCount: 5,
+      contextSourceCount: 2,
+      pendingMemoryCards: 0,
+    };
+  }
 
   async function defaultProbeHelper(path: string): Promise<MediaProbeResult> {
     const trimmed = path.trim();
@@ -3207,8 +3544,208 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
   }
 }
 
+function defaultTranscriptionSelection(): TranscriptionTargetSelection {
+  return {
+    backendMode: "local_gguf",
+    localModelId: "parakeet-ultra-Q8_0",
+    computeTarget: "cpu_only",
+    cloudProvider: "groq_whisper",
+    cloudModel: "whisper-large-v3-turbo",
+    languageHint: null,
+  };
+}
+
+function cloudProviderDisplayLabel(provider: CloudSttProvider): string {
+  if (provider === "groq_whisper") return "Groq Whisper";
+  if (provider === "openai_audio") return "OpenAI Audio";
+  return "Deepgram";
+}
+
+function cloudProviderSecretName(provider: CloudSttProvider): string {
+  if (provider === "groq_whisper") return "GROQ_API_KEY";
+  if (provider === "openai_audio") return "OPENAI_API_KEY";
+  return "DEEPGRAM_API_KEY";
+}
+
+function cloudProviderDefaultModel(provider: CloudSttProvider): string {
+  if (provider === "groq_whisper") return "whisper-large-v3-turbo";
+  if (provider === "openai_audio") return "whisper-1";
+  return "nova-3";
+}
+
+function buildDefaultInMemorySpeechModels(): DiscoveredSpeechModel[] {
+  return [
+    {
+      id: "silero-vad-v6.2",
+      displayName: "Silero VAD v6.2",
+      role: "vad",
+      quantization: "F32",
+      filename: "silero-vad-v6.2-F32.gguf",
+      sizeMib: 1.2,
+      license: "MIT",
+      supportsWordTimestamps: false,
+      hfRepo: "handy-computer/silero-vad-v6.2-gguf",
+      hfRevision: "main",
+      downloadUrl:
+        "https://huggingface.co/handy-computer/silero-vad-v6.2-gguf/resolve/main/silero-vad-v6.2-F32.gguf",
+      expectedSha256: null,
+      availability: "bundled",
+      availabilityLabel: "Ready · Bundled",
+      localPath: "~/.local/share/voice-harness/models/silero-vad-v6.2.gguf",
+      ggufVersion: 3,
+    },
+    {
+      id: "parakeet-ultra-Q8_0",
+      displayName: "Parakeet Ultra",
+      role: "asr",
+      quantization: "Q8_0",
+      filename: "parakeet-ultra-Q8_0.gguf",
+      sizeMib: 706.1,
+      license: "CC-BY-4.0",
+      supportsWordTimestamps: true,
+      hfRepo: "handy-computer/parakeet-ultra-gguf",
+      hfRevision: "main",
+      downloadUrl:
+        "https://huggingface.co/handy-computer/parakeet-ultra-gguf/resolve/main/parakeet-ultra-Q8_0.gguf",
+      expectedSha256: null,
+      availability: "ready_shared_handy",
+      availabilityLabel: "Ready · Shared cache",
+      localPath:
+        "~/.local/share/com.pais.handy/models/parakeet-ultra-Q8_0.gguf",
+      ggufVersion: 3,
+    },
+    {
+      id: "cohere-transcribe-2.0-nano",
+      displayName: "Cohere Transcribe 2.0 Nano",
+      role: "asr",
+      quantization: "Q8_0",
+      filename: "cohere-transcribe-2.0-nano-Q8_0.gguf",
+      sizeMib: 503.3,
+      license: "Apache-2.0",
+      supportsWordTimestamps: true,
+      hfRepo: "handy-computer/cohere-transcribe-2.0-nano-gguf",
+      hfRevision: "main",
+      downloadUrl:
+        "https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/main/cohere-transcribe-2.0-nano-Q8_0.gguf",
+      expectedSha256: null,
+      availability: "ready_shared_hf",
+      availabilityLabel: "Ready · Shared cache",
+      localPath:
+        "~/.cache/huggingface/hub/models--handy-computer--cohere-transcribe-2.0-nano-gguf/snapshots/main/cohere-transcribe-2.0-nano-Q8_0.gguf",
+      ggufVersion: 3,
+    },
+    {
+      id: "cohere-transcribe-2.0",
+      displayName: "Cohere Transcribe 2.0",
+      role: "asr",
+      quantization: "Q8_0",
+      filename: "cohere-transcribe-2.0-Q8_0.gguf",
+      sizeMib: 2243.4,
+      license: "Apache-2.0",
+      supportsWordTimestamps: true,
+      hfRepo: "handy-computer/cohere-transcribe-2.0-gguf",
+      hfRevision: "main",
+      downloadUrl:
+        "https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/resolve/main/cohere-transcribe-2.0-Q8_0.gguf",
+      expectedSha256: null,
+      availability: "downloadable",
+      availabilityLabel: "Download",
+      localPath: null,
+      ggufVersion: null,
+    },
+    {
+      id: "Nemotron-3-Diarization",
+      displayName: "Nemotron 3 Diarization",
+      role: "diarize",
+      quantization: "Q8_0",
+      filename: "Nemotron-3-Diarization-Q8_0.gguf",
+      sizeMib: 104.0,
+      license: "OpenMDW-1.1",
+      supportsWordTimestamps: false,
+      hfRepo: "handy-computer/Nemotron-3-Diarization-gguf",
+      hfRevision: "main",
+      downloadUrl:
+        "https://huggingface.co/handy-computer/Nemotron-3-Diarization-gguf/resolve/main/Nemotron-3-Diarization-Q8_0.gguf",
+      expectedSha256: null,
+      availability: "downloadable",
+      availabilityLabel: "Download",
+      localPath: null,
+      ggufVersion: null,
+    },
+    {
+      id: "whisper-large-v3-turbo",
+      displayName: "Whisper Large v3 Turbo",
+      role: "asr",
+      quantization: "Q8_0",
+      filename: "whisper-large-v3-turbo-Q8_0.gguf",
+      sizeMib: 845.3,
+      license: "MIT",
+      supportsWordTimestamps: false,
+      hfRepo: "handy-computer/whisper-large-v3-turbo-gguf",
+      hfRevision: "main",
+      downloadUrl:
+        "https://huggingface.co/handy-computer/whisper-large-v3-turbo-gguf/resolve/main/whisper-large-v3-turbo-Q8_0.gguf",
+      expectedSha256: null,
+      availability: "downloadable",
+      availabilityLabel: "Download",
+      localPath: null,
+      ggufVersion: null,
+    },
+  ];
+}
+
+function gradeInMemoryHardware(
+  profile: HardwareProfile
+): HardwareTierRecommendation {
+  const hasVector = profile.hasAvx2 || profile.hasAvx512;
+  if (profile.availableRamMib < 8_192 || !hasVector) {
+    return {
+      tier: "Class A",
+      headline: "Class A · Cloud STT or compact Nano Q8_0",
+      rationale: `${profile.availableRamMib} MiB free RAM · Cloud STT or cohere-transcribe-2.0-nano Q8_0 (503 MiB) recommended`,
+      prefersCloudStt: true,
+      recommendedAsrModelId: "cohere-transcribe-2.0-nano",
+      alternativeAsrModelIds: [],
+      recommendedDiarizerModelId: null,
+      recommendedCloudProviders: ["groq_whisper", "openai_audio", "deepgram"],
+      profile: structuredClone(profile),
+    };
+  }
+  if (
+    profile.availableRamMib >= 16_384 &&
+    (profile.hasAvx512 || profile.hasVulkan)
+  ) {
+    return {
+      tier: "Class C",
+      headline: "Class C · High-headroom CPU/RAM & 2B offline Q8_0",
+      rationale: `${profile.availableRamMib} MiB free RAM · parakeet-ultra-Q8_0 + cohere-transcribe-2.0 (2,243 MiB) + Nemotron-3-Diarization`,
+      prefersCloudStt: false,
+      recommendedAsrModelId: "parakeet-ultra-Q8_0",
+      alternativeAsrModelIds: [
+        "cohere-transcribe-2.0",
+        "cohere-transcribe-2.0-nano",
+      ],
+      recommendedDiarizerModelId: "Nemotron-3-Diarization",
+      recommendedCloudProviders: ["groq_whisper", "openai_audio", "deepgram"],
+      profile: structuredClone(profile),
+    };
+  }
+  return {
+    tier: "Class B",
+    headline: "Class B · Balanced AVX2 CPU/RAM local Q8_0",
+    rationale: `${profile.availableRamMib} MiB free RAM with AVX2 · parakeet-ultra-Q8_0 (706 MiB) + Nemotron-3-Diarization (104 MiB)`,
+    prefersCloudStt: false,
+    recommendedAsrModelId: "parakeet-ultra-Q8_0",
+    alternativeAsrModelIds: ["cohere-transcribe-2.0-nano"],
+    recommendedDiarizerModelId: "Nemotron-3-Diarization",
+    recommendedCloudProviders: ["groq_whisper", "openai_audio", "deepgram"],
+    profile: structuredClone(profile),
+  };
+}
+
 export const defaultInMemoryIpc = createInMemoryIpcClient();
 
 export const vhIpc: VhIpcClient = isTauriRuntime()
   ? createTauriIpcClient()
   : defaultInMemoryIpc;
+

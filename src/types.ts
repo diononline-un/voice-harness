@@ -524,3 +524,144 @@ export interface ManualCleanupOutcome {
 }
 
 export const LINK_IN_PLACE_THRESHOLD_BYTES = 100 * 1024 * 1024;
+
+export type SpeechModelRole = "asr" | "diarize" | "vad";
+
+export type ModelAvailability =
+  | "bundled"
+  | "ready_shared_handy"
+  | "ready_shared_hf"
+  | "ready_downloaded"
+  | "downloadable";
+
+export interface DiscoveredSpeechModel {
+  id: string;
+  displayName: string;
+  role: SpeechModelRole;
+  quantization: string;
+  filename: string;
+  sizeMib: number;
+  license: string;
+  supportsWordTimestamps: boolean;
+  hfRepo: string;
+  hfRevision: string;
+  downloadUrl: string;
+  expectedSha256: string | null;
+  availability: ModelAvailability;
+  availabilityLabel: string;
+  localPath: string | null;
+  ggufVersion: number | null;
+}
+
+export interface ModelDownloadProgress {
+  modelId: string;
+  downloadedBytes: number;
+  totalBytes: number | null;
+  percent: number;
+}
+
+export type CloudSttProvider = "groq_whisper" | "openai_audio" | "deepgram";
+
+export type HardwareTier = "Class A" | "Class B" | "Class C";
+
+export interface HardwareProfile {
+  cpuModel: string;
+  logicalCores: number;
+  availableRamMib: number;
+  totalRamMib: number;
+  hasAvx2: boolean;
+  hasAvx512: boolean;
+  hasVulkan: boolean;
+  vulkanDeviceName: string | null;
+}
+
+export interface HardwareTierRecommendation {
+  tier: HardwareTier;
+  headline: string;
+  rationale: string;
+  prefersCloudStt: boolean;
+  recommendedAsrModelId: string;
+  alternativeAsrModelIds: string[];
+  recommendedDiarizerModelId: string | null;
+  recommendedCloudProviders: CloudSttProvider[];
+  profile: HardwareProfile;
+}
+
+export type TranscriptionBackendMode = "local_gguf" | "cloud_stt";
+
+export type LocalComputeTarget = "cpu_only" | "vulkan";
+
+export interface TranscriptionTargetSelection {
+  backendMode: TranscriptionBackendMode;
+  localModelId: string;
+  computeTarget: LocalComputeTarget;
+  cloudProvider: CloudSttProvider;
+  cloudModel: string;
+  languageHint: string | null;
+}
+
+export interface CloudProviderKeyStatus {
+  provider: CloudSttProvider;
+  label: string;
+  secretKeyName: string;
+  hasApiKey: boolean;
+  defaultModel: string;
+}
+
+export type TranscriptionJobStatus =
+  | "queued"
+  | "running"
+  | "succeeded"
+  | "failed"
+  | "cancelled";
+
+export interface TranscriptionJobSummary {
+  id: string;
+  workspaceId: string | null;
+  captureId: string;
+  captureTitle: string;
+  status: TranscriptionJobStatus;
+  backendMode: TranscriptionBackendMode;
+  modelLabel: string;
+  preferCpuOnly: boolean;
+  rtfX: number | null;
+  peakRssMib: number | null;
+  errorMessage: string | null;
+  attempts: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EnqueueTranscriptionInput {
+  captureId: string;
+  micScratchWavPath?: string | null;
+  appScratchWavPath?: string | null;
+  overrideSelection?: TranscriptionTargetSelection | null;
+  vocabularyHints?: string[];
+  priority?: number;
+}
+
+export type JobProcessOutcome =
+  | { outcome: "emptyQueue" }
+  | { outcome: "yieldedToRecording" }
+  | {
+      outcome: "processed";
+      job: TranscriptionJobSummary;
+      capture: CaptureDetail;
+      telemetry: TelemetrySnapshot;
+    };
+
+export interface TranscriptionEngineSnapshot {
+  workspaceId: string;
+  captureId: string | null;
+  hardware: HardwareTierRecommendation;
+  models: DiscoveredSpeechModel[];
+  workspaceDefault: TranscriptionTargetSelection;
+  captureOverride: TranscriptionTargetSelection | null;
+  cloudProviders: CloudProviderKeyStatus[];
+  jobs: TranscriptionJobSummary[];
+  isRecordingActive: boolean;
+  activeRunningJobs: number;
+  telemetry: TelemetrySnapshot;
+}
+

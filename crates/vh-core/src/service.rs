@@ -22,6 +22,7 @@ use crate::theme::{
 };
 use crate::traits::SecretStore;
 use crate::transcript::{interpolate_word_anchors, parse_or_interpolate_words};
+use crate::transcription::TranscriptionRuntimeState;
 
 #[derive(Clone)]
 pub struct VhService {
@@ -30,6 +31,7 @@ pub struct VhService {
     media_dir: PathBuf,
     scratch_dir: PathBuf,
     secret_store: Arc<dyn SecretStore>,
+    pub(crate) transcription_runtime: Arc<TranscriptionRuntimeState>,
 }
 
 impl VhService {
@@ -66,6 +68,7 @@ impl VhService {
             media_dir,
             scratch_dir,
             secret_store: Arc::new(crate::secrets::SystemSecretStore::new()),
+            transcription_runtime: Arc::new(TranscriptionRuntimeState::default()),
         })
     }
 
@@ -1155,12 +1158,20 @@ impl VhService {
             params![workspace_id],
             |r| r.get(0),
         )?;
+        drop(conn);
+
+        let last_tx = self.latest_transcription_telemetry();
+        let resolved_model = active_model
+            .map(str::to_string)
+            .or_else(|| last_tx.as_ref().map(|t| t.active_model.clone()))
+            .unwrap_or_else(|| "cohere-transcribe-2.0 · Q8_0 (CPU)".to_string());
+        let resolved_rtf = last_tx
+            .map(|t| t.cpu_rtf_label)
+            .unwrap_or_else(|| "CPU 38x RTF · 612 MiB".to_string());
 
         Ok(TelemetrySnapshot {
-            active_model: active_model
-                .unwrap_or("cohere-transcribe-2.0 · Q8_0 (CPU)")
-                .to_string(),
-            cpu_rtf_label: "CPU 38x RTF · 612 MiB".to_string(),
+            active_model: resolved_model,
+            cpu_rtf_label: resolved_rtf,
             session_polish_tokens,
             vocab_term_count: vocab_term_count as usize,
             context_source_count: context_source_count as usize,

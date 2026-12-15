@@ -14,6 +14,7 @@ pub mod service;
 pub mod theme;
 pub mod traits;
 pub mod transcript;
+pub mod transcription;
 
 pub use error::{VhError, VhResult};
 pub use service::VhService;

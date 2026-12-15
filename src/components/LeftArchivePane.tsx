@@ -4,16 +4,20 @@ import {
   MEETINGS_SUB_AREAS,
   PRIMARY_AREAS,
   type AppearanceState,
+  type Area,
+  type AreaRetentionPolicy,
   type CaptureSummary,
   type CompanionEngineState,
   type GroupedArchiveView,
   type PrimaryBucket,
+  type RetentionSweepReport,
   type UpdateAppearanceInput,
   type WorkspaceSummary,
 } from "../types";
 import { AppearancePopover } from "./AppearancePopover";
 import { CompanionSeal } from "./CompanionSeal";
 import { Icon } from "./Icons";
+import { RetentionPopover } from "./RetentionPopover";
 
 export interface LeftArchivePaneProps {
   workspaces: WorkspaceSummary[];
@@ -22,8 +26,16 @@ export interface LeftArchivePaneProps {
   onCreateWorkspace: (name: string) => void;
   appearance: AppearanceState;
   onUpdateAppearance: (update: UpdateAppearanceInput) => void;
+  retentionPolicies: AreaRetentionPolicy[];
+  onUpdateRetentionPolicy: (
+    area: Area,
+    retainDays: number | null,
+    enabled: boolean
+  ) => Promise<void>;
+  onRunRetentionSweep: () => Promise<RetentionSweepReport>;
   engineState: CompanionEngineState;
   pendingMemoryCards: number;
+  onImportClick: () => void;
   onRecordClick: () => void;
   searchQuery: string;
   onSearchChange: (q: string) => void;
@@ -73,8 +85,12 @@ export function LeftArchivePane({
   onCreateWorkspace,
   appearance,
   onUpdateAppearance,
+  retentionPolicies,
+  onUpdateRetentionPolicy,
+  onRunRetentionSweep,
   engineState,
   pendingMemoryCards,
+  onImportClick,
   onRecordClick,
   searchQuery,
   onSearchChange,
@@ -91,6 +107,7 @@ export function LeftArchivePane({
   onSelectCapture,
 }: LeftArchivePaneProps): React.ReactElement {
   const [showAppearance, setShowAppearance] = useState(false);
+  const [showRetention, setShowRetention] = useState(false);
   const [showNewWorkspace, setShowNewWorkspace] = useState(false);
   const [newWorkspaceName, setNewWorkspaceName] = useState("");
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>(
@@ -159,12 +176,30 @@ export function LeftArchivePane({
           <button
             type="button"
             className="icon-btn"
+            aria-pressed={showRetention}
+            aria-label="Retention Policies"
+            title="Retention Policies"
+            onClick={() => setShowRetention((v) => !v)}
+          >
+            <Icon name="clock" />
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
             aria-pressed={showAppearance}
             aria-label="Appearance and custom CSS"
             title="Appearance and custom CSS"
             onClick={() => setShowAppearance((v) => !v)}
           >
             <Icon name="sliders" />
+          </button>
+          <button
+            type="button"
+            className="btn"
+            onClick={onImportClick}
+          >
+            <Icon name="import" />
+            <span>Import</span>
           </button>
           <button
             type="button"
@@ -198,6 +233,14 @@ export function LeftArchivePane({
             Create
           </button>
         </form>
+      )}
+
+      {showRetention && (
+        <RetentionPopover
+          policies={retentionPolicies}
+          onUpdatePolicy={onUpdateRetentionPolicy}
+          onRunSweep={onRunRetentionSweep}
+        />
       )}
 
       {showAppearance && (

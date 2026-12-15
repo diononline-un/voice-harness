@@ -24,16 +24,25 @@ use crate::theme::{
 pub struct VhService {
     conn: Arc<Mutex<Connection>>,
     config_dir: PathBuf,
+    media_dir: PathBuf,
+    scratch_dir: PathBuf,
 }
 
 impl VhService {
     pub fn open(db_path: impl AsRef<Path>, config_dir: impl AsRef<Path>) -> VhResult<Self> {
         let db_path = db_path.as_ref();
-        if let Some(parent) = db_path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
-            }
-        }
+        let data_root = db_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| config_dir.as_ref().to_path_buf());
+        std::fs::create_dir_all(&data_root)?;
+
+        let media_dir = data_root.join("media");
+        let scratch_dir = data_root.join("scratch");
+        std::fs::create_dir_all(&media_dir)?;
+        std::fs::create_dir_all(&scratch_dir)?;
+
         let config_dir = config_dir.as_ref().to_path_buf();
         ensure_theme_css_file(&config_dir)?;
 
@@ -49,6 +58,8 @@ impl VhService {
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             config_dir,
+            media_dir,
+            scratch_dir,
         })
     }
 
@@ -56,7 +67,15 @@ impl VhService {
         &self.config_dir
     }
 
-    fn lock_conn(&self) -> VhResult<std::sync::MutexGuard<'_, Connection>> {
+    pub fn media_dir(&self) -> &Path {
+        &self.media_dir
+    }
+
+    pub fn scratch_dir(&self) -> &Path {
+        &self.scratch_dir
+    }
+
+    pub(crate) fn lock_conn(&self) -> VhResult<std::sync::MutexGuard<'_, Connection>> {
         self.conn
             .lock()
             .map_err(|_| VhError::Concurrency("SQLite connection mutex poisoned".into()))
@@ -343,7 +362,7 @@ impl VhService {
         self.load_capture_detail_in_conn(&conn, capture_id, now)
     }
 
-    fn load_capture_detail_in_conn(
+    pub(crate) fn load_capture_detail_in_conn(
         &self,
         conn: &Connection,
         capture_id: &str,
@@ -1432,7 +1451,7 @@ impl VhService {
     }
 }
 
-fn normalize_optional_str(input: Option<String>) -> Option<String> {
+pub(crate) fn normalize_optional_str(input: Option<String>) -> Option<String> {
     input.and_then(|s| {
         let trimmed = s.trim();
         if trimmed.is_empty() {
@@ -1452,7 +1471,7 @@ pub fn normalize_tag(raw: &str) -> Option<String> {
     }
 }
 
-fn attach_tag_in_conn(
+pub(crate) fn attach_tag_in_conn(
     conn: &Connection,
     workspace_id: &str,
     capture_id: &str,
@@ -1645,7 +1664,7 @@ fn compute_meeting_speakers_and_timeline(
     Ok((speakers, timeline_segments))
 }
 
-fn rebuild_capture_fts(conn: &Connection, capture_id: &str) -> VhResult<()> {
+pub(crate) fn rebuild_capture_fts(conn: &Connection, capture_id: &str) -> VhResult<()> {
     conn.execute(
         "DELETE FROM archive_fts WHERE capture_id = ?1",
         params![capture_id],

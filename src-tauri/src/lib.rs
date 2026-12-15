@@ -83,6 +83,13 @@ pub fn run() {
             commands::list_workspace_open_tasks,
             commands::get_appearance,
             commands::update_appearance,
+            commands::get_media_stream_url,
+            commands::probe_media_file,
+            commands::ingest_media_file,
+            commands::list_retention_policies,
+            commands::update_retention_policy,
+            commands::run_retention_sweep,
+            commands::manual_cleanup_capture,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Voice Harness Tauri application");
@@ -113,7 +120,7 @@ mod tests {
     }
 
     #[test]
-    fn app_state_initializes_headlessly_in_temp_dir() {
+    fn app_state_initializes_headlessly_with_loopback_media_server() {
         let dir = TempDir::new().unwrap();
         let svc =
             VhService::open(dir.path().join("archive.db"), dir.path().join("config")).unwrap();
@@ -123,5 +130,10 @@ mod tests {
             .get_workbench_bootstrap(Utc::now())
             .unwrap();
         assert_eq!(boot.workspaces[0].name, "Engineering");
+        assert!(state.media_server.port() > 0);
+        assert_eq!(state.media_server.session_token().len(), 64);
+        let url = state.media_server.stream_url_for_capture("cap-test");
+        assert!(url.starts_with("http://127.0.0.1:"));
+        assert!(url.ends_with("/cap-test"));
     }
 }

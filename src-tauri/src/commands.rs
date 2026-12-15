@@ -1,23 +1,32 @@
 use chrono::Utc;
 use std::sync::Mutex;
 use tauri::State;
+use vh_core::http_range::BackgroundMediaServer;
+use vh_core::media::{IngestMediaRequest, IngestMediaResult, MediaProbeResult};
 use vh_core::models::{
     AppearanceState, Area, CaptureDetail, CaptureFilter, GroupedArchiveView, NewCaptureInput,
     PolishOutputSummary, TaskItem, TranscriptBlock, UpdateAppearanceInput, WorkbenchBootstrap,
     WorkspaceSummary,
+};
+use vh_core::retention::{
+    AreaRetentionPolicy, ManualCleanupMode, ManualCleanupOutcome, RetentionSweepReport,
 };
 use vh_core::{ThemeWatcherHandle, VhService};
 
 pub struct AppState {
     pub service: VhService,
     pub _theme_watcher: Mutex<Option<ThemeWatcherHandle>>,
+    pub media_server: BackgroundMediaServer,
 }
 
 impl AppState {
     pub fn new(service: VhService, watcher: Option<ThemeWatcherHandle>) -> Self {
+        let media_server = BackgroundMediaServer::start(service.clone())
+            .expect("start loopback 127.0.0.1 HTTP 206 media streaming server");
         Self {
             service,
             _theme_watcher: Mutex::new(watcher),
+            media_server,
         }
     }
 }
@@ -217,4 +226,83 @@ pub fn update_appearance(
     input: UpdateAppearanceInput,
 ) -> Result<AppearanceState, String> {
     state.service.update_appearance(input).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn get_media_stream_url(
+    state: State<'_, AppState>,
+    capture_id: String,
+) -> Result<String, String> {
+    let trimmed = capture_id.trim();
+    if trimmed.is_empty() {
+        return Err("capture_id cannot be empty".into());
+    }
+    Ok(state.media_server.stream_url_for_capture(trimmed))
+}
+
+#[tauri::command]
+pub fn probe_media_file(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<MediaProbeResult, String> {
+    state.service.probe_media(path).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn ingest_media_file(
+    state: State<'_, AppState>,
+    request: IngestMediaRequest,
+) -> Result<IngestMediaResult, String> {
+    state
+        .service
+        .ingest_media(request, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn list_retention_policies(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<Vec<AreaRetentionPolicy>, String> {
+    state
+        .service
+        .list_retention_policies(&workspace_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn update_retention_policy(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    area: Area,
+    retain_days: Option<i64>,
+    enabled: bool,
+) -> Result<AreaRetentionPolicy, String> {
+    state
+        .service
+        .update_retention_policy(&workspace_id, area, retain_days, enabled, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn run_retention_sweep(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<RetentionSweepReport, String> {
+    state
+        .service
+        .run_retention_sweep(&workspace_id, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn manual_cleanup_capture(
+    state: State<'_, AppState>,
+    capture_id: String,
+    mode: ManualCleanupMode,
+) -> Result<ManualCleanupOutcome, String> {
+    state
+        .service
+        .manual_cleanup_capture(&capture_id, mode, Utc::now())
+        .map_err(map_err)
 }

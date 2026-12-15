@@ -9,10 +9,14 @@ description = "Core SQLite archive, domain models, theme canvas watcher, and bou
 [dependencies]
 async-trait.workspace = true
 chrono.workspace = true
+getrandom.workspace = true
 notify.workspace = true
+rubato.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+symphonia.workspace = true
+symphonia-adapter-libopus.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 uuid.workspace = true

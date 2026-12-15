@@ -1,5 +1,8 @@
 pub mod error;
+pub mod http_range;
+pub mod media;
 pub mod models;
+pub mod retention;
 pub mod seed;
 pub mod service;
 pub mod theme;

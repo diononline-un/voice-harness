@@ -256,3 +256,83 @@ export const MEETINGS_SUB_AREAS: ReadonlyArray<MeetingsSubArea> = [
   "Professional",
   "Private",
 ];
+
+export type AudioTrackRole = "mic" | "app" | "mixed" | "ignore";
+
+export interface AudioTrackAssignment {
+  streamIndex: number;
+  role: AudioTrackRole;
+}
+
+export interface ProbedAudioTrack {
+  streamIndex: number;
+  trackId: number;
+  codec: string;
+  channels: number;
+  sampleRateHz: number;
+  label: string | null;
+  suggestedRole: AudioTrackRole;
+}
+
+export interface MediaProbeResult {
+  path: string;
+  fileName: string;
+  extension: string;
+  fileSizeBytes: number;
+  mediaType: MediaType;
+  mimeType: string;
+  durationMs: number;
+  audioTracks: ProbedAudioTrack[];
+  defaultStorageKind: MediaStorageKind;
+  exceedsCopyThreshold: boolean;
+}
+
+export interface IngestMediaRequest {
+  workspaceId: string;
+  sourcePath: string;
+  title?: string | null;
+  area?: Area | null;
+  subArea?: string | null;
+  folder?: string | null;
+  captureKind?: CaptureKind | null;
+  storageKind?: MediaStorageKind | null;
+  trackAssignments: AudioTrackAssignment[];
+  tags: string[];
+  pinned: boolean;
+  recordedAt?: string | null;
+}
+
+export interface IngestMediaResult {
+  capture: CaptureDetail;
+  micScratchWavPath: string;
+  appScratchWavPath: string | null;
+  usedFfmpegFallback: boolean;
+}
+
+export interface AreaRetentionPolicy {
+  workspaceId: string;
+  area: Area;
+  retainDays: number | null;
+  enabled: boolean;
+  updatedAt: string;
+}
+
+export interface RetentionSweepReport {
+  workspaceId: string;
+  cleanedCaptureIds: string[];
+  bytesReclaimed: number;
+}
+
+export type ManualCleanupMode =
+  | "keep_transcript_and_polish_only"
+  | "keep_media_only"
+  | "remove_completely";
+
+export interface ManualCleanupOutcome {
+  captureId: string;
+  mode: ManualCleanupMode;
+  capture: CaptureDetail | null;
+  deletedManagedMediaFile: boolean;
+}
+
+export const LINK_IN_PLACE_THRESHOLD_BYTES = 100 * 1024 * 1024;

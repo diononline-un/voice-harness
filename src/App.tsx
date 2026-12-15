@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { CenterCapturePane } from "./components/CenterCapturePane";
+import { ImportMediaModal } from "./components/ImportMediaModal";
 import { LeftArchivePane } from "./components/LeftArchivePane";
 import { RightHorizonPane } from "./components/RightHorizonPane";
 import { TelemetryStatusBar } from "./components/TelemetryStatusBar";
@@ -7,12 +8,16 @@ import { vhIpc, type VhIpcClient } from "./lib/ipc";
 import type {
   AppearanceState,
   Area,
+  AreaRetentionPolicy,
   CaptureDetail,
   CompanionEngineState,
   GroupedArchiveView,
   HorizonEvent,
+  IngestMediaRequest,
+  ManualCleanupMode,
   PolishProfileSummary,
   PrimaryBucket,
+  RetentionSweepReport,
   TaskItem,
   TelemetrySnapshot,
   UpdateAppearanceInput,
@@ -96,6 +101,11 @@ export function App({
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [isRecording, setIsRecording] = useState<boolean>(false);
   const [isPolishing, setIsPolishing] = useState<boolean>(false);
+  const [showImportModal, setShowImportModal] = useState<boolean>(false);
+  const [mediaStreamUrl, setMediaStreamUrl] = useState<string | null>(null);
+  const [retentionPolicies, setRetentionPolicies] = useState<
+    AreaRetentionPolicy[]
+  >([]);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
 
@@ -115,6 +125,11 @@ export function App({
       setHorizonEvents(boot.horizonEvents);
       setTelemetry(boot.telemetry);
       setCurrentTimeMs(boot.activeCapture?.blocks[0]?.startMs ?? 0);
+      void client
+        .listRetentionPolicies(boot.activeWorkspaceId)
+        .then((policies) => {
+          if (!cancelled) setRetentionPolicies(policies);
+        });
     });
 
     let unlisten: (() => void) | null = null;
@@ -206,9 +221,13 @@ export function App({
     setActiveSubArea("All");
     setActiveTag(null);
     setSearchQuery("");
-    const boot = await client.setActiveWorkspace(workspaceId);
+    const [boot, nextPolicies] = await Promise.all([
+      client.setActiveWorkspace(workspaceId),
+      client.listRetentionPolicies(workspaceId),
+    ]);
     setWorkspaces(boot.workspaces);
     setActiveWorkspaceId(boot.activeWorkspaceId);
+    setRetentionPolicies(nextPolicies);
     setArchive(boot.archive);
     setWorkspaceTags(boot.workspaceTags);
     setActiveCapture(boot.activeCapture);
@@ -216,6 +235,27 @@ export function App({
     setTelemetry(boot.telemetry);
     setCurrentTimeMs(boot.activeCapture?.blocks[0]?.startMs ?? 0);
   }
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!activeCapture || activeCapture.mediaStorageKind === "removed") {
+      setMediaStreamUrl(null);
+      return () => {
+        cancelled = true;
+      };
+    }
+    client
+      .getMediaStreamUrl(activeCapture.id)
+      .then((url) => {
+        if (!cancelled) setMediaStreamUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setMediaStreamUrl(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, activeCapture?.id, activeCapture?.mediaStorageKind]);
 
   async function handleCreateWorkspace(name: string): Promise<void> {
     const created = await client.createWorkspace(name);
@@ -444,6 +484,73 @@ export function App({
     setTelemetry((prev) => ({ ...prev, activeModel: detail.asrModel }));
   }
 
+  async function handleSubmitMediaImport(
+    request: IngestMediaRequest
+  ): Promise<void> {
+    const res = await client.ingestMediaFile(request);
+    const targetBucket: PrimaryBucket =
+      activeBucket === "All" ? "All" : res.capture.area;
+    const targetSub =
+      targetBucket === "Meetings" ? res.capture.subArea ?? "All" : "All";
+    setActiveBucket(targetBucket);
+    setActiveSubArea(targetSub);
+    setActiveTag(null);
+    setSearchQuery("");
+    await refreshArchive(
+      activeWorkspaceId,
+      targetBucket,
+      targetSub,
+      null,
+      "",
+      res.capture.id
+    );
+    setCurrentTimeMs(0);
+    setIsPlaying(false);
+  }
+
+  async function handleUpdateRetentionPolicy(
+    area: Area,
+    retainDays: number | null,
+    enabled: boolean
+  ): Promise<void> {
+    if (!activeWorkspaceId) return;
+    await client.updateRetentionPolicy(
+      activeWorkspaceId,
+      area,
+      retainDays,
+      enabled
+    );
+    const updated = await client.listRetentionPolicies(activeWorkspaceId);
+    setRetentionPolicies(updated);
+  }
+
+  async function handleRunRetentionSweep(): Promise<RetentionSweepReport> {
+    const report = await client.runRetentionSweep(activeWorkspaceId);
+    await refreshArchive(
+      activeWorkspaceId,
+      activeBucket,
+      activeSubArea,
+      activeTag,
+      searchQuery,
+      activeCapture?.id
+    );
+    return report;
+  }
+
+  async function handleManualCleanup(mode: ManualCleanupMode): Promise<void> {
+    if (!activeCapture) return;
+    setIsPlaying(false);
+    const outcome = await client.manualCleanupCapture(activeCapture.id, mode);
+    await refreshArchive(
+      activeWorkspaceId,
+      activeBucket,
+      activeSubArea,
+      activeTag,
+      searchQuery,
+      outcome.capture?.id ?? null
+    );
+  }
+
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent): void {
       const target = e.target as HTMLElement | null;
@@ -494,8 +601,12 @@ export function App({
             onCreateWorkspace={(name) => void handleCreateWorkspace(name)}
             appearance={appearance}
             onUpdateAppearance={(upd) => void handleUpdateAppearance(upd)}
+            retentionPolicies={retentionPolicies}
+            onUpdateRetentionPolicy={handleUpdateRetentionPolicy}
+            onRunRetentionSweep={handleRunRetentionSweep}
             engineState={engineState}
             pendingMemoryCards={pendingCards}
+            onImportClick={() => setShowImportModal(true)}
             onRecordClick={() => void handleRecordQuickCapture()}
             searchQuery={searchQuery}
             onSearchChange={(q) => void handleSearchChange(q)}
@@ -514,6 +625,7 @@ export function App({
 
           <CenterCapturePane
             capture={activeCapture}
+            mediaStreamUrl={mediaStreamUrl}
             currentTimeMs={currentTimeMs}
             isPlaying={isPlaying}
             isPolishing={isPolishing}
@@ -530,6 +642,7 @@ export function App({
               void handleUpdateBlockText(blkId, txt)
             }
             onRunPolish={(profId) => void handleRunPolish(profId)}
+            onManualCleanup={(mode) => void handleManualCleanup(mode)}
           />
 
           <RightHorizonPane
@@ -543,6 +656,15 @@ export function App({
           />
         </div>
       </div>
+
+      {showImportModal && activeWorkspaceId && (
+        <ImportMediaModal
+          workspaceId={activeWorkspaceId}
+          onProbeFile={(p) => client.probeMediaFile(p)}
+          onSubmitImport={handleSubmitMediaImport}
+          onClose={() => setShowImportModal(false)}
+        />
+      )}
 
       <TelemetryStatusBar telemetry={telemetry} />
     </div>

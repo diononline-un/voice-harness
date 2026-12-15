@@ -83,6 +83,12 @@ pub fn run() {
             commands::list_workspace_open_tasks,
             commands::get_appearance,
             commands::update_appearance,
+            commands::list_upcoming_calendar,
+            commands::set_maton_api_key,
+            commands::clear_maton_api_key,
+            commands::upsert_calendar_source,
+            commands::remove_calendar_source,
+            commands::prepare_capture_from_event,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Voice Harness Tauri application");

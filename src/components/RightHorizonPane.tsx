@@ -1,22 +1,45 @@
 import React from "react";
 import { formatDurationMs } from "../lib/ipc";
-import type { CaptureDetail, HorizonEvent, TaskItem } from "../types";
+import type {
+  CaptureDetail,
+  TaskItem,
+  UpcomingCalendarEvent,
+  UpcomingCalendarSnapshot,
+} from "../types";
+import { UpcomingCalendar } from "./UpcomingCalendar";
 
 export interface RightHorizonPaneProps {
-  horizonEvents: HorizonEvent[];
+  upcomingCalendar: UpcomingCalendarSnapshot;
+  isCalendarRefreshing: boolean;
+  onRefreshCalendar: () => void;
+  onSaveMatonKey: (apiKey: string) => Promise<void> | void;
+  onClearMatonKey: () => Promise<void> | void;
+  onAddIcsSource: (
+    provider: "ics_file" | "ics_url",
+    endpointOrPath: string
+  ) => Promise<void> | void;
+  onRemoveCalendarSource: (sourceId: string) => Promise<void> | void;
+  onSelectCalendarEvent: (
+    event: UpcomingCalendarEvent
+  ) => Promise<void> | void;
   activeCapture: CaptureDetail | null;
   workspaceOpenTasks: TaskItem[];
-  onRecordLiveEvent: () => void;
   onToggleTask: (taskId: string, done: boolean) => void;
   onSeekCurrentCaptureMs: (targetMs: number) => void;
   onJumpToCaptureMs: (captureId: string, targetMs: number) => void;
 }
 
 export function RightHorizonPane({
-  horizonEvents,
+  upcomingCalendar,
+  isCalendarRefreshing,
+  onRefreshCalendar,
+  onSaveMatonKey,
+  onClearMatonKey,
+  onAddIcsSource,
+  onRemoveCalendarSource,
+  onSelectCalendarEvent,
   activeCapture,
   workspaceOpenTasks,
-  onRecordLiveEvent,
   onToggleTask,
   onSeekCurrentCaptureMs,
   onJumpToCaptureMs,
@@ -31,40 +54,16 @@ export function RightHorizonPane({
       className="vh-pane-right"
       aria-label="Upcoming schedule and Workspace tasks"
     >
-      <section className="quiet-group" aria-label="Upcoming & Active">
-        <span className="quiet-group-label">Upcoming &amp; Active</span>
-        {horizonEvents.map((ev) => (
-          <div
-            key={ev.id}
-            className={`quiet-meeting-row${ev.isLive ? " is-live" : ""}`}
-          >
-            <div className="field-stack">
-              <span className="meeting-title">{ev.title}</span>
-              <span className="field-label">
-                {ev.isLive ? (
-                  <>
-                    ● {ev.timeLabel} · {ev.sourceHint}
-                  </>
-                ) : (
-                  <>
-                    <span className="mono">{ev.timeLabel}</span> ·{" "}
-                    {ev.sourceHint}
-                  </>
-                )}
-              </span>
-            </div>
-            {ev.isLive && (
-              <button
-                type="button"
-                className="btn"
-                onClick={onRecordLiveEvent}
-              >
-                Capture
-              </button>
-            )}
-          </div>
-        ))}
-      </section>
+      <UpcomingCalendar
+        snapshot={upcomingCalendar}
+        isRefreshing={isCalendarRefreshing}
+        onRefresh={onRefreshCalendar}
+        onSaveMatonKey={onSaveMatonKey}
+        onClearMatonKey={onClearMatonKey}
+        onAddIcsSource={onAddIcsSource}
+        onRemoveSource={onRemoveCalendarSource}
+        onSelectEvent={onSelectCalendarEvent}
+      />
 
       <section className="quiet-group" aria-label="Tasks · This Capture">
         <span className="quiet-group-label">Tasks · This Capture</span>

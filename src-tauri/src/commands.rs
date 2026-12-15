@@ -1,6 +1,9 @@
 use chrono::Utc;
 use std::sync::Mutex;
 use tauri::State;
+use vh_core::calendar::{
+    CalendarSourceConfig, UpcomingCalendarSnapshot, UpsertCalendarSourceInput,
+};
 use vh_core::models::{
     AppearanceState, Area, CaptureDetail, CaptureFilter, GroupedArchiveView, NewCaptureInput,
     PolishOutputSummary, TaskItem, TranscriptBlock, UpdateAppearanceInput, WorkbenchBootstrap,
@@ -217,4 +220,67 @@ pub fn update_appearance(
     input: UpdateAppearanceInput,
 ) -> Result<AppearanceState, String> {
     state.service.update_appearance(input).map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn list_upcoming_calendar(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    force_refresh: Option<bool>,
+) -> Result<UpcomingCalendarSnapshot, String> {
+    state
+        .service
+        .list_upcoming_calendar(&workspace_id, force_refresh.unwrap_or(false), Utc::now())
+        .await
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn set_maton_api_key(state: State<'_, AppState>, api_key: String) -> Result<bool, String> {
+    state
+        .service
+        .set_maton_api_key(&api_key)
+        .map_err(map_err)?;
+    state.service.has_maton_api_key().map_err(map_err)
+}
+
+#[tauri::command]
+pub fn clear_maton_api_key(state: State<'_, AppState>) -> Result<bool, String> {
+    state.service.clear_maton_api_key().map_err(map_err)?;
+    state.service.has_maton_api_key().map_err(map_err)
+}
+
+#[tauri::command]
+pub fn upsert_calendar_source(
+    state: State<'_, AppState>,
+    input: UpsertCalendarSourceInput,
+) -> Result<CalendarSourceConfig, String> {
+    state
+        .service
+        .upsert_calendar_source(input, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn remove_calendar_source(
+    state: State<'_, AppState>,
+    source_id: String,
+) -> Result<(), String> {
+    state
+        .service
+        .remove_calendar_source(&source_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn prepare_capture_from_event(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    event_id_or_title: String,
+    sub_area: Option<String>,
+) -> Result<CaptureDetail, String> {
+    state
+        .service
+        .prepare_capture_from_event(&workspace_id, &event_id_or_title, sub_area, Utc::now())
+        .map_err(map_err)
 }

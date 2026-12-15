@@ -208,6 +208,60 @@ export interface HorizonEvent {
   defaultSubArea: string | null;
 }
 
+export type CalendarProviderKind = "maton_google" | "ics_file" | "ics_url";
+
+export type CalendarSyncState =
+  | "unconfigured"
+  | "synced"
+  | "cached"
+  | "offlineCached";
+
+export interface CalendarSourceConfig {
+  id: string;
+  workspaceId: string;
+  provider: CalendarProviderKind;
+  label: string;
+  endpointOrPath: string;
+  enabled: boolean;
+  lastSyncedAt: string | null;
+  createdAt: string;
+}
+
+export interface UpsertCalendarSourceInput {
+  workspaceId: string;
+  provider: CalendarProviderKind;
+  label?: string | null;
+  endpointOrPath?: string | null;
+  enabled?: boolean | null;
+}
+
+export interface UpcomingCalendarEvent {
+  id: string;
+  sourceId: string | null;
+  sourceProvider: string;
+  sourceLabel: string;
+  externalId: string;
+  title: string;
+  startsAt: string;
+  endsAt: string;
+  dayGroup: string;
+  timeLabel: string;
+  attendees: string[];
+  locationOrUrl: string | null;
+  suggestedArea: Area;
+  suggestedSubArea: string | null;
+}
+
+export interface UpcomingCalendarSnapshot {
+  workspaceId: string;
+  events: UpcomingCalendarEvent[];
+  sources: CalendarSourceConfig[];
+  hasMatonApiKey: boolean;
+  syncState: CalendarSyncState;
+  statusNotice: string | null;
+  lastSyncedAt: string | null;
+}
+
 export interface TelemetrySnapshot {
   activeModel: string;
   cpuRtfLabel: string;

@@ -1,6 +1,8 @@
 import type {
   AppearanceState,
   Area,
+  CalendarProviderKind,
+  CalendarSourceConfig,
   CaptureDetail,
   CaptureFilter,
   CaptureSummary,
@@ -10,7 +12,10 @@ import type {
   PolishProfileSummary,
   TaskItem,
   TranscriptBlock,
+  UpcomingCalendarEvent,
+  UpcomingCalendarSnapshot,
   UpdateAppearanceInput,
+  UpsertCalendarSourceInput,
   WorkbenchBootstrap,
   WorkspaceSummary,
 } from "../types";
@@ -40,6 +45,21 @@ export interface VhIpcClient {
   getAppearance(): Promise<AppearanceState>;
   updateAppearance(input: UpdateAppearanceInput): Promise<AppearanceState>;
   subscribeThemeCss(onCssChanged: (newCss: string) => void): Promise<() => void>;
+  listUpcomingCalendar(
+    workspaceId: string,
+    forceRefresh?: boolean
+  ): Promise<UpcomingCalendarSnapshot>;
+  setMatonApiKey(apiKey: string): Promise<boolean>;
+  clearMatonApiKey(): Promise<boolean>;
+  upsertCalendarSource(
+    input: UpsertCalendarSourceInput
+  ): Promise<CalendarSourceConfig>;
+  removeCalendarSource(sourceId: string): Promise<void>;
+  prepareCaptureFromEvent(
+    workspaceId: string,
+    eventIdOrTitle: string,
+    subArea?: string | null
+  ): Promise<CaptureDetail>;
 }
 
 function isTauriRuntime(): boolean {
@@ -174,6 +194,24 @@ function createTauriIpcClient(): VhIpcClient {
         unlisten();
       };
     },
+    listUpcomingCalendar: (workspaceId, forceRefresh) =>
+      call<UpcomingCalendarSnapshot>("list_upcoming_calendar", {
+        workspaceId,
+        forceRefresh: forceRefresh ?? false,
+      }),
+    setMatonApiKey: (apiKey) =>
+      call<boolean>("set_maton_api_key", { apiKey }),
+    clearMatonApiKey: () => call<boolean>("clear_maton_api_key"),
+    upsertCalendarSource: (input) =>
+      call<CalendarSourceConfig>("upsert_calendar_source", { input }),
+    removeCalendarSource: (sourceId) =>
+      call<void>("remove_calendar_source", { sourceId }),
+    prepareCaptureFromEvent: (workspaceId, eventIdOrTitle, subArea) =>
+      call<CaptureDetail>("prepare_capture_from_event", {
+        workspaceId,
+        eventIdOrTitle,
+        subArea: subArea ?? null,
+      }),
   };
 }
 
@@ -181,10 +219,27 @@ function createTauriIpcClient(): VhIpcClient {
 // Stateful In-Memory Adapter (for Vitest Seam 4 & Standalone Vite Preview)
 // ============================================================================
 
+export interface MockCalendarFixtureEvent {
+  externalId: string;
+  title: string;
+  timeLabel: string;
+  dayGroup: "Today" | "Tomorrow";
+  suggestedSubArea?: string | null;
+}
+
 export interface InMemoryVhStore extends VhIpcClient {
   reset(): void;
   simulateExternalThemeCssWrite(newCss: string): void;
+  simulateCalendarOffline(offline: boolean): void;
+  setMockMatonEvents(events: MockCalendarFixtureEvent[]): void;
+  setMockIcsFeedEvents(
+    endpointOrPath: string,
+    events: MockCalendarFixtureEvent[]
+  ): void;
 }
+
+const DEFAULT_MATON_ENDPOINT =
+  "https://gateway.maton.ai/google-calendar/calendar/v3/calendars/primary/events";
 
 const DEFAULT_CUSTOM_CSS = `/* Voice Harness User CSS Canvas (~/.config/voice-harness/theme.css) */
 :root {
@@ -196,6 +251,12 @@ const DEFAULT_CUSTOM_CSS = `/* Voice Harness User CSS Canvas (~/.config/voice-ha
 function normalizeTag(raw: string): string | null {
   const cleaned = raw.trim().replace(/^#+/, "").trim().toLowerCase();
   return cleaned.length > 0 ? cleaned : null;
+}
+
+function defaultLabelForProvider(provider: CalendarProviderKind): string {
+  if (provider === "maton_google") return "Maton AI · Google Calendar";
+  if (provider === "ics_file") return "Local .ics schedule";
+  return "ICS feed";
 }
 
 export function createInMemoryIpcClient(): InMemoryVhStore {
@@ -211,6 +272,12 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
     customCss: DEFAULT_CUSTOM_CSS,
     themeCssPath: "~/.config/voice-harness/theme.css",
   };
+  let matonApiKeySecret: string | null = null;
+  let calendarOffline = false;
+  let calendarSources: CalendarSourceConfig[] = [];
+  let calendarCacheByWorkspace = new Map<string, UpcomingCalendarEvent[]>();
+  let mockMatonEvents: MockCalendarFixtureEvent[] = [];
+  const mockIcsFeeds = new Map<string, MockCalendarFixtureEvent[]>();
   const cssListeners = new Set<(css: string) => void>();
   let idSeq = 100;
 
@@ -905,6 +972,67 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
         tasks: [],
       },
     ];
+
+    matonApiKeySecret = null;
+    calendarOffline = false;
+    calendarSources = [];
+    mockMatonEvents = [
+      {
+        externalId: "maton-default-1",
+        title: "Wayland Shell & Retention Review",
+        timeLabel: "17:30–18:00",
+        dayGroup: "Today",
+        suggestedSubArea: "Work",
+      },
+      {
+        externalId: "maton-default-2",
+        title: "Rust Worker IPC & Model Tiering",
+        timeLabel: "Tomorrow, 10:00",
+        dayGroup: "Tomorrow",
+        suggestedSubArea: "Professional",
+      },
+    ];
+    mockIcsFeeds.clear();
+    calendarCacheByWorkspace = new Map([
+      [
+        "ws-engineering",
+        [
+          {
+            id: "calevt-seed-1",
+            sourceId: null,
+            sourceProvider: "local_cache",
+            sourceLabel: "Local schedule",
+            externalId: "hz-ux-checkin",
+            title: "Wayland Shell & Retention Review",
+            startsAt: "2026-12-15T17:30:00Z",
+            endsAt: "2026-12-15T18:00:00Z",
+            dayGroup: "Today",
+            timeLabel: "17:30–18:00",
+            attendees: ["lea@example.com"],
+            locationOrUrl: null,
+            suggestedArea: "Meetings",
+            suggestedSubArea: "Work",
+          },
+          {
+            id: "calevt-seed-2",
+            sourceId: null,
+            sourceProvider: "local_cache",
+            sourceLabel: "Local schedule",
+            externalId: "hz-worker-ipc",
+            title: "Rust Worker IPC & Model Tiering",
+            startsAt: "2026-12-16T10:00:00Z",
+            endsAt: "2026-12-16T10:45:00Z",
+            dayGroup: "Tomorrow",
+            timeLabel: "Tomorrow, 10:00",
+            attendees: ["marc@example.com"],
+            locationOrUrl: null,
+            suggestedArea: "Meetings",
+            suggestedSubArea: "Professional",
+          },
+        ],
+      ],
+    ]);
+
     recomputeWorkspaceCounts();
   }
 
@@ -984,6 +1112,18 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       for (const listener of cssListeners) {
         listener(newCss);
       }
+    },
+    simulateCalendarOffline(offline: boolean) {
+      calendarOffline = offline;
+    },
+    setMockMatonEvents(events: MockCalendarFixtureEvent[]) {
+      mockMatonEvents = [...events];
+    },
+    setMockIcsFeedEvents(
+      endpointOrPath: string,
+      events: MockCalendarFixtureEvent[]
+    ) {
+      mockIcsFeeds.set(endpointOrPath.trim(), [...events]);
     },
     bootstrapWorkbench: buildBootstrap,
     listWorkspaces: async () => {
@@ -1167,6 +1307,281 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       return () => {
         cssListeners.delete(onCssChanged);
       };
+    },
+    listUpcomingCalendar: async (workspaceId, forceRefresh = false) => {
+      const wsSources = calendarSources.filter(
+        (s) => s.workspaceId === workspaceId
+      );
+      const enabledSources = wsSources.filter((s) => s.enabled);
+      const existingCache = calendarCacheByWorkspace.get(workspaceId) ?? [];
+
+      if (calendarOffline) {
+        return {
+          workspaceId,
+          events: structuredClone(existingCache),
+          sources: structuredClone(wsSources),
+          hasMatonApiKey: Boolean(matonApiKeySecret),
+          syncState: "offlineCached",
+          statusNotice:
+            existingCache.length > 0
+              ? "Offline · showing cached schedule"
+              : "Calendar unreachable · working offline",
+          lastSyncedAt:
+            wsSources
+              .map((s) => s.lastSyncedAt)
+              .filter((v): v is string => Boolean(v))
+              .sort()
+              .at(-1) ?? null,
+        };
+      }
+
+      if (enabledSources.length === 0) {
+        return {
+          workspaceId,
+          events: structuredClone(existingCache),
+          sources: structuredClone(wsSources),
+          hasMatonApiKey: Boolean(matonApiKeySecret),
+          syncState: existingCache.length > 0 ? "cached" : "unconfigured",
+          statusNotice: null,
+          lastSyncedAt: null,
+        };
+      }
+
+      let missingKeyNotice: string | null = null;
+      let didSync = false;
+      const nowIso = "2026-12-15T16:00:00Z";
+      const nextEvents: UpcomingCalendarEvent[] = [];
+
+      for (const src of enabledSources) {
+        if (src.provider === "maton_google") {
+          if (!matonApiKeySecret) {
+            missingKeyNotice =
+              existingCache.length > 0
+                ? "Maton API key not set · showing cached schedule"
+                : "Add Maton API key in Calendar to sync";
+            const cachedForSrc = existingCache.filter(
+              (ev) => ev.sourceId === src.id
+            );
+            nextEvents.push(...cachedForSrc);
+            continue;
+          }
+          if (forceRefresh || !src.lastSyncedAt) {
+            src.lastSyncedAt = nowIso;
+            didSync = true;
+          }
+          mockMatonEvents.forEach((item, idx) => {
+            nextEvents.push({
+              id: `calevt-${src.id}-${item.externalId}`,
+              sourceId: src.id,
+              sourceProvider: src.provider,
+              sourceLabel: src.label,
+              externalId: item.externalId,
+              title: item.title,
+              startsAt:
+                item.dayGroup === "Today"
+                  ? `2026-12-15T18:0${idx}:00Z`
+                  : `2026-12-16T09:0${idx}:00Z`,
+              endsAt:
+                item.dayGroup === "Today"
+                  ? `2026-12-15T18:4${idx}:00Z`
+                  : `2026-12-16T09:4${idx}:00Z`,
+              dayGroup: item.dayGroup,
+              timeLabel: item.timeLabel,
+              attendees: [],
+              locationOrUrl: null,
+              suggestedArea: "Meetings",
+              suggestedSubArea: item.suggestedSubArea ?? "Work",
+            });
+          });
+        } else {
+          if (forceRefresh || !src.lastSyncedAt) {
+            src.lastSyncedAt = nowIso;
+            didSync = true;
+          }
+          const feedItems = mockIcsFeeds.get(src.endpointOrPath) ?? [];
+          feedItems.forEach((item, idx) => {
+            nextEvents.push({
+              id: `calevt-${src.id}-${item.externalId}`,
+              sourceId: src.id,
+              sourceProvider: src.provider,
+              sourceLabel: src.label,
+              externalId: item.externalId,
+              title: item.title,
+              startsAt:
+                item.dayGroup === "Today"
+                  ? `2026-12-15T19:0${idx}:00Z`
+                  : `2026-12-16T09:3${idx}:00Z`,
+              endsAt:
+                item.dayGroup === "Today"
+                  ? `2026-12-15T19:3${idx}:00Z`
+                  : `2026-12-16T10:1${idx}:00Z`,
+              dayGroup: item.dayGroup,
+              timeLabel: item.timeLabel,
+              attendees: [],
+              locationOrUrl: null,
+              suggestedArea: "Meetings",
+              suggestedSubArea: item.suggestedSubArea ?? "Work",
+            });
+          });
+        }
+      }
+
+      nextEvents.sort((a, b) => a.startsAt.localeCompare(b.startsAt));
+      calendarCacheByWorkspace.set(workspaceId, nextEvents);
+
+      return {
+        workspaceId,
+        events: structuredClone(nextEvents),
+        sources: structuredClone(
+          calendarSources.filter((s) => s.workspaceId === workspaceId)
+        ),
+        hasMatonApiKey: Boolean(matonApiKeySecret),
+        syncState: missingKeyNotice
+          ? "offlineCached"
+          : didSync
+            ? "synced"
+            : "cached",
+        statusNotice: missingKeyNotice,
+        lastSyncedAt:
+          enabledSources
+            .map((s) => s.lastSyncedAt)
+            .filter((v): v is string => Boolean(v))
+            .sort()
+            .at(-1) ?? null,
+      };
+    },
+    setMatonApiKey: async (apiKey) => {
+      const trimmed = apiKey.trim();
+      if (!trimmed) {
+        throw new Error("Maton API key cannot be empty");
+      }
+      matonApiKeySecret = trimmed;
+      return true;
+    },
+    clearMatonApiKey: async () => {
+      matonApiKeySecret = null;
+      return false;
+    },
+    upsertCalendarSource: async (input) => {
+      const endpointOrPath =
+        input.provider === "maton_google"
+          ? input.endpointOrPath?.trim() || DEFAULT_MATON_ENDPOINT
+          : (input.endpointOrPath ?? "").trim();
+      if (!endpointOrPath) {
+        throw new Error("Calendar path or URL cannot be empty");
+      }
+      const label =
+        input.label?.trim() || defaultLabelForProvider(input.provider);
+      const enabled = input.enabled ?? true;
+
+      const existing = calendarSources.find(
+        (s) =>
+          s.workspaceId === input.workspaceId &&
+          (input.provider === "maton_google"
+            ? s.provider === "maton_google"
+            : s.provider === input.provider &&
+              s.endpointOrPath === endpointOrPath)
+      );
+
+      if (existing) {
+        if (existing.endpointOrPath !== endpointOrPath) {
+          existing.lastSyncedAt = null;
+        }
+        existing.label = label;
+        existing.endpointOrPath = endpointOrPath;
+        existing.enabled = enabled;
+        return structuredClone(existing);
+      }
+
+      const created: CalendarSourceConfig = {
+        id: nextId("calsrc"),
+        workspaceId: input.workspaceId,
+        provider: input.provider,
+        label,
+        endpointOrPath,
+        enabled,
+        lastSyncedAt: null,
+        createdAt: "2026-12-15T16:00:00Z",
+      };
+      calendarSources.push(created);
+      return structuredClone(created);
+    },
+    removeCalendarSource: async (sourceId) => {
+      const target = calendarSources.find((s) => s.id === sourceId);
+      calendarSources = calendarSources.filter((s) => s.id !== sourceId);
+      if (target) {
+        const prev = calendarCacheByWorkspace.get(target.workspaceId) ?? [];
+        calendarCacheByWorkspace.set(
+          target.workspaceId,
+          prev.filter((ev) => ev.sourceId !== sourceId)
+        );
+      }
+    },
+    prepareCaptureFromEvent: async (workspaceId, eventIdOrTitle, subArea) => {
+      const wsCache = calendarCacheByWorkspace.get(workspaceId) ?? [];
+      const matched = wsCache.find(
+        (ev) => ev.id === eventIdOrTitle || ev.externalId === eventIdOrTitle
+      );
+      const resolvedTitle = matched ? matched.title : eventIdOrTitle.trim();
+      if (!resolvedTitle) {
+        throw new Error("Event title cannot be empty");
+      }
+      const resolvedSub = subArea ?? matched?.suggestedSubArea ?? "Work";
+      const id = nextId("cap");
+      const spkId = nextId("spk");
+      const created: CaptureDetail = {
+        id,
+        workspaceId,
+        title: resolvedTitle,
+        captureKind: "Capture-Meeting",
+        area: "Meetings",
+        subArea: resolvedSub,
+        folder: null,
+        pinned: false,
+        mediaType: "audio",
+        mediaStorageKind: "managed",
+        mediaPath: null,
+        sourceLabel: matched
+          ? `Scheduled · ${matched.sourceLabel}`
+          : "Scheduled meeting",
+        asrModel: "cohere-transcribe-2.0 · Q8_0 (CPU)",
+        durationMs: 0,
+        waveformPeaks20hz: [],
+        waveformChannels: 1,
+        suggestedDestination: null,
+        tags: [],
+        recordedAt: "2026-12-15T16:15:00Z",
+        dateGroup: "Today",
+        speakers: [
+          {
+            id: spkId,
+            slotId: "spk-you",
+            name: "You (Mic)",
+            isSelf: true,
+            colorVar: "--spk-1",
+            talkMs: 0,
+            sharePct: 100,
+          },
+        ],
+        timelineSegments: [],
+        blocks: [
+          {
+            id: nextId("blk"),
+            captureId: id,
+            seq: 0,
+            startMs: 0,
+            endMs: 0,
+            speakerId: spkId,
+            text: "",
+            editorNote: null,
+          },
+        ],
+        polishOutputs: [],
+        tasks: [],
+      };
+      captures.unshift(created);
+      recomputeWorkspaceCounts();
+      return structuredClone(created);
     },
   };
 }

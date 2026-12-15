@@ -1,0 +1,1120 @@
+use chrono::Utc;
+use std::env;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use tauri::State;
+use vh_core::calendar::{
+    CalendarSourceConfig, UpcomingCalendarSnapshot, UpsertCalendarSourceInput,
+};
+use vh_core::capture::{RecordingSessionStatus, StartRecordingRequest, StoppedRecordingResult};
+use vh_core::context::{
+    AddWorkspaceContextSourceInput, AssembledWorkspaceContext, WorkspaceContextSource,
+};
+use vh_core::export::{ExportedCaptureFiles, WorkspaceExportReport};
+use vh_core::http_range::BackgroundMediaServer;
+use vh_core::llm::{ConfigureLlmProviderInput, LlmProviderStatus, LlmSettingsSnapshot};
+use vh_core::media::{IngestMediaRequest, IngestMediaResult, MediaProbeResult};
+use vh_core::memory::{
+    ConfirmMemoryCardInput, ConfirmMemoryCardResult, HarnessMemorySnapshot, HarnessVocabEntry,
+    SelfHealReport, UpsertHarnessVocabInput,
+};
+use vh_core::models::{
+    AppearanceState, Area, CaptureDetail, CaptureFilter, GroupedArchiveView, NewCaptureInput,
+    PolishOutputSummary, PolishProfileSummary, TaskItem, TelemetrySnapshot, TranscriptBlock,
+    UpdateAppearanceInput, WorkbenchBootstrap, WorkspaceSummary,
+};
+use vh_core::polish::{
+    CreatePolishProfileInput, RunPolishRequest, RunPolishResult, UpdatePolishProfileInput,
+};
+use vh_core::retention::{
+    AreaRetentionPolicy, ManualCleanupMode, ManualCleanupOutcome, RetentionSweepReport,
+};
+use vh_core::search::SearchHit;
+use vh_core::source_rules::{RecordingSetupProposal, SourceRule, UpsertSourceRuleInput};
+use vh_core::traits::DetectedAudioStream;
+use vh_core::transcript::SplitTranscriptBlocks;
+use vh_core::{ThemeWatcherHandle, VhService};
+
+pub struct AppState {
+    pub service: VhService,
+    pub _theme_watcher: Mutex<Option<ThemeWatcherHandle>>,
+    pub media_server: BackgroundMediaServer,
+}
+
+impl AppState {
+    pub fn new(service: VhService, watcher: Option<ThemeWatcherHandle>) -> Self {
+        let media_server = BackgroundMediaServer::start(service.clone())
+            .expect("start loopback 127.0.0.1 HTTP 206 media streaming server");
+        Self {
+            service,
+            _theme_watcher: Mutex::new(watcher),
+            media_server,
+        }
+    }
+}
+
+fn map_err(err: vh_core::VhError) -> String {
+    err.to_string()
+}
+
+fn resolve_export_dir(service: &VhService, raw_dir: Option<String>) -> PathBuf {
+    let trimmed = raw_dir.unwrap_or_default().trim().to_string();
+    if trimmed.is_empty() {
+        return service.config_dir().join("exports");
+    }
+    if let Some(rest) = trimmed.strip_prefix("~/") {
+        if let Ok(home) = env::var("HOME") {
+            if !home.trim().is_empty() {
+                return PathBuf::from(home).join(rest);
+            }
+        }
+    } else if trimmed == "~" {
+        if let Ok(home) = env::var("HOME") {
+            if !home.trim().is_empty() {
+                return PathBuf::from(home);
+            }
+        }
+    }
+    PathBuf::from(trimmed)
+}
+
+#[tauri::command]
+pub fn bootstrap_workbench(state: State<'_, AppState>) -> Result<WorkbenchBootstrap, String> {
+    state
+        .service
+        .get_workbench_bootstrap(Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn list_workspaces(state: State<'_, AppState>) -> Result<Vec<WorkspaceSummary>, String> {
+    state.service.list_workspaces().map_err(map_err)
+}
+
+#[tauri::command]
+pub fn create_workspace(
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<WorkspaceSummary, String> {
+    let now = Utc::now();
+    let ws = state.service.create_workspace(&name, now).map_err(map_err)?;
+    state
+        .service
+        .set_active_workspace(&ws.id)
+        .map_err(map_err)?;
+    Ok(ws)
+}
+
+#[tauri::command]
+pub fn set_active_workspace(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<WorkbenchBootstrap, String> {
+    state
+        .service
+        .set_active_workspace(&workspace_id)
+        .map_err(map_err)?;
+    state
+        .service
+        .get_workbench_bootstrap(Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn list_grouped_archive(
+    state: State<'_, AppState>,
+    filter: CaptureFilter,
+) -> Result<GroupedArchiveView, String> {
+    state
+        .service
+        .list_grouped_archive(&filter, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn get_capture_detail(
+    state: State<'_, AppState>,
+    capture_id: String,
+) -> Result<CaptureDetail, String> {
+    state
+        .service
+        .get_capture_detail(&capture_id, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn create_capture(
+    state: State<'_, AppState>,
+    input: NewCaptureInput,
+) -> Result<CaptureDetail, String> {
+    state
+        .service
+        .create_capture(input, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn update_capture_organization(
+    state: State<'_, AppState>,
+    capture_id: String,
+    area: Area,
+    sub_area: Option<String>,
+    folder: Option<String>,
+) -> Result<CaptureDetail, String> {
+    state
+        .service
+        .update_capture_organization(&capture_id, area, sub_area, folder)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn set_capture_pinned(
+    state: State<'_, AppState>,
+    capture_id: String,
+    pinned: bool,
+) -> Result<bool, String> {
+    state
+        .service
+        .set_capture_pinned(&capture_id, pinned)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn attach_tag(
+    state: State<'_, AppState>,
+    capture_id: String,
+    tag: String,
+) -> Result<Vec<String>, String> {
+    state
+        .service
+        .attach_tag(&capture_id, &tag)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn detach_tag(
+    state: State<'_, AppState>,
+    capture_id: String,
+    tag: String,
+) -> Result<Vec<String>, String> {
+    state
+        .service
+        .detach_tag(&capture_id, &tag)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn list_workspace_tags(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<Vec<String>, String> {
+    state
+        .service
+        .list_workspace_tags(&workspace_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn update_transcript_block_text(
+    state: State<'_, AppState>,
+    block_id: String,
+    text: String,
+) -> Result<TranscriptBlock, String> {
+    state
+        .service
+        .update_transcript_block_text(&block_id, &text)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn split_transcript_block(
+    state: State<'_, AppState>,
+    block_id: String,
+    char_offset: usize,
+) -> Result<SplitTranscriptBlocks, String> {
+    state
+        .service
+        .split_transcript_block(&block_id, char_offset)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn merge_transcript_blocks(
+    state: State<'_, AppState>,
+    first_block_id: String,
+    second_block_id: String,
+) -> Result<TranscriptBlock, String> {
+    state
+        .service
+        .merge_transcript_blocks(&first_block_id, &second_block_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn rename_speaker(
+    state: State<'_, AppState>,
+    capture_id: String,
+    speaker_id: String,
+    new_name: String,
+) -> Result<CaptureDetail, String> {
+    state
+        .service
+        .rename_speaker(&capture_id, &speaker_id, &new_name)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn merge_speakers(
+    state: State<'_, AppState>,
+    capture_id: String,
+    source_speaker_id: String,
+    target_speaker_id: String,
+) -> Result<CaptureDetail, String> {
+    state
+        .service
+        .merge_speakers(&capture_id, &source_speaker_id, &target_speaker_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn upsert_editor_note(
+    state: State<'_, AppState>,
+    block_id: String,
+    text: String,
+) -> Result<TranscriptBlock, String> {
+    state
+        .service
+        .upsert_editor_note(&block_id, &text)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn delete_editor_note(
+    state: State<'_, AppState>,
+    block_id: String,
+) -> Result<TranscriptBlock, String> {
+    state
+        .service
+        .delete_editor_note(&block_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn search_workspace(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<SearchHit>, String> {
+    state
+        .service
+        .search_workspace(&workspace_id, &query, limit.unwrap_or(24))
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn export_capture(
+    state: State<'_, AppState>,
+    capture_id: String,
+    dest_dir: Option<String>,
+    include_audio: bool,
+) -> Result<ExportedCaptureFiles, String> {
+    let dest = resolve_export_dir(&state.service, dest_dir);
+    state
+        .service
+        .export_capture(&capture_id, dest, include_audio)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn export_workspace(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    dest_dir: Option<String>,
+    include_audio: bool,
+) -> Result<WorkspaceExportReport, String> {
+    let dest = resolve_export_dir(&state.service, dest_dir);
+    state
+        .service
+        .export_workspace(&workspace_id, dest, include_audio)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn run_starter_polish(
+    state: State<'_, AppState>,
+    capture_id: String,
+    profile_id: String,
+) -> Result<PolishOutputSummary, String> {
+    state
+        .service
+        .run_starter_polish(&capture_id, &profile_id, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn toggle_task(
+    state: State<'_, AppState>,
+    task_id: String,
+    done: bool,
+) -> Result<TaskItem, String> {
+    state.service.toggle_task(&task_id, done).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn list_workspace_open_tasks(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<Vec<TaskItem>, String> {
+    state
+        .service
+        .list_workspace_open_tasks(&workspace_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn get_appearance(state: State<'_, AppState>) -> Result<AppearanceState, String> {
+    state.service.get_appearance().map_err(map_err)
+}
+
+#[tauri::command]
+pub fn update_appearance(
+    state: State<'_, AppState>,
+    input: UpdateAppearanceInput,
+) -> Result<AppearanceState, String> {
+    state.service.update_appearance(input).map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn list_upcoming_calendar(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    force_refresh: Option<bool>,
+) -> Result<UpcomingCalendarSnapshot, String> {
+    state
+        .service
+        .list_upcoming_calendar(&workspace_id, force_refresh.unwrap_or(false), Utc::now())
+        .await
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn set_maton_api_key(state: State<'_, AppState>, api_key: String) -> Result<bool, String> {
+    state
+        .service
+        .set_maton_api_key(&api_key)
+        .map_err(map_err)?;
+    state.service.has_maton_api_key().map_err(map_err)
+}
+
+#[tauri::command]
+pub fn clear_maton_api_key(state: State<'_, AppState>) -> Result<bool, String> {
+    state.service.clear_maton_api_key().map_err(map_err)?;
+    state.service.has_maton_api_key().map_err(map_err)
+}
+
+#[tauri::command]
+pub fn upsert_calendar_source(
+    state: State<'_, AppState>,
+    input: UpsertCalendarSourceInput,
+) -> Result<CalendarSourceConfig, String> {
+    state
+        .service
+        .upsert_calendar_source(input, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn remove_calendar_source(
+    state: State<'_, AppState>,
+    source_id: String,
+) -> Result<(), String> {
+    state
+        .service
+        .remove_calendar_source(&source_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn prepare_capture_from_event(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    event_id_or_title: String,
+    sub_area: Option<String>,
+) -> Result<CaptureDetail, String> {
+    state
+        .service
+        .prepare_capture_from_event(&workspace_id, &event_id_or_title, sub_area, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn get_media_stream_url(
+    state: State<'_, AppState>,
+    capture_id: String,
+) -> Result<String, String> {
+    let trimmed = capture_id.trim();
+    if trimmed.is_empty() {
+        return Err("capture_id cannot be empty".into());
+    }
+    Ok(state.media_server.stream_url_for_capture(trimmed))
+}
+
+#[tauri::command]
+pub fn probe_media_file(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<MediaProbeResult, String> {
+    state.service.probe_media(path).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn ingest_media_file(
+    state: State<'_, AppState>,
+    request: IngestMediaRequest,
+) -> Result<IngestMediaResult, String> {
+    state
+        .service
+        .ingest_media(request, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn list_retention_policies(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<Vec<AreaRetentionPolicy>, String> {
+    state
+        .service
+        .list_retention_policies(&workspace_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn update_retention_policy(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    area: Area,
+    retain_days: Option<i64>,
+    enabled: bool,
+) -> Result<AreaRetentionPolicy, String> {
+    state
+        .service
+        .update_retention_policy(&workspace_id, area, retain_days, enabled, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn run_retention_sweep(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<RetentionSweepReport, String> {
+    state
+        .service
+        .run_retention_sweep(&workspace_id, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn manual_cleanup_capture(
+    state: State<'_, AppState>,
+    capture_id: String,
+    mode: ManualCleanupMode,
+) -> Result<ManualCleanupOutcome, String> {
+    state
+        .service
+        .manual_cleanup_capture(&capture_id, mode, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn list_llm_providers(state: State<'_, AppState>) -> Result<LlmSettingsSnapshot, String> {
+    state.service.list_llm_providers().map_err(map_err)
+}
+
+#[tauri::command]
+pub fn configure_llm_provider(
+    state: State<'_, AppState>,
+    input: ConfigureLlmProviderInput,
+) -> Result<LlmProviderStatus, String> {
+    state
+        .service
+        .configure_llm_provider(input)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn set_llm_provider_api_key(
+    state: State<'_, AppState>,
+    provider_id: String,
+    api_key: String,
+) -> Result<bool, String> {
+    state
+        .service
+        .set_llm_provider_api_key(&provider_id, &api_key)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn clear_llm_provider_api_key(
+    state: State<'_, AppState>,
+    provider_id: String,
+) -> Result<bool, String> {
+    state
+        .service
+        .clear_llm_provider_api_key(&provider_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn list_polish_profiles(
+    state: State<'_, AppState>,
+    workspace_id: Option<String>,
+) -> Result<Vec<PolishProfileSummary>, String> {
+    state
+        .service
+        .list_polish_profiles(workspace_id.as_deref())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn create_polish_profile(
+    state: State<'_, AppState>,
+    input: CreatePolishProfileInput,
+) -> Result<PolishProfileSummary, String> {
+    state
+        .service
+        .create_polish_profile(input, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn update_polish_profile(
+    state: State<'_, AppState>,
+    input: UpdatePolishProfileInput,
+) -> Result<PolishProfileSummary, String> {
+    state.service.update_polish_profile(input).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn delete_polish_profile(
+    state: State<'_, AppState>,
+    profile_id: String,
+) -> Result<(), String> {
+    state
+        .service
+        .delete_polish_profile(&profile_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn run_polish_profile(
+    state: State<'_, AppState>,
+    request: RunPolishRequest,
+) -> Result<RunPolishResult, String> {
+    state
+        .service
+        .run_polish_profile(request, Utc::now())
+        .await
+        .map_err(map_err)
+}
+
+pub const MODEL_DOWNLOAD_PROGRESS_EVENT: &str = "vh://model-download-progress";
+
+#[tauri::command]
+pub fn get_transcription_engine_snapshot(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    capture_id: Option<String>,
+) -> Result<vh_core::transcription::TranscriptionEngineSnapshot, String> {
+    state
+        .service
+        .get_transcription_engine_snapshot(&workspace_id, capture_id.as_deref())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn set_workspace_transcription_selection(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    selection: vh_core::transcription::TranscriptionTargetSelection,
+) -> Result<vh_core::transcription::TranscriptionTargetSelection, String> {
+    state
+        .service
+        .set_workspace_transcription_selection(&workspace_id, selection)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn set_workspace_spoken_languages(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    languages: Vec<String>,
+) -> Result<Vec<String>, String> {
+    state
+        .service
+        .set_workspace_spoken_languages(&workspace_id, languages)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn set_capture_transcription_override(
+    state: State<'_, AppState>,
+    capture_id: String,
+    selection: Option<vh_core::transcription::TranscriptionTargetSelection>,
+) -> Result<Option<vh_core::transcription::TranscriptionTargetSelection>, String> {
+    state
+        .service
+        .set_capture_transcription_override(&capture_id, selection)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn set_cloud_stt_api_key(
+    state: State<'_, AppState>,
+    provider: vh_core::transcription::CloudSttProvider,
+    api_key: String,
+) -> Result<bool, String> {
+    state
+        .service
+        .set_cloud_stt_api_key(provider, &api_key)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn clear_cloud_stt_api_key(
+    state: State<'_, AppState>,
+    provider: vh_core::transcription::CloudSttProvider,
+) -> Result<bool, String> {
+    state
+        .service
+        .clear_cloud_stt_api_key(provider)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn download_speech_model(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    model_id: String,
+) -> Result<vh_core::transcription::DiscoveredSpeechModel, String> {
+    use tauri::Emitter;
+    state
+        .service
+        .download_model_with_progress(&model_id, move |progress| {
+            let _ = app.emit(MODEL_DOWNLOAD_PROGRESS_EVENT, progress);
+        })
+        .await
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn enqueue_transcription_job(
+    state: State<'_, AppState>,
+    input: vh_core::transcription::EnqueueTranscriptionInput,
+) -> Result<vh_core::transcription::TranscriptionJobSummary, String> {
+    state
+        .service
+        .enqueue_transcription_job(input, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn process_next_transcription_job(
+    state: State<'_, AppState>,
+) -> Result<vh_core::transcription::JobProcessOutcome, String> {
+    state
+        .service
+        .process_next_transcription_job(Utc::now())
+        .await
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn enqueue_and_run_transcription(
+    state: State<'_, AppState>,
+    input: vh_core::transcription::EnqueueTranscriptionInput,
+) -> Result<vh_core::transcription::JobProcessOutcome, String> {
+    let now = Utc::now();
+    state
+        .service
+        .enqueue_transcription_job(input, now)
+        .map_err(map_err)?;
+    state
+        .service
+        .process_next_transcription_job(now)
+        .await
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn list_capture_streams(
+    state: State<'_, AppState>,
+) -> Result<Vec<DetectedAudioStream>, String> {
+    state.service.list_capture_streams().await.map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn inspect_recording_setup(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<RecordingSetupProposal, String> {
+    state
+        .service
+        .inspect_recording_setup(&workspace_id)
+        .await
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn get_recording_status(
+    state: State<'_, AppState>,
+) -> Result<RecordingSessionStatus, String> {
+    state.service.get_recording_status().map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn start_recording_session(
+    state: State<'_, AppState>,
+    request: StartRecordingRequest,
+) -> Result<RecordingSessionStatus, String> {
+    state
+        .service
+        .start_recording_session(request, Utc::now())
+        .await
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn pause_recording_session(
+    state: State<'_, AppState>,
+) -> Result<RecordingSessionStatus, String> {
+    state
+        .service
+        .pause_recording_session()
+        .await
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn resume_recording_session(
+    state: State<'_, AppState>,
+) -> Result<RecordingSessionStatus, String> {
+    state
+        .service
+        .resume_recording_session()
+        .await
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn stop_recording_session(
+    state: State<'_, AppState>,
+) -> Result<StoppedRecordingResult, String> {
+    state
+        .service
+        .stop_recording_session(Utc::now())
+        .await
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn list_source_rules(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<Vec<SourceRule>, String> {
+    state
+        .service
+        .list_source_rules(&workspace_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn upsert_source_rule(
+    state: State<'_, AppState>,
+    input: UpsertSourceRuleInput,
+) -> Result<SourceRule, String> {
+    state
+        .service
+        .upsert_source_rule(input, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn toggle_source_rule(
+    state: State<'_, AppState>,
+    rule_id: String,
+    enabled: bool,
+) -> Result<SourceRule, String> {
+    state
+        .service
+        .toggle_source_rule(&rule_id, enabled)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn delete_source_rule(state: State<'_, AppState>, rule_id: String) -> Result<(), String> {
+    state.service.delete_source_rule(&rule_id).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn get_telemetry(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    active_model: Option<String>,
+) -> Result<TelemetrySnapshot, String> {
+    state
+        .service
+        .get_telemetry(&workspace_id, active_model.as_deref())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn get_harness_memory_snapshot(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<HarnessMemorySnapshot, String> {
+    state
+        .service
+        .get_harness_memory_snapshot(&workspace_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn list_memory_cards(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<Vec<HarnessVocabEntry>, String> {
+    state
+        .service
+        .list_memory_cards(&workspace_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn list_harness_vocab(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<Vec<HarnessVocabEntry>, String> {
+    state
+        .service
+        .list_harness_vocab(&workspace_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn confirm_memory_card(
+    state: State<'_, AppState>,
+    input: ConfirmMemoryCardInput,
+) -> Result<ConfirmMemoryCardResult, String> {
+    state
+        .service
+        .confirm_memory_card(input, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn ignore_memory_card(
+    state: State<'_, AppState>,
+    card_id: String,
+) -> Result<HarnessVocabEntry, String> {
+    state
+        .service
+        .ignore_memory_card(&card_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn upsert_harness_vocab(
+    state: State<'_, AppState>,
+    input: UpsertHarnessVocabInput,
+) -> Result<HarnessVocabEntry, String> {
+    state
+        .service
+        .upsert_harness_vocab(input, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn delete_harness_vocab(
+    state: State<'_, AppState>,
+    vocab_id: String,
+) -> Result<(), String> {
+    state
+        .service
+        .delete_harness_vocab(&vocab_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn self_heal_workspace_vocab(
+    state: State<'_, AppState>,
+    vocab_id: String,
+) -> Result<SelfHealReport, String> {
+    state
+        .service
+        .self_heal_workspace_vocab(&vocab_id, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn revert_transcript_block_heal(
+    state: State<'_, AppState>,
+    block_id: String,
+    heal_id: Option<String>,
+) -> Result<TranscriptBlock, String> {
+    state
+        .service
+        .revert_transcript_block_heal(&block_id, heal_id.as_deref())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn list_workspace_context_sources(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<Vec<WorkspaceContextSource>, String> {
+    state
+        .service
+        .list_workspace_context_sources(&workspace_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn add_workspace_context_source(
+    state: State<'_, AppState>,
+    input: AddWorkspaceContextSourceInput,
+) -> Result<WorkspaceContextSource, String> {
+    state
+        .service
+        .add_workspace_context_source(input, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn toggle_workspace_context_source(
+    state: State<'_, AppState>,
+    source_id: String,
+    enabled: bool,
+) -> Result<WorkspaceContextSource, String> {
+    state
+        .service
+        .toggle_workspace_context_source(&source_id, enabled)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn remove_workspace_context_source(
+    state: State<'_, AppState>,
+    source_id: String,
+) -> Result<(), String> {
+    state
+        .service
+        .remove_workspace_context_source(&source_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn assemble_workspace_context(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<AssembledWorkspaceContext, String> {
+    state
+        .service
+        .assemble_workspace_context(&workspace_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn pick_filesystem_path(mode: String) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || Ok(run_linux_native_file_dialog(&mode)))
+        .await
+        .map_err(|e| format!("File picker task failed: {e}"))?
+}
+
+fn run_linux_native_file_dialog(mode: &str) -> Option<String> {
+    let has_display = std::env::var_os("WAYLAND_DISPLAY").is_some()
+        || std::env::var_os("DISPLAY").is_some();
+    if !has_display {
+        return None;
+    }
+
+    let is_dir = mode == "directory";
+    let title = match mode {
+        "directory" => "Select folder",
+        "ics_file" => "Select .ics calendar file",
+        _ => "Select audio or video file",
+    };
+
+    // 1. zenity (GNOME / Hyprland / GTK desktop portals)
+    if let Some(selected) = try_dialog_cmd("zenity", |cmd| {
+        cmd.arg("--file-selection").arg(format!("--title={title}"));
+        if is_dir {
+            cmd.arg("--directory");
+        } else if mode == "ics_file" {
+            cmd.arg("--file-filter=iCalendar (*.ics) | *.ics");
+        } else {
+            cmd.arg("--file-filter=Audio & Video | *.opus *.ogg *.wav *.flac *.mp3 *.m4a *.mp4 *.mkv *.webm");
+        }
+    }) {
+        return Some(selected);
+    }
+
+    // 2. kdialog (KDE Plasma / xdg-desktop-portal-kde)
+    if let Some(selected) = try_dialog_cmd("kdialog", |cmd| {
+        cmd.arg("--title").arg(title);
+        if is_dir {
+            cmd.arg("--getexistingdirectory").arg(".");
+        } else if mode == "ics_file" {
+            cmd.arg("--getopenfilename").arg(".").arg("*.ics|iCalendar files");
+        } else {
+            cmd.arg("--getopenfilename")
+                .arg(".")
+                .arg("*.opus *.ogg *.wav *.flac *.mp3 *.m4a *.mp4 *.mkv *.webm|Media files");
+        }
+    }) {
+        return Some(selected);
+    }
+
+    // 3. yad / qarma
+    if let Some(selected) = try_dialog_cmd("yad", |cmd| {
+        cmd.arg("--file").arg(format!("--title={title}"));
+        if is_dir {
+            cmd.arg("--directory");
+        }
+    }) {
+        return Some(selected);
+    }
+
+    // 4. Direct XDG Desktop Portal via PyGObject Gtk.FileChooserNative fallback
+    let py_action = if is_dir {
+        "Gtk.FileChooserAction.SELECT_FOLDER"
+    } else {
+        "Gtk.FileChooserAction.OPEN"
+    };
+    let py_script = format!(
+        "import sys\ntry:\n import gi\n gi.require_version('Gtk','3.0')\n from gi.repository import Gtk\n d=Gtk.FileChooserNative.new({title:?},None,{py_action},'Select','Cancel')\n if d.run()==Gtk.ResponseType.ACCEPT and d.get_filename():\n  print(d.get_filename())\n  sys.exit(0)\nexcept Exception:\n pass\nsys.exit(1)\n"
+    );
+    try_dialog_cmd("python3", |cmd| {
+        cmd.arg("-c").arg(&py_script);
+    })
+}
+
+fn try_dialog_cmd<F>(program: &str, configure: F) -> Option<String>
+where
+    F: FnOnce(&mut std::process::Command),
+{
+    use std::process::{Command, Stdio};
+    let mut cmd = Command::new(program);
+    configure(&mut cmd);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let output = cmd.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (!path.is_empty()).then_some(path)
+}
+

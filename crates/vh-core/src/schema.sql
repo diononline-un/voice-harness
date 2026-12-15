@@ -1,0 +1,262 @@
+-- Voice Harness E1 Complete SQLite WAL + FTS5 Schema (Spec #8)
+-- Governed by GLOSSARY.md, DESIGN.md v1.0, and ADR-0001.
+
+CREATE TABLE IF NOT EXISTS workspaces (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS captures (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    capture_kind TEXT NOT NULL CHECK (capture_kind IN ('Capture-Single', 'Capture-Meeting')),
+    area TEXT NOT NULL CHECK (area IN ('Unsorted', 'Meetings', 'Recordings', 'Conversations', 'Journal')),
+    sub_area TEXT,
+    folder TEXT,
+    pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
+    media_type TEXT NOT NULL DEFAULT 'audio' CHECK (media_type IN ('audio', 'video')),
+    media_storage_kind TEXT NOT NULL DEFAULT 'managed' CHECK (media_storage_kind IN ('managed', 'linked', 'removed')),
+    media_path TEXT,
+    source_label TEXT NOT NULL DEFAULT '',
+    asr_model TEXT NOT NULL DEFAULT 'cohere-transcribe-2.0 · Q8_0 (CPU)',
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    waveform_peaks_20hz BLOB NOT NULL DEFAULT X'',
+    waveform_channels INTEGER NOT NULL DEFAULT 1,
+    retention_override TEXT,
+    suggested_area TEXT,
+    suggested_sub_area TEXT,
+    suggested_rule TEXT,
+    recorded_at TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_captures_workspace_area
+    ON captures(workspace_id, area, sub_area, recorded_at DESC);
+CREATE INDEX IF NOT EXISTS idx_captures_workspace_folder
+    ON captures(workspace_id, folder);
+CREATE INDEX IF NOT EXISTS idx_captures_workspace_pinned
+    ON captures(workspace_id, pinned, recorded_at DESC);
+
+CREATE TABLE IF NOT EXISTS tags (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    UNIQUE(workspace_id, name)
+);
+
+CREATE TABLE IF NOT EXISTS capture_tags (
+    capture_id TEXT NOT NULL REFERENCES captures(id) ON DELETE CASCADE,
+    tag_id TEXT NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+    PRIMARY KEY (capture_id, tag_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_capture_tags_tag
+    ON capture_tags(tag_id, capture_id);
+
+CREATE TABLE IF NOT EXISTS speakers (
+    id TEXT PRIMARY KEY,
+    capture_id TEXT NOT NULL REFERENCES captures(id) ON DELETE CASCADE,
+    slot_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    is_self INTEGER NOT NULL DEFAULT 0 CHECK (is_self IN (0, 1)),
+    color_var TEXT NOT NULL DEFAULT '--spk-1',
+    talk_ms INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_speakers_capture
+    ON speakers(capture_id);
+
+CREATE TABLE IF NOT EXISTS transcript_blocks (
+    id TEXT PRIMARY KEY,
+    capture_id TEXT NOT NULL REFERENCES captures(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    start_ms INTEGER NOT NULL,
+    end_ms INTEGER NOT NULL,
+    speaker_id TEXT REFERENCES speakers(id) ON DELETE SET NULL,
+    text TEXT NOT NULL,
+    words_json TEXT,
+    healed_history_json TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_transcript_blocks_capture_seq
+    ON transcript_blocks(capture_id, seq);
+
+CREATE TABLE IF NOT EXISTS editor_notes (
+    block_id TEXT PRIMARY KEY REFERENCES transcript_blocks(id) ON DELETE CASCADE,
+    capture_id TEXT NOT NULL REFERENCES captures(id) ON DELETE CASCADE,
+    text TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_editor_notes_capture
+    ON editor_notes(capture_id);
+
+CREATE TABLE IF NOT EXISTS polish_profiles (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT REFERENCES workspaces(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    system_prompt TEXT NOT NULL DEFAULT '',
+    model_fit_tier TEXT NOT NULL DEFAULT 'small_friendly',
+    default_provider TEXT NOT NULL DEFAULT 'openai_compat',
+    default_model TEXT NOT NULL DEFAULT 'deepseek-chat',
+    is_builtin INTEGER NOT NULL DEFAULT 0 CHECK (is_builtin IN (0, 1)),
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS polish_outputs (
+    id TEXT PRIMARY KEY,
+    capture_id TEXT NOT NULL REFERENCES captures(id) ON DELETE CASCADE,
+    profile_id TEXT REFERENCES polish_profiles(id) ON DELETE SET NULL,
+    profile_name TEXT NOT NULL,
+    version_num INTEGER NOT NULL DEFAULT 1,
+    provider TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    tokens_used INTEGER NOT NULL DEFAULT 0,
+    summary TEXT NOT NULL DEFAULT '',
+    content_md TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_polish_outputs_capture
+    ON polish_outputs(capture_id, version_num DESC);
+
+CREATE TABLE IF NOT EXISTS tasks (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    capture_id TEXT NOT NULL REFERENCES captures(id) ON DELETE CASCADE,
+    source_ms INTEGER NOT NULL DEFAULT 0,
+    text TEXT NOT NULL,
+    owner TEXT,
+    done INTEGER NOT NULL DEFAULT 0 CHECK (done IN (0, 1)),
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_tasks_workspace_done
+    ON tasks(workspace_id, done, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_tasks_capture
+    ON tasks(capture_id, source_ms ASC);
+
+CREATE TABLE IF NOT EXISTS source_rules (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    match_pattern TEXT NOT NULL,
+    match_field TEXT NOT NULL DEFAULT 'portal.app_id',
+    target_area TEXT NOT NULL CHECK (target_area IN ('Unsorted', 'Meetings', 'Recordings', 'Conversations', 'Journal')),
+    target_sub_area TEXT,
+    capture_kind TEXT NOT NULL DEFAULT 'Capture-Meeting' CHECK (capture_kind IN ('Capture-Single', 'Capture-Meeting')),
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    priority INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS harness_vocab (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    wrong_variant TEXT NOT NULL,
+    canonical_term TEXT NOT NULL,
+    confidence REAL NOT NULL DEFAULT 0.5,
+    status TEXT NOT NULL CHECK (status IN ('pending_card', 'active', 'ignored')),
+    capture_id TEXT REFERENCES captures(id) ON DELETE SET NULL,
+    block_id TEXT REFERENCES transcript_blocks(id) ON DELETE SET NULL,
+    start_ms INTEGER,
+    end_ms INTEGER,
+    context_sentence TEXT,
+    candidates_json TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_harness_vocab_workspace_status
+    ON harness_vocab(workspace_id, status);
+
+CREATE TABLE IF NOT EXISTS workspace_context_sources (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    source_kind TEXT NOT NULL CHECK (source_kind IN ('git_repo', 'directory', 'note')),
+    label TEXT NOT NULL,
+    path_or_content TEXT NOT NULL,
+    token_budget INTEGER NOT NULL DEFAULT 1000,
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS calendar_sources (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL CHECK (provider IN ('maton_google', 'ics_file', 'ics_url')),
+    label TEXT NOT NULL,
+    endpoint_or_path TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    last_synced_at TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS calendar_cache (
+    id TEXT PRIMARY KEY,
+    source_id TEXT REFERENCES calendar_sources(id) ON DELETE CASCADE,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    external_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    starts_at TEXT NOT NULL,
+    ends_at TEXT NOT NULL,
+    attendees_json TEXT,
+    location_or_url TEXT,
+    fetched_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_calendar_cache_workspace_starts
+    ON calendar_cache(workspace_id, starts_at ASC);
+
+CREATE TABLE IF NOT EXISTS area_retention_policies (
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    area TEXT NOT NULL CHECK (area IN ('Meetings', 'Recordings', 'Conversations', 'Journal')),
+    retain_days INTEGER,
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (workspace_id, area)
+);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    theme TEXT NOT NULL DEFAULT 'carbon' CHECK (theme IN ('carbon', 'smoke-glass', 'white-glass', 'midnight', 'paper')),
+    accent TEXT NOT NULL DEFAULT 'copper' CHECK (accent IN ('copper', 'teal', 'cobalt')),
+    tile_opacity REAL NOT NULL DEFAULT 0.76,
+    glass_blur INTEGER NOT NULL DEFAULT 16,
+    active_workspace_id TEXT REFERENCES workspaces(id) ON DELETE SET NULL,
+    extra_json TEXT NOT NULL DEFAULT '{}'
+);
+
+INSERT OR IGNORE INTO app_settings (id, theme, accent, tile_opacity, glass_blur)
+VALUES (1, 'carbon', 'copper', 0.76, 16);
+
+CREATE TABLE IF NOT EXISTS jobs (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT REFERENCES workspaces(id) ON DELETE CASCADE,
+    capture_id TEXT REFERENCES captures(id) ON DELETE CASCADE,
+    job_kind TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'succeeded', 'failed', 'cancelled')),
+    priority INTEGER NOT NULL DEFAULT 0,
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    result_json TEXT,
+    error_message TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_jobs_status_priority
+    ON jobs(status, priority DESC, created_at ASC);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS archive_fts USING fts5(
+    entity_kind UNINDEXED,
+    entity_id UNINDEXED,
+    capture_id UNINDEXED,
+    workspace_id UNINDEXED,
+    start_ms UNINDEXED,
+    title,
+    body,
+    tags,
+    speaker_name
+);

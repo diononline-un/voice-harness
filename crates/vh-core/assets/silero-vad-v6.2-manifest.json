@@ -1,0 +1,22 @@
+{
+  "id": "silero-vad-v6.2",
+  "displayName": "Silero VAD v6.2",
+  "role": "vad",
+  "quantization": "F32",
+  "filename": "silero-vad-v6.2.gguf",
+  "upstreamRepository": "handy-computer/silero-vad-v6.2-gguf",
+  "upstreamRevision": "97bbd75179f535e4708bccdf61e9278b8b60dfc7",
+  "upstreamFilename": "silero-vad-v6.2-F32.gguf",
+  "upstreamSizeMib": 1.2,
+  "bundledAssetBytes": 1241056,
+  "bundledAssetSha256": "0d871a800c420fdd5d1b17a3aea4296d1c39608f0ff4a9295eb76457eb1c88e6",
+  "license": "MIT",
+  "ggufVersion": 3,
+  "sampleRateHz": 16000,
+  "defaultOptions": {
+    "threshold": 0.5,
+    "minSpeechMs": 250,
+    "minSilenceMs": 100,
+    "speechPadMs": 30
+  }
+}

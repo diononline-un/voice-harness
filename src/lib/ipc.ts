@@ -1,0 +1,5897 @@
+import {
+  CURATED_MODELS as HANDY_CURATED_MODELS,
+  LANGUAGE_DETECTION_MODEL as HANDY_LANG_DETECT_MODEL,
+  getModel as getHandyCatalogModel,
+  modelFile as getHandyModelFile,
+} from "@handy-computer/models";
+import {
+  LINK_IN_PLACE_THRESHOLD_BYTES,
+  MAX_WORKSPACE_CONTEXT_TOKENS,
+  type AddWorkspaceContextSourceInput,
+  type AppearanceState,
+  type Area,
+  type AreaRetentionPolicy,
+  type AssembledWorkspaceContext,
+  type CalendarProviderKind,
+  type CalendarSourceConfig,
+  type CaptureDetail,
+  type CaptureFilter,
+  type CaptureKind,
+  type CaptureSummary,
+  type CloudProviderKeyStatus,
+  type CloudSttProvider,
+  type ConfigureLlmProviderInput,
+  type ConfirmMemoryCardInput,
+  type ConfirmMemoryCardResult,
+  type ContextSourcePreview,
+  type CreatePolishProfileInput,
+  type DateGroup,
+  type DetectedAudioStream,
+  type DiscoveredSpeechModel,
+  type EnqueueTranscriptionInput,
+  type ExportedCaptureFiles,
+  type ExtractedPolishTask,
+  type FilesystemPickerMode,
+  type GroupedArchiveView,
+  type HardwareProfile,
+  type HardwareTierRecommendation,
+  type HarnessMemorySnapshot,
+  type HarnessVocabEntry,
+  type HarnessVocabStatus,
+  type IngestMediaRequest,
+  type IngestMediaResult,
+  type JobProcessOutcome,
+  type LlmProviderStatus,
+  type LlmSettingsSnapshot,
+  type ManualCleanupMode,
+  type ManualCleanupOutcome,
+  type MediaProbeResult,
+  type MediaStorageKind,
+  type MediaType,
+  type ModelDownloadProgress,
+  type PolishOutputSummary,
+  type PolishProfileSummary,
+  type ProbedAudioTrack,
+  type RecordingSessionStatus,
+  type RecordingSetupProposal,
+  type RetentionSweepReport,
+  type RunPolishRequest,
+  type RunPolishResult,
+  type SearchHit,
+  type SelfHealReport,
+  type SourceRule,
+  type SourceRuleMatchField,
+  type SourceRuleMatchResult,
+  type SplitTranscriptBlocks,
+  type StartRecordingRequest,
+  type StoppedRecordingResult,
+  type TaskItem,
+  type TelemetrySnapshot,
+  type TranscriptBlock,
+  type TranscriptHealRecord,
+  type TranscriptionEngineSnapshot,
+  type TranscriptionJobSummary,
+  type TranscriptionTargetSelection,
+  type UpcomingCalendarEvent,
+  type UpcomingCalendarSnapshot,
+  type UpdateAppearanceInput,
+  type UpdatePolishProfileInput,
+  type UpsertCalendarSourceInput,
+  type UpsertHarnessVocabInput,
+  type UpsertSourceRuleInput,
+  type WordAnchor,
+  type WorkbenchBootstrap,
+  type WorkspaceContextSource,
+  type WorkspaceExportReport,
+  type WorkspaceSummary,
+} from "../types";
+
+export interface VhIpcClient {
+  bootstrapWorkbench(): Promise<WorkbenchBootstrap>;
+  listWorkspaces(): Promise<WorkspaceSummary[]>;
+  createWorkspace(name: string): Promise<WorkspaceSummary>;
+  setActiveWorkspace(workspaceId: string): Promise<WorkbenchBootstrap>;
+  listGroupedArchive(filter: CaptureFilter): Promise<GroupedArchiveView>;
+  getCaptureDetail(captureId: string): Promise<CaptureDetail>;
+  createQuickUnsortedNote(workspaceId: string, title?: string): Promise<CaptureDetail>;
+  updateCaptureOrganization(
+    captureId: string,
+    area: Area,
+    subArea: string | null,
+    folder: string | null
+  ): Promise<CaptureDetail>;
+  setCapturePinned(captureId: string, pinned: boolean): Promise<boolean>;
+  attachTag(captureId: string, tag: string): Promise<string[]>;
+  detachTag(captureId: string, tag: string): Promise<string[]>;
+  listWorkspaceTags(workspaceId: string): Promise<string[]>;
+  updateTranscriptBlockText(blockId: string, text: string): Promise<TranscriptBlock>;
+  splitTranscriptBlock(
+    blockId: string,
+    charOffset: number
+  ): Promise<SplitTranscriptBlocks>;
+  mergeTranscriptBlocks(
+    firstBlockId: string,
+    secondBlockId: string
+  ): Promise<TranscriptBlock>;
+  renameSpeaker(
+    captureId: string,
+    speakerId: string,
+    newName: string
+  ): Promise<CaptureDetail>;
+  mergeSpeakers(
+    captureId: string,
+    sourceSpeakerId: string,
+    targetSpeakerId: string
+  ): Promise<CaptureDetail>;
+  upsertEditorNote(blockId: string, text: string): Promise<TranscriptBlock>;
+  deleteEditorNote(blockId: string): Promise<TranscriptBlock>;
+  searchWorkspace(
+    workspaceId: string,
+    query: string,
+    limit?: number
+  ): Promise<SearchHit[]>;
+  exportCapture(
+    captureId: string,
+    destDir: string | null,
+    includeAudio: boolean
+  ): Promise<ExportedCaptureFiles>;
+  exportWorkspace(
+    workspaceId: string,
+    destDir: string | null,
+    includeAudio: boolean
+  ): Promise<WorkspaceExportReport>;
+  runStarterPolish(captureId: string, profileId: string): Promise<PolishOutputSummary>;
+  toggleTask(taskId: string, done: boolean): Promise<TaskItem>;
+  listWorkspaceOpenTasks(workspaceId: string): Promise<TaskItem[]>;
+  getAppearance(): Promise<AppearanceState>;
+  updateAppearance(input: UpdateAppearanceInput): Promise<AppearanceState>;
+  subscribeThemeCss(onCssChanged: (newCss: string) => void): Promise<() => void>;
+  listUpcomingCalendar(
+    workspaceId: string,
+    forceRefresh?: boolean
+  ): Promise<UpcomingCalendarSnapshot>;
+  setMatonApiKey(apiKey: string): Promise<boolean>;
+  clearMatonApiKey(): Promise<boolean>;
+  upsertCalendarSource(
+    input: UpsertCalendarSourceInput
+  ): Promise<CalendarSourceConfig>;
+  removeCalendarSource(sourceId: string): Promise<void>;
+  prepareCaptureFromEvent(
+    workspaceId: string,
+    eventIdOrTitle: string,
+    subArea?: string | null
+  ): Promise<CaptureDetail>;
+  getMediaStreamUrl(captureId: string): Promise<string | null>;
+  probeMediaFile(path: string): Promise<MediaProbeResult>;
+  ingestMediaFile(request: IngestMediaRequest): Promise<IngestMediaResult>;
+  listRetentionPolicies(workspaceId: string): Promise<AreaRetentionPolicy[]>;
+  updateRetentionPolicy(
+    workspaceId: string,
+    area: Area,
+    retainDays: number | null,
+    enabled: boolean
+  ): Promise<AreaRetentionPolicy>;
+  runRetentionSweep(workspaceId: string): Promise<RetentionSweepReport>;
+  manualCleanupCapture(
+    captureId: string,
+    mode: ManualCleanupMode
+  ): Promise<ManualCleanupOutcome>;
+  listLlmProviders(): Promise<LlmSettingsSnapshot>;
+  configureLlmProvider(
+    input: ConfigureLlmProviderInput
+  ): Promise<LlmProviderStatus>;
+  setLlmProviderApiKey(providerId: string, apiKey: string): Promise<boolean>;
+  clearLlmProviderApiKey(providerId: string): Promise<boolean>;
+  listPolishProfiles(workspaceId?: string | null): Promise<PolishProfileSummary[]>;
+  createPolishProfile(
+    input: CreatePolishProfileInput
+  ): Promise<PolishProfileSummary>;
+  updatePolishProfile(
+    input: UpdatePolishProfileInput
+  ): Promise<PolishProfileSummary>;
+  deletePolishProfile(profileId: string): Promise<void>;
+  runPolishProfile(request: RunPolishRequest): Promise<RunPolishResult>;
+  getTranscriptionEngineSnapshot(
+    workspaceId: string,
+    captureId?: string | null
+  ): Promise<TranscriptionEngineSnapshot>;
+  setWorkspaceTranscriptionSelection(
+    workspaceId: string,
+    selection: TranscriptionTargetSelection
+  ): Promise<TranscriptionTargetSelection>;
+  setWorkspaceSpokenLanguages(
+    workspaceId: string,
+    languages: string[]
+  ): Promise<string[]>;
+  setCaptureTranscriptionOverride(
+    captureId: string,
+    selection: TranscriptionTargetSelection | null
+  ): Promise<TranscriptionTargetSelection | null>;
+  setCloudSttApiKey(
+    provider: CloudSttProvider,
+    apiKey: string
+  ): Promise<boolean>;
+  clearCloudSttApiKey(provider: CloudSttProvider): Promise<boolean>;
+  downloadSpeechModel(
+    modelId: string,
+    onProgress?: (progress: ModelDownloadProgress) => void
+  ): Promise<DiscoveredSpeechModel>;
+  enqueueAndRunTranscription(
+    input: EnqueueTranscriptionInput
+  ): Promise<JobProcessOutcome>;
+  processNextTranscriptionJob(): Promise<JobProcessOutcome>;
+  listCaptureStreams(): Promise<DetectedAudioStream[]>;
+  inspectRecordingSetup(workspaceId: string): Promise<RecordingSetupProposal>;
+  getRecordingStatus(): Promise<RecordingSessionStatus>;
+  startRecordingSession(
+    request: StartRecordingRequest
+  ): Promise<RecordingSessionStatus>;
+  pauseRecordingSession(): Promise<RecordingSessionStatus>;
+  resumeRecordingSession(): Promise<RecordingSessionStatus>;
+  stopRecordingSession(): Promise<StoppedRecordingResult>;
+  listSourceRules(workspaceId: string): Promise<SourceRule[]>;
+  upsertSourceRule(input: UpsertSourceRuleInput): Promise<SourceRule>;
+  toggleSourceRule(ruleId: string, enabled: boolean): Promise<SourceRule>;
+  deleteSourceRule(ruleId: string): Promise<void>;
+  getTelemetry(
+    workspaceId: string,
+    activeModel?: string | null
+  ): Promise<TelemetrySnapshot>;
+  getHarnessMemorySnapshot(workspaceId: string): Promise<HarnessMemorySnapshot>;
+  listMemoryCards(workspaceId: string): Promise<HarnessVocabEntry[]>;
+  listHarnessVocab(workspaceId: string): Promise<HarnessVocabEntry[]>;
+  confirmMemoryCard(
+    input: ConfirmMemoryCardInput
+  ): Promise<ConfirmMemoryCardResult>;
+  ignoreMemoryCard(cardId: string): Promise<HarnessVocabEntry>;
+  upsertHarnessVocab(
+    input: UpsertHarnessVocabInput
+  ): Promise<HarnessVocabEntry>;
+  deleteHarnessVocab(vocabId: string): Promise<void>;
+  selfHealWorkspaceVocab(vocabId: string): Promise<SelfHealReport>;
+  revertTranscriptBlockHeal(
+    blockId: string,
+    healId?: string | null
+  ): Promise<TranscriptBlock>;
+  listWorkspaceContextSources(
+    workspaceId: string
+  ): Promise<WorkspaceContextSource[]>;
+  addWorkspaceContextSource(
+    input: AddWorkspaceContextSourceInput
+  ): Promise<WorkspaceContextSource>;
+  toggleWorkspaceContextSource(
+    sourceId: string,
+    enabled: boolean
+  ): Promise<WorkspaceContextSource>;
+  removeWorkspaceContextSource(sourceId: string): Promise<void>;
+  assembleWorkspaceContext(
+    workspaceId: string
+  ): Promise<AssembledWorkspaceContext>;
+  pickFilesystemPath(mode: FilesystemPickerMode): Promise<string | null>;
+}
+
+function isTauriRuntime(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    ("__TAURI_INTERNALS__" in window || "__TAURI__" in window)
+  );
+}
+
+export function formatDurationMs(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+export function formatRecordedLabel(isoString: string, dateGroup: DateGroup): string {
+  const d = new Date(isoString);
+  if (Number.isNaN(d.getTime())) {
+    return dateGroup;
+  }
+  const hh = String(d.getUTCHours()).padStart(2, "0");
+  const mm = String(d.getUTCMinutes()).padStart(2, "0");
+  if (dateGroup === "Today" || dateGroup === "Yesterday") {
+    return `${dateGroup}, ${hh}:${mm}`;
+  }
+  const monthNames = [
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec",
+  ];
+  return `${monthNames[d.getUTCMonth()]} ${d.getUTCDate()}, ${hh}:${mm}`;
+}
+
+export function formatBytesLabel(bytes: number): string {
+  if (bytes >= 1024 * 1024 * 1024) {
+    return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+  }
+  if (bytes >= 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  if (bytes >= 1024) {
+    return `${Math.round(bytes / 1024)} KB`;
+  }
+  return `${bytes} B`;
+}
+
+// ============================================================================
+// Tauri Desktop Runtime IPC Adapter
+// ============================================================================
+
+function createTauriIpcClient(): VhIpcClient {
+  async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke<T>(cmd, args);
+  }
+
+  return {
+    bootstrapWorkbench: () => call<WorkbenchBootstrap>("bootstrap_workbench"),
+    listWorkspaces: () => call<WorkspaceSummary[]>("list_workspaces"),
+    createWorkspace: (name) => call<WorkspaceSummary>("create_workspace", { name }),
+    setActiveWorkspace: (workspaceId) =>
+      call<WorkbenchBootstrap>("set_active_workspace", { workspaceId }),
+    listGroupedArchive: (filter) =>
+      call<GroupedArchiveView>("list_grouped_archive", {
+        filter: {
+          ...filter,
+          pinnedOnly: filter.pinnedOnly ?? false,
+        },
+      }),
+    getCaptureDetail: (captureId) =>
+      call<CaptureDetail>("get_capture_detail", { captureId }),
+    createQuickUnsortedNote: (workspaceId, title) =>
+      call<CaptureDetail>("create_capture", {
+        input: {
+          workspaceId,
+          title: title ?? "Quick Voice Note",
+          captureKind: "Capture-Single",
+          area: "Unsorted",
+          subArea: null,
+          folder: null,
+          pinned: false,
+          mediaType: "audio",
+          mediaStorageKind: "managed",
+          mediaPath: null,
+          sourceLabel: "Default Mic · 48 kHz (.opus)",
+          asrModel: "parakeet-ultra · Q8_0 (CPU)",
+          durationMs: 72_000,
+          waveformPeaks20hz: [22, 46, 68, 74, 53, 41, 63, 77, 59, 38, 49, 65],
+          tags: ["quick-note"],
+          speakers: [],
+          blocks: [
+            {
+              startMs: 0,
+              endMs: 72_000,
+              speakerSlotId: null,
+              text: "Captured into Unsorted inbox for later filing without interrupting focus.",
+            },
+          ],
+          suggestedDestination: {
+            area: "Journal",
+            subArea: null,
+            rule: "Single microphone -> Journal",
+          },
+          recordedAt: null,
+        },
+      }),
+    updateCaptureOrganization: (captureId, area, subArea, folder) =>
+      call<CaptureDetail>("update_capture_organization", {
+        captureId,
+        area,
+        subArea,
+        folder,
+      }),
+    setCapturePinned: (captureId, pinned) =>
+      call<boolean>("set_capture_pinned", { captureId, pinned }),
+    attachTag: (captureId, tag) => call<string[]>("attach_tag", { captureId, tag }),
+    detachTag: (captureId, tag) => call<string[]>("detach_tag", { captureId, tag }),
+    listWorkspaceTags: (workspaceId) =>
+      call<string[]>("list_workspace_tags", { workspaceId }),
+    updateTranscriptBlockText: (blockId, text) =>
+      call<TranscriptBlock>("update_transcript_block_text", { blockId, text }),
+    splitTranscriptBlock: (blockId, charOffset) =>
+      call<SplitTranscriptBlocks>("split_transcript_block", {
+        blockId,
+        charOffset,
+      }),
+    mergeTranscriptBlocks: (firstBlockId, secondBlockId) =>
+      call<TranscriptBlock>("merge_transcript_blocks", {
+        firstBlockId,
+        secondBlockId,
+      }),
+    renameSpeaker: (captureId, speakerId, newName) =>
+      call<CaptureDetail>("rename_speaker", {
+        captureId,
+        speakerId,
+        newName,
+      }),
+    mergeSpeakers: (captureId, sourceSpeakerId, targetSpeakerId) =>
+      call<CaptureDetail>("merge_speakers", {
+        captureId,
+        sourceSpeakerId,
+        targetSpeakerId,
+      }),
+    upsertEditorNote: (blockId, text) =>
+      call<TranscriptBlock>("upsert_editor_note", { blockId, text }),
+    deleteEditorNote: (blockId) =>
+      call<TranscriptBlock>("delete_editor_note", { blockId }),
+    searchWorkspace: (workspaceId, query, limit) =>
+      call<SearchHit[]>("search_workspace", {
+        workspaceId,
+        query,
+        limit: limit ?? 24,
+      }),
+    exportCapture: (captureId, destDir, includeAudio) =>
+      call<ExportedCaptureFiles>("export_capture", {
+        captureId,
+        destDir,
+        includeAudio,
+      }),
+    exportWorkspace: (workspaceId, destDir, includeAudio) =>
+      call<WorkspaceExportReport>("export_workspace", {
+        workspaceId,
+        destDir,
+        includeAudio,
+      }),
+    runStarterPolish: (captureId, profileId) =>
+      call<PolishOutputSummary>("run_starter_polish", { captureId, profileId }),
+    toggleTask: (taskId, done) => call<TaskItem>("toggle_task", { taskId, done }),
+    listWorkspaceOpenTasks: (workspaceId) =>
+      call<TaskItem[]>("list_workspace_open_tasks", { workspaceId }),
+    getAppearance: () => call<AppearanceState>("get_appearance"),
+    updateAppearance: (input) => call<AppearanceState>("update_appearance", { input }),
+    subscribeThemeCss: async (onCssChanged) => {
+      const { listen } = await import("@tauri-apps/api/event");
+      const unlisten = await listen<string>("vh://theme-css-updated", (ev) => {
+        onCssChanged(ev.payload);
+      });
+      return () => {
+        unlisten();
+      };
+    },
+    listUpcomingCalendar: (workspaceId, forceRefresh) =>
+      call<UpcomingCalendarSnapshot>("list_upcoming_calendar", {
+        workspaceId,
+        forceRefresh: forceRefresh ?? false,
+      }),
+    setMatonApiKey: (apiKey) =>
+      call<boolean>("set_maton_api_key", { apiKey }),
+    clearMatonApiKey: () => call<boolean>("clear_maton_api_key"),
+    upsertCalendarSource: (input) =>
+      call<CalendarSourceConfig>("upsert_calendar_source", { input }),
+    removeCalendarSource: (sourceId) =>
+      call<void>("remove_calendar_source", { sourceId }),
+    prepareCaptureFromEvent: (workspaceId, eventIdOrTitle, subArea) =>
+      call<CaptureDetail>("prepare_capture_from_event", {
+        workspaceId,
+        eventIdOrTitle,
+        subArea: subArea ?? null,
+      }),
+    getMediaStreamUrl: (captureId) =>
+      call<string>("get_media_stream_url", { captureId }),
+    probeMediaFile: (path) => call<MediaProbeResult>("probe_media_file", { path }),
+    ingestMediaFile: (request) =>
+      call<IngestMediaResult>("ingest_media_file", { request }),
+    listRetentionPolicies: (workspaceId) =>
+      call<AreaRetentionPolicy[]>("list_retention_policies", { workspaceId }),
+    updateRetentionPolicy: (workspaceId, area, retainDays, enabled) =>
+      call<AreaRetentionPolicy>("update_retention_policy", {
+        workspaceId,
+        area,
+        retainDays,
+        enabled,
+      }),
+    runRetentionSweep: (workspaceId) =>
+      call<RetentionSweepReport>("run_retention_sweep", { workspaceId }),
+    manualCleanupCapture: (captureId, mode) =>
+      call<ManualCleanupOutcome>("manual_cleanup_capture", { captureId, mode }),
+    listLlmProviders: () => call<LlmSettingsSnapshot>("list_llm_providers"),
+    configureLlmProvider: (input) =>
+      call<LlmProviderStatus>("configure_llm_provider", { input }),
+    setLlmProviderApiKey: (providerId, apiKey) =>
+      call<boolean>("set_llm_provider_api_key", { providerId, apiKey }),
+    clearLlmProviderApiKey: (providerId) =>
+      call<boolean>("clear_llm_provider_api_key", { providerId }),
+    listPolishProfiles: (workspaceId) =>
+      call<PolishProfileSummary[]>("list_polish_profiles", {
+        workspaceId: workspaceId ?? null,
+      }),
+    createPolishProfile: (input) =>
+      call<PolishProfileSummary>("create_polish_profile", { input }),
+    updatePolishProfile: (input) =>
+      call<PolishProfileSummary>("update_polish_profile", { input }),
+    deletePolishProfile: (profileId) =>
+      call<void>("delete_polish_profile", { profileId }),
+    runPolishProfile: (request) =>
+      call<RunPolishResult>("run_polish_profile", { request }),
+    getTranscriptionEngineSnapshot: (workspaceId, captureId) =>
+      call<TranscriptionEngineSnapshot>("get_transcription_engine_snapshot", {
+        workspaceId,
+        captureId: captureId ?? null,
+      }),
+    setWorkspaceTranscriptionSelection: (workspaceId, selection) =>
+      call<TranscriptionTargetSelection>(
+        "set_workspace_transcription_selection",
+        { workspaceId, selection }
+      ),
+    setWorkspaceSpokenLanguages: (workspaceId, languages) =>
+      call<string[]>("set_workspace_spoken_languages", {
+        workspaceId,
+        languages,
+      }),
+    setCaptureTranscriptionOverride: (captureId, selection) =>
+      call<TranscriptionTargetSelection | null>(
+        "set_capture_transcription_override",
+        { captureId, selection }
+      ),
+    setCloudSttApiKey: (provider, apiKey) =>
+      call<boolean>("set_cloud_stt_api_key", { provider, apiKey }),
+    clearCloudSttApiKey: (provider) =>
+      call<boolean>("clear_cloud_stt_api_key", { provider }),
+    downloadSpeechModel: async (modelId, onProgress) => {
+      let unlisten: (() => void) | null = null;
+      if (onProgress) {
+        const { listen } = await import("@tauri-apps/api/event");
+        unlisten = await listen<ModelDownloadProgress>(
+          "vh://model-download-progress",
+          (ev) => {
+            if (ev.payload.modelId === modelId) {
+              onProgress(ev.payload);
+            }
+          }
+        );
+      }
+      try {
+        return await call<DiscoveredSpeechModel>("download_speech_model", {
+          modelId,
+        });
+      } finally {
+        if (unlisten) unlisten();
+      }
+    },
+    enqueueAndRunTranscription: (input) =>
+      call<JobProcessOutcome>("enqueue_and_run_transcription", { input }),
+    processNextTranscriptionJob: () =>
+      call<JobProcessOutcome>("process_next_transcription_job"),
+    listCaptureStreams: () =>
+      call<DetectedAudioStream[]>("list_capture_streams"),
+    inspectRecordingSetup: (workspaceId) =>
+      call<RecordingSetupProposal>("inspect_recording_setup", { workspaceId }),
+    getRecordingStatus: () =>
+      call<RecordingSessionStatus>("get_recording_status"),
+    startRecordingSession: (request) =>
+      call<RecordingSessionStatus>("start_recording_session", { request }),
+    pauseRecordingSession: () =>
+      call<RecordingSessionStatus>("pause_recording_session"),
+    resumeRecordingSession: () =>
+      call<RecordingSessionStatus>("resume_recording_session"),
+    stopRecordingSession: () =>
+      call<StoppedRecordingResult>("stop_recording_session"),
+    listSourceRules: (workspaceId) =>
+      call<SourceRule[]>("list_source_rules", { workspaceId }),
+    upsertSourceRule: (input) =>
+      call<SourceRule>("upsert_source_rule", { input }),
+    toggleSourceRule: (ruleId, enabled) =>
+      call<SourceRule>("toggle_source_rule", { ruleId, enabled }),
+    deleteSourceRule: (ruleId) =>
+      call<void>("delete_source_rule", { ruleId }),
+    getTelemetry: (workspaceId, activeModel) =>
+      call<TelemetrySnapshot>("get_telemetry", {
+        workspaceId,
+        activeModel: activeModel ?? null,
+      }),
+    getHarnessMemorySnapshot: (workspaceId) =>
+      call<HarnessMemorySnapshot>("get_harness_memory_snapshot", {
+        workspaceId,
+      }),
+    listMemoryCards: (workspaceId) =>
+      call<HarnessVocabEntry[]>("list_memory_cards", { workspaceId }),
+    listHarnessVocab: (workspaceId) =>
+      call<HarnessVocabEntry[]>("list_harness_vocab", { workspaceId }),
+    confirmMemoryCard: (input) =>
+      call<ConfirmMemoryCardResult>("confirm_memory_card", {
+        input: {
+          cardId: input.cardId,
+          canonicalTerm: input.canonicalTerm ?? null,
+          selfHeal: input.selfHeal ?? true,
+        },
+      }),
+    ignoreMemoryCard: (cardId) =>
+      call<HarnessVocabEntry>("ignore_memory_card", { cardId }),
+    upsertHarnessVocab: (input) =>
+      call<HarnessVocabEntry>("upsert_harness_vocab", {
+        input: {
+          id: input.id ?? null,
+          workspaceId: input.workspaceId,
+          wrongVariant: input.wrongVariant,
+          canonicalTerm: input.canonicalTerm,
+          status: input.status ?? "active",
+        },
+      }),
+    deleteHarnessVocab: (vocabId) =>
+      call<void>("delete_harness_vocab", { vocabId }),
+    selfHealWorkspaceVocab: (vocabId) =>
+      call<SelfHealReport>("self_heal_workspace_vocab", { vocabId }),
+    revertTranscriptBlockHeal: (blockId, healId) =>
+      call<TranscriptBlock>("revert_transcript_block_heal", {
+        blockId,
+        healId: healId ?? null,
+      }),
+    listWorkspaceContextSources: (workspaceId) =>
+      call<WorkspaceContextSource[]>("list_workspace_context_sources", {
+        workspaceId,
+      }),
+    addWorkspaceContextSource: (input) =>
+      call<WorkspaceContextSource>("add_workspace_context_source", {
+        input: {
+          workspaceId: input.workspaceId,
+          sourceKind: input.sourceKind,
+          label: input.label ?? null,
+          pathOrContent: input.pathOrContent,
+          tokenBudget: input.tokenBudget ?? null,
+        },
+      }),
+    toggleWorkspaceContextSource: (sourceId, enabled) =>
+      call<WorkspaceContextSource>("toggle_workspace_context_source", {
+        sourceId,
+        enabled,
+      }),
+    removeWorkspaceContextSource: (sourceId) =>
+      call<void>("remove_workspace_context_source", { sourceId }),
+    assembleWorkspaceContext: (workspaceId) =>
+      call<AssembledWorkspaceContext>("assemble_workspace_context", {
+        workspaceId,
+      }),
+    pickFilesystemPath: (mode) =>
+      call<string | null>("pick_filesystem_path", { mode }),
+  };
+}
+
+// ============================================================================
+// Stateful In-Memory Adapter (for Vitest Seam 4 & Standalone Vite Preview)
+// ============================================================================
+
+export interface MockCalendarFixtureEvent {
+  externalId: string;
+  title: string;
+  timeLabel: string;
+  dayGroup: "Today" | "Tomorrow";
+  suggestedSubArea?: string | null;
+}
+
+export interface MockMediaFixtureConfig {
+  fileSizeBytes?: number;
+  durationMs?: number;
+  audioTracks?: ProbedAudioTrack[];
+}
+
+export interface MockLlmResponseFixture {
+  summary: string;
+  contentMd: string;
+  tasks?: ExtractedPolishTask[];
+  tokensUsed?: number;
+}
+
+export interface RecordedPolishPromptCall {
+  captureId: string;
+  profileId: string;
+  providerId: string;
+  model: string;
+  userPrompt: string;
+}
+
+export interface MockRepoFixtureConfig {
+  reachable?: boolean;
+  branch?: string | null;
+  commits?: string[];
+  glossaryMd?: string | null;
+  readmeMd?: string | null;
+}
+
+export interface InMemoryVhStore extends VhIpcClient {
+  reset(): void;
+  simulateExternalThemeCssWrite(newCss: string): void;
+  simulateCalendarOffline(offline: boolean): void;
+  setMockMatonEvents(events: MockCalendarFixtureEvent[]): void;
+  setMockIcsFeedEvents(
+    endpointOrPath: string,
+    events: MockCalendarFixtureEvent[]
+  ): void;
+  registerMockMediaFixture(path: string, config: MockMediaFixtureConfig): void;
+  registerMockRepoFixture(path: string, config: MockRepoFixtureConfig): void;
+  enqueueMockLlmResponse(fixture: MockLlmResponseFixture): void;
+  getRecordedPolishPrompts(): RecordedPolishPromptCall[];
+  setMockHardwareProfile(profile: HardwareProfile): void;
+  setMockRecordingActive(active: boolean): void;
+  setMockDetectedStreams(streams: DetectedAudioStream[]): void;
+  advanceMockRecordingClock(
+    deltaMs: number,
+    micLevel?: number,
+    appLevel?: number
+  ): void;
+}
+
+const DEFAULT_MATON_ENDPOINT =
+  "https://gateway.maton.ai/google-calendar/calendar/v3/calendars/primary/events";
+
+const DEFAULT_CUSTOM_CSS = `/* Voice Harness User CSS Canvas (~/.config/voice-harness/theme.css) */
+:root {
+  --tile-opacity: 0.76;
+  --glass-blur: 16px;
+}
+`;
+
+function normalizeTag(raw: string): string | null {
+  const cleaned = raw.trim().replace(/^#+/, "").trim().toLowerCase();
+  return cleaned.length > 0 ? cleaned : null;
+}
+
+function defaultLabelForProvider(provider: CalendarProviderKind): string {
+  if (provider === "maton_google") return "Maton AI · Google Calendar";
+  if (provider === "ics_file") return "Local .ics schedule";
+  return "ICS feed";
+}
+
+export function interpolateWordAnchors(
+  text: string,
+  startMs: number,
+  endMs: number
+): WordAnchor[] {
+  const tokens = text.trim().split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return [];
+  const safeEnd = Math.max(startMs, endMs);
+  const spanMs = safeEnd - startMs;
+  const weights = tokens.map((t) => Math.max(1, Array.from(t).length));
+  const totalWeight = Math.max(
+    1,
+    weights.reduce((acc, w) => acc + w, 0)
+  );
+
+  const out: WordAnchor[] = [];
+  let cumWeight = 0;
+  let prevEnd = startMs;
+  for (let i = 0; i < tokens.length; i += 1) {
+    const wStart = prevEnd;
+    cumWeight += weights[i];
+    const rawEnd =
+      i + 1 === tokens.length
+        ? safeEnd
+        : startMs + Math.round((spanMs * cumWeight) / totalWeight);
+    const wEnd = Math.min(safeEnd, Math.max(wStart, rawEnd));
+    prevEnd = wEnd;
+    out.push({ text: tokens[i], startMs: wStart, endMs: wEnd });
+  }
+  return out;
+}
+
+function slugifyTitle(title: string, fallbackId: string): string {
+  const slug = title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 56);
+  return slug || fallbackId;
+}
+
+function renderCaptureMarkdownInMemory(
+  cap: CaptureDetail,
+  audioFile: string | null
+): string {
+  const lines: string[] = [];
+  lines.push("---");
+  lines.push(`id: "${cap.id}"`);
+  lines.push(`title: "${cap.title}"`);
+  lines.push(`capture_kind: "${cap.captureKind}"`);
+  lines.push(`area: "${cap.area}"`);
+  if (cap.subArea) lines.push(`sub_area: "${cap.subArea}"`);
+  if (cap.folder) lines.push(`folder: "${cap.folder}"`);
+  lines.push(`pinned: ${cap.pinned}`);
+  lines.push(`duration_ms: ${cap.durationMs}`);
+  if (audioFile) lines.push(`bundled_audio: "${audioFile}"`);
+  lines.push("---", "");
+  lines.push(`# ${cap.title}`, "");
+  if (cap.tags.length > 0) {
+    lines.push(`- **Tags:** ${cap.tags.map((t) => `#${t}`).join(" ")}`);
+  }
+  if (audioFile) {
+    lines.push(`- **Audio File:** \`${audioFile}\``);
+  }
+  lines.push("");
+
+  if (cap.captureKind === "Capture-Meeting" && cap.speakers.length > 0) {
+    lines.push("## Speakers", "");
+    for (const spk of cap.speakers) {
+      lines.push(
+        `- **${spk.name}** — ${spk.sharePct}% (${formatDurationMs(spk.talkMs)})`
+      );
+    }
+    lines.push("");
+  }
+
+  lines.push("## Transcript", "");
+  for (const blk of cap.blocks) {
+    const range = `[${formatDurationMs(blk.startMs)} – ${formatDurationMs(blk.endMs)}]`;
+    if (cap.captureKind === "Capture-Meeting") {
+      const spkName =
+        cap.speakers.find((s) => s.id === blk.speakerId)?.name ?? "Speaker";
+      lines.push(`### ${range} ${spkName}`, "", blk.text, "");
+    } else {
+      lines.push(`**${range}** ${blk.text}`, "");
+    }
+    if (blk.editorNote) {
+      lines.push(`> **Editor Note:** ${blk.editorNote}`, "");
+    }
+  }
+
+  if (cap.polishOutputs.length > 0) {
+    lines.push("## Polish Outputs", "");
+    for (const po of cap.polishOutputs) {
+      lines.push(
+        `### ${po.profileName} (v${po.versionNum} · ${po.model} · ${po.tokensUsed} tok)`,
+        "",
+        po.summary,
+        "",
+        po.contentMd,
+        ""
+      );
+    }
+  }
+
+  if (cap.tasks.length > 0) {
+    lines.push("## Tasks", "");
+    for (const task of cap.tasks) {
+      lines.push(
+        `- [${task.done ? "x" : " "}] [${formatDurationMs(task.sourceMs)}] ${task.text}`
+      );
+    }
+    lines.push("");
+  }
+
+  return lines.join("\n");
+}
+
+function defaultPoliciesForWorkspace(workspaceId: string): AreaRetentionPolicy[] {
+  const ts = "2026-12-15T10:00:00Z";
+  return [
+    { workspaceId, area: "Meetings", retainDays: 90, enabled: true, updatedAt: ts },
+    { workspaceId, area: "Conversations", retainDays: 60, enabled: true, updatedAt: ts },
+    { workspaceId, area: "Recordings", retainDays: 30, enabled: true, updatedAt: ts },
+    { workspaceId, area: "Journal", retainDays: null, enabled: true, updatedAt: ts },
+  ];
+}
+
+function defaultSourceRulesForWorkspace(workspaceId: string): SourceRule[] {
+  const ts = "2026-12-15T10:00:00Z";
+  return [
+    {
+      id: `${workspaceId}-sr-discord-portal`,
+      workspaceId,
+      matchPattern: "com.discordapp.Discord",
+      matchField: "portal.app_id",
+      targetArea: "Conversations",
+      targetSubArea: null,
+      captureKind: "Capture-Meeting",
+      enabled: true,
+      priority: 100,
+      createdAt: ts,
+    },
+    {
+      id: `${workspaceId}-sr-discord-bin`,
+      workspaceId,
+      matchPattern: "discord",
+      matchField: "binary",
+      targetArea: "Conversations",
+      targetSubArea: null,
+      captureKind: "Capture-Meeting",
+      enabled: true,
+      priority: 95,
+      createdAt: ts,
+    },
+    {
+      id: `${workspaceId}-sr-brave-portal`,
+      workspaceId,
+      matchPattern: "com.brave.Browser",
+      matchField: "portal.app_id",
+      targetArea: "Meetings",
+      targetSubArea: "Work",
+      captureKind: "Capture-Meeting",
+      enabled: true,
+      priority: 65,
+      createdAt: ts,
+    },
+    {
+      id: `${workspaceId}-sr-brave-bin`,
+      workspaceId,
+      matchPattern: "brave",
+      matchField: "binary",
+      targetArea: "Meetings",
+      targetSubArea: "Work",
+      captureKind: "Capture-Meeting",
+      enabled: true,
+      priority: 60,
+      createdAt: ts,
+    },
+    {
+      id: `${workspaceId}-sr-chrome-bin`,
+      workspaceId,
+      matchPattern: "chrome",
+      matchField: "binary",
+      targetArea: "Meetings",
+      targetSubArea: "Work",
+      captureKind: "Capture-Meeting",
+      enabled: true,
+      priority: 50,
+      createdAt: ts,
+    },
+  ];
+}
+
+function normalizeBinaryBasename(raw: string): string {
+  const parts = raw.trim().split(/[/\\]/);
+  const base = (parts[parts.length - 1] ?? raw).replace(/\.exe$/i, "");
+  return base.trim().toLowerCase();
+}
+
+function prioritizeDetectedStreamsInMemory(
+  streams: DetectedAudioStream[]
+): DetectedAudioStream[] {
+  const rank = (s: DetectedAudioStream): number => {
+    if (s.hasActiveOutput && s.hasActiveMic) return 0;
+    if (s.hasActiveOutput) return 1;
+    if (s.hasActiveMic) return 2;
+    return 3;
+  };
+  return [...streams].sort((a, b) => {
+    const rDiff = rank(a) - rank(b);
+    if (rDiff !== 0) return rDiff;
+    return a.displayName.localeCompare(b.displayName);
+  });
+}
+
+function matchStreamsWithSourceRulesInMemory(
+  streams: DetectedAudioStream[],
+  rules: SourceRule[]
+): SourceRuleMatchResult | null {
+  const prioritized = prioritizeDetectedStreamsInMemory(streams);
+  const enabledRules = [...rules]
+    .filter((r) => r.enabled)
+    .sort((a, b) => b.priority - a.priority);
+  if (prioritized.length === 0 || enabledRules.length === 0) return null;
+
+  const patternMatches = (pat: string, cand: string): boolean => {
+    const p = pat.trim().toLowerCase();
+    const c = cand.trim().toLowerCase();
+    if (!p || !c) return false;
+    return p.endsWith("*") ? c.startsWith(p.slice(0, -1)) : p === c;
+  };
+
+  const formatLabel = (
+    name: string,
+    area: Area,
+    sub: string | null
+  ): string => (sub ? `${name} -> ${area} / ${sub}` : `${name} -> ${area}`);
+
+  for (const stream of prioritized) {
+    if (!stream.hasActiveOutput && !stream.hasActiveMic) continue;
+
+    if (stream.portalAppId) {
+      for (const rule of enabledRules) {
+        if (
+          (rule.matchField === "portal.app_id" || rule.matchField === "any") &&
+          patternMatches(rule.matchPattern, stream.portalAppId)
+        ) {
+          return {
+            rule,
+            matchedStream: stream,
+            matchedOnField: "portal.app_id",
+            ruleLabel: formatLabel(
+              stream.displayName,
+              rule.targetArea,
+              rule.targetSubArea
+            ),
+          };
+        }
+      }
+    }
+
+    if (stream.applicationId) {
+      for (const rule of enabledRules) {
+        if (
+          (rule.matchField === "application.id" || rule.matchField === "any") &&
+          patternMatches(rule.matchPattern, stream.applicationId)
+        ) {
+          return {
+            rule,
+            matchedStream: stream,
+            matchedOnField: "application.id",
+            ruleLabel: formatLabel(
+              stream.displayName,
+              rule.targetArea,
+              rule.targetSubArea
+            ),
+          };
+        }
+      }
+    }
+
+    if (stream.binaryName) {
+      const normBin = normalizeBinaryBasename(stream.binaryName);
+      for (const rule of enabledRules) {
+        if (rule.matchField === "binary" || rule.matchField === "any") {
+          const normPat = normalizeBinaryBasename(rule.matchPattern);
+          if (patternMatches(normPat, normBin)) {
+            return {
+              rule,
+              matchedStream: stream,
+              matchedOnField: "binary",
+              ruleLabel: formatLabel(
+                stream.displayName,
+                rule.targetArea,
+                rule.targetSubArea
+              ),
+            };
+          }
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+const IDLE_RECORDING_STATUS: RecordingSessionStatus = {
+  state: "idle",
+  sessionId: null,
+  workspaceId: null,
+  title: null,
+  elapsedMs: 0,
+  micLevel: 0,
+  appLevel: 0,
+  captureKind: "Capture-Single",
+  selectedStreams: [],
+  targetArea: "Unsorted",
+  targetSubArea: null,
+  matchedRuleLabel: null,
+};
+
+export function createInMemoryIpcClient(): InMemoryVhStore {
+  let workspaces: WorkspaceSummary[] = [];
+  let activeWorkspaceId = "ws-engineering";
+  let captures: CaptureDetail[] = [];
+  let polishProfiles: PolishProfileSummary[] = [];
+  let retentionByWorkspace = new Map<string, AreaRetentionPolicy[]>();
+  let sourceRulesByWorkspace = new Map<string, SourceRule[]>();
+  let mockDetectedStreams: DetectedAudioStream[] = [];
+  let recordingStatus: RecordingSessionStatus = { ...IDLE_RECORDING_STATUS };
+  const mockMediaFixtures = new Map<string, MockMediaFixtureConfig>();
+  const mockSessionToken = "a1b2c3d4".repeat(8);
+  let appearance: AppearanceState = {
+    theme: "carbon",
+    accent: "copper",
+    tileOpacity: 0.76,
+    glassBlur: 16,
+    customCss: DEFAULT_CUSTOM_CSS,
+    themeCssPath: "~/.config/voice-harness/theme.css",
+  };
+  let matonApiKeySecret: string | null = null;
+  let llmProviders: LlmProviderStatus[] = [];
+  const llmApiKeys = new Map<string, string>();
+  let activePolishProviderId: string | null = null;
+  let activePolishModel: string | null = null;
+  const mockLlmQueue: MockLlmResponseFixture[] = [];
+  const recordedPolishPrompts: RecordedPolishPromptCall[] = [];
+  let calendarOffline = false;
+  let calendarSources: CalendarSourceConfig[] = [];
+  let calendarCacheByWorkspace = new Map<string, UpcomingCalendarEvent[]>();
+  let mockMatonEvents: MockCalendarFixtureEvent[] = [];
+  const mockIcsFeeds = new Map<string, MockCalendarFixtureEvent[]>();
+  const cssListeners = new Set<(css: string) => void>();
+  let mockHardwareProfile: HardwareProfile = {
+    cpuModel: "AMD Ryzen 7 7800X3D",
+    logicalCores: 16,
+    availableRamMib: 32_768,
+    totalRamMib: 65_536,
+    hasAvx2: true,
+    hasAvx512: true,
+    hasVulkan: true,
+    vulkanDeviceName: "AMD Radeon (Vulkan)",
+  };
+  let mockRecordingActive = false;
+  let mockModels: DiscoveredSpeechModel[] = [];
+  let workspaceTranscriptionDefaults = new Map<
+    string,
+    TranscriptionTargetSelection
+  >();
+  let workspaceSpokenLanguages = new Map<string, string[]>();
+  let captureTranscriptionOverrides = new Map<
+    string,
+    TranscriptionTargetSelection
+  >();
+  let cloudApiKeys = new Map<CloudSttProvider, string>();
+  let transcriptionJobs: TranscriptionJobSummary[] = [];
+  let lastTranscriptionTelemetry: {
+    activeModel: string;
+    cpuRtfLabel: string;
+  } | null = null;
+  let harnessVocabEntries: HarnessVocabEntry[] = [];
+  let workspaceContextSources: WorkspaceContextSource[] = [];
+  const mockRepoFixtures = new Map<string, MockRepoFixtureConfig>();
+  const blockEditBursts = new Map<
+    string,
+    {
+      baselineText: string;
+      baselineWords: WordAnchor[];
+      lastEditMs: number;
+      burstCardIds: string[];
+    }
+  >();
+  let idSeq = 100;
+
+  function nextId(prefix: string): string {
+    idSeq += 1;
+    return `${prefix}-${idSeq}`;
+  }
+
+  function recomputeWorkspaceCounts(): void {
+    workspaces = workspaces.map((w) => {
+      const wsCaps = captures.filter((c) => c.workspaceId === w.id);
+      return {
+        ...w,
+        captureCount: wsCaps.length,
+        unsortedCount: wsCaps.filter((c) => c.area === "Unsorted").length,
+      };
+    });
+  }
+
+  function toSummary(c: CaptureDetail): CaptureSummary {
+    return {
+      id: c.id,
+      workspaceId: c.workspaceId,
+      title: c.title,
+      captureKind: c.captureKind,
+      area: c.area,
+      subArea: c.subArea,
+      folder: c.folder,
+      pinned: c.pinned,
+      mediaType: c.mediaType,
+      mediaStorageKind: c.mediaStorageKind,
+      durationMs: c.durationMs,
+      tags: [...c.tags],
+      recordedAt: c.recordedAt,
+      dateGroup: c.dateGroup,
+    };
+  }
+
+  function filterCaptures(filter: CaptureFilter): CaptureSummary[] {
+    const bucket = filter.bucket && filter.bucket.trim() ? filter.bucket.trim() : "All";
+    const subArea =
+      filter.subArea && filter.subArea.trim() && filter.subArea !== "All"
+        ? filter.subArea.trim()
+        : null;
+    const folder = filter.folder && filter.folder.trim() ? filter.folder.trim() : null;
+    const tag = filter.tag ? normalizeTag(filter.tag) : null;
+    const q = filter.searchQuery ? filter.searchQuery.trim().toLowerCase() : "";
+
+    return captures
+      .filter((c) => {
+        if (c.workspaceId !== filter.workspaceId) return false;
+        if (filter.pinnedOnly && !c.pinned) return false;
+        if (folder && c.folder !== folder) return false;
+        if (bucket !== "All" && c.area !== bucket) return false;
+        if (subArea && c.subArea !== subArea) return false;
+        if (tag && !c.tags.includes(tag)) return false;
+        if (q) {
+          const hitTitle = c.title.toLowerCase().includes(q);
+          const hitTag = c.tags.some((t) => t.toLowerCase().includes(q.replace(/^#/, "")));
+          const hitBlock = c.blocks.some((b) => b.text.toLowerCase().includes(q));
+          const hitNote = c.blocks.some(
+            (b) => b.editorNote && b.editorNote.toLowerCase().includes(q)
+          );
+          const hitSpeaker = c.speakers.some((s) => s.name.toLowerCase().includes(q));
+          const hitPolish = c.polishOutputs.some(
+            (p) =>
+              p.summary.toLowerCase().includes(q) ||
+              p.contentMd.toLowerCase().includes(q)
+          );
+          if (
+            !hitTitle &&
+            !hitTag &&
+            !hitBlock &&
+            !hitNote &&
+            !hitSpeaker &&
+            !hitPolish
+          ) {
+            return false;
+          }
+        }
+        return true;
+      })
+      .map(toSummary);
+  }
+
+  function buildGroupedArchive(filter: CaptureFilter): GroupedArchiveView {
+    const filtered = filterCaptures(filter);
+    const pinned = filtered.filter((c) => c.pinned);
+    const unpinned = filtered.filter((c) => !c.pinned);
+
+    const dateOrder: DateGroup[] = ["Today", "Yesterday", "This Week", "Older"];
+    const historyGroups = dateOrder
+      .map((group) => ({
+        group,
+        captures: unpinned.filter((c) => c.dateGroup === group),
+      }))
+      .filter((g) => g.captures.length > 0);
+
+    const folderSource =
+      (!filter.bucket || filter.bucket === "All") &&
+      !filter.folder &&
+      !(filter.searchQuery && filter.searchQuery.trim())
+        ? filterCaptures({
+            workspaceId: filter.workspaceId,
+            bucket: "All",
+            tag: filter.tag ?? null,
+          })
+        : filtered;
+
+    const folderMap = new Map<string, CaptureSummary[]>();
+    for (const item of folderSource) {
+      if (item.folder) {
+        const arr = folderMap.get(item.folder) ?? [];
+        arr.push(item);
+        folderMap.set(item.folder, arr);
+      }
+    }
+    const folders = Array.from(folderMap.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([name, items]) => ({ name, captures: items }));
+
+    return { pinned, folders, historyGroups };
+  }
+
+  function getOpenTasksForWorkspace(workspaceId: string): TaskItem[] {
+    return captures
+      .filter((c) => c.workspaceId === workspaceId)
+      .flatMap((c) =>
+        c.tasks
+          .filter((t) => !t.done)
+          .map((t) => ({ ...t, captureTitle: c.title }))
+      );
+  }
+
+  function getWorkspaceTagList(workspaceId: string): string[] {
+    const set = new Set<string>();
+    for (const c of captures) {
+      if (c.workspaceId === workspaceId) {
+        for (const t of c.tags) set.add(t);
+      }
+    }
+    return Array.from(set).sort();
+  }
+
+  function reset(): void {
+    idSeq = 100;
+    activeWorkspaceId = "ws-engineering";
+    appearance = {
+      theme: "carbon",
+      accent: "copper",
+      tileOpacity: 0.76,
+      glassBlur: 16,
+      customCss: DEFAULT_CUSTOM_CSS,
+      themeCssPath: "~/.config/voice-harness/theme.css",
+    };
+
+    llmApiKeys.clear();
+    activePolishProviderId = null;
+    activePolishModel = null;
+    mockLlmQueue.length = 0;
+    recordedPolishPrompts.length = 0;
+    llmProviders = [
+      {
+        id: "anthropic",
+        label: "Anthropic",
+        group: "Big 3",
+        protocol: "anthropic_messages",
+        baseUrl: "https://api.anthropic.com",
+        defaultBaseUrl: "https://api.anthropic.com",
+        selectedModel: "claude-sonnet-4-5",
+        defaultModel: "claude-sonnet-4-5",
+        recommendedModels: ["claude-sonnet-4-5", "claude-haiku-4-5"],
+        requiresApiKey: true,
+        hasApiKey: false,
+        localQuickPresets: [],
+      },
+      {
+        id: "openai",
+        label: "OpenAI",
+        group: "Big 3",
+        protocol: "open_ai_compatible",
+        baseUrl: "https://api.openai.com/v1",
+        defaultBaseUrl: "https://api.openai.com/v1",
+        selectedModel: "gpt-4.1-mini",
+        defaultModel: "gpt-4.1-mini",
+        recommendedModels: ["gpt-4.1-mini", "gpt-4.1"],
+        requiresApiKey: true,
+        hasApiKey: false,
+        localQuickPresets: [],
+      },
+      {
+        id: "gemini",
+        label: "Google Gemini",
+        group: "Big 3",
+        protocol: "google_gemini",
+        baseUrl: "https://generativelanguage.googleapis.com",
+        defaultBaseUrl: "https://generativelanguage.googleapis.com",
+        selectedModel: "gemini-2.5-flash",
+        defaultModel: "gemini-2.5-flash",
+        recommendedModels: ["gemini-2.5-flash", "gemini-2.5-pro"],
+        requiresApiKey: true,
+        hasApiKey: false,
+        localQuickPresets: [],
+      },
+      {
+        id: "openrouter",
+        label: "OpenRouter",
+        group: "Aggregator",
+        protocol: "open_ai_compatible",
+        baseUrl: "https://openrouter.ai/api/v1",
+        defaultBaseUrl: "https://openrouter.ai/api/v1",
+        selectedModel: "deepseek/deepseek-chat-v3-0324",
+        defaultModel: "deepseek/deepseek-chat-v3-0324",
+        recommendedModels: [
+          "deepseek/deepseek-chat-v3-0324",
+          "anthropic/claude-sonnet-4.5",
+          "google/gemini-2.5-flash",
+        ],
+        requiresApiKey: true,
+        hasApiKey: false,
+        localQuickPresets: [],
+      },
+      {
+        id: "deepseek",
+        label: "DeepSeek",
+        group: "Chinese Models",
+        protocol: "open_ai_compatible",
+        baseUrl: "https://api.deepseek.com/v1",
+        defaultBaseUrl: "https://api.deepseek.com/v1",
+        selectedModel: "deepseek-chat",
+        defaultModel: "deepseek-chat",
+        recommendedModels: ["deepseek-chat", "deepseek-reasoner"],
+        requiresApiKey: true,
+        hasApiKey: false,
+        localQuickPresets: [],
+      },
+      {
+        id: "qwen",
+        label: "Qwen / DashScope",
+        group: "Chinese Models",
+        protocol: "open_ai_compatible",
+        baseUrl: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+        defaultBaseUrl: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+        selectedModel: "qwen-plus",
+        defaultModel: "qwen-plus",
+        recommendedModels: ["qwen-plus", "qwen3-8b"],
+        requiresApiKey: true,
+        hasApiKey: false,
+        localQuickPresets: [],
+      },
+      {
+        id: "kimi",
+        label: "Moonshot / Kimi",
+        group: "Chinese Models",
+        protocol: "open_ai_compatible",
+        baseUrl: "https://api.moonshot.ai/v1",
+        defaultBaseUrl: "https://api.moonshot.ai/v1",
+        selectedModel: "kimi-k2",
+        defaultModel: "kimi-k2",
+        recommendedModels: ["kimi-k2", "moonshot-v1-32k"],
+        requiresApiKey: true,
+        hasApiKey: false,
+        localQuickPresets: [],
+      },
+      {
+        id: "glm",
+        label: "Zhipu / GLM",
+        group: "Chinese Models",
+        protocol: "open_ai_compatible",
+        baseUrl: "https://open.bigmodel.cn/api/paas/v4",
+        defaultBaseUrl: "https://open.bigmodel.cn/api/paas/v4",
+        selectedModel: "glm-4.5",
+        defaultModel: "glm-4.5",
+        recommendedModels: ["glm-4.5", "glm-4-flash"],
+        requiresApiKey: true,
+        hasApiKey: false,
+        localQuickPresets: [],
+      },
+      {
+        id: "minimax",
+        label: "MiniMax",
+        group: "Chinese Models",
+        protocol: "open_ai_compatible",
+        baseUrl: "https://api.minimax.io/v1",
+        defaultBaseUrl: "https://api.minimax.io/v1",
+        selectedModel: "MiniMax-Text-01",
+        defaultModel: "MiniMax-Text-01",
+        recommendedModels: ["MiniMax-Text-01"],
+        requiresApiKey: true,
+        hasApiKey: false,
+        localQuickPresets: [],
+      },
+      {
+        id: "local_openai",
+        label: "Local OpenAI-compatible",
+        group: "Local",
+        protocol: "open_ai_compatible",
+        baseUrl: "http://127.0.0.1:11434/v1",
+        defaultBaseUrl: "http://127.0.0.1:11434/v1",
+        selectedModel: "qwen3:8b",
+        defaultModel: "qwen3:8b",
+        recommendedModels: [
+          "qwen3:8b",
+          "llama3.1:8b",
+          "local-gguf",
+          "Qwen/Qwen3-8B",
+        ],
+        requiresApiKey: false,
+        hasApiKey: false,
+        localQuickPresets: [
+          {
+            id: "ollama",
+            label: "Ollama",
+            baseUrl: "http://127.0.0.1:11434/v1",
+            defaultModel: "qwen3:8b",
+          },
+          {
+            id: "llama_server",
+            label: "llama-server",
+            baseUrl: "http://127.0.0.1:8080/v1",
+            defaultModel: "local-gguf",
+          },
+          {
+            id: "vllm",
+            label: "vLLM",
+            baseUrl: "http://127.0.0.1:8000/v1",
+            defaultModel: "Qwen/Qwen3-8B",
+          },
+        ],
+      },
+    ];
+
+    polishProfiles = [
+      {
+        id: "prof-meeting-distill",
+        name: "Meeting Distill & Tasks",
+        description: "Structured decisions, concise summary, and timestamp-linked tasks",
+        modelFitTier: "small_friendly",
+        modelFitBadge: "Small-Model Friendly · DeepSeek V3 / Gemini Flash / Qwen 8B",
+        systemPrompt:
+          "Distill spoken blocks into structured decisions, concise summary, and timestamp-linked tasks while honoring Editor Notes.",
+        defaultProvider: "deepseek",
+        defaultModel: "deepseek-chat",
+        isBuiltin: true,
+      },
+      {
+        id: "prof-clean-monologue",
+        name: "Clean Monologue",
+        description: "Readable prose paragraphs preserving spoken intent and nuance",
+        modelFitTier: "small_friendly",
+        modelFitBadge: "Small-Model Friendly · DeepSeek V3 / Gemini Flash / Qwen 8B",
+        systemPrompt:
+          "Transform spoken monologue into clear prose paragraphs while preserving voice and honoring Editor Notes.",
+        defaultProvider: "qwen",
+        defaultModel: "qwen3-8b",
+        isBuiltin: true,
+      },
+      {
+        id: "prof-adr-draft",
+        name: "Technical ADR / Spec Draft",
+        description: "Context, considered options, and architectural decision record",
+        modelFitTier: "deep_reasoning",
+        modelFitBadge: "Deep Reasoning · Claude Sonnet / DeepSeek R1",
+        systemPrompt:
+          "Draft a structured Technical Architecture Decision Record grounded in the Transcript and Editor Notes.",
+        defaultProvider: "anthropic",
+        defaultModel: "claude-sonnet-4-5",
+        isBuiltin: true,
+      },
+      {
+        id: "prof-journal-reflection",
+        name: "Journal Reflection",
+        description: "Calm synthesis of recurring themes and open questions",
+        modelFitTier: "small_friendly",
+        modelFitBadge: "Small-Model Friendly · DeepSeek V3 / Gemini Flash / Local 8B",
+        systemPrompt:
+          "Synthesize recurring themes and open questions from a personal voice journal entry.",
+        defaultProvider: "gemini",
+        defaultModel: "gemini-2.5-flash",
+        isBuiltin: true,
+      },
+    ];
+
+    workspaces = [
+      {
+        id: "ws-engineering",
+        name: "Engineering",
+        captureCount: 6,
+        unsortedCount: 1,
+        createdAt: "2026-12-15T10:00:00Z",
+      },
+      {
+        id: "ws-studio",
+        name: "Personal Studio",
+        captureCount: 1,
+        unsortedCount: 0,
+        createdAt: "2026-12-15T10:05:00Z",
+      },
+    ];
+    retentionByWorkspace = new Map([
+      ["ws-engineering", defaultPoliciesForWorkspace("ws-engineering")],
+      ["ws-studio", defaultPoliciesForWorkspace("ws-studio")],
+    ]);
+    sourceRulesByWorkspace = new Map([
+      ["ws-engineering", defaultSourceRulesForWorkspace("ws-engineering")],
+      ["ws-studio", defaultSourceRulesForWorkspace("ws-studio")],
+    ]);
+    mockDetectedStreams = [
+      {
+        nodeId: "174",
+        portalAppId: "com.discordapp.Discord",
+        applicationId: null,
+        binaryName: "discord",
+        displayName: "Discord",
+        hasActiveOutput: true,
+        hasActiveMic: true,
+      },
+      {
+        nodeId: "101",
+        portalAppId: null,
+        applicationId: null,
+        binaryName: "spotify",
+        displayName: "Spotify",
+        hasActiveOutput: true,
+        hasActiveMic: false,
+      },
+    ];
+    recordingStatus = { ...IDLE_RECORDING_STATUS };
+    mockMediaFixtures.clear();
+    mockRecordingActive = false;
+    mockHardwareProfile = {
+      cpuModel: "AMD Ryzen 7 7800X3D",
+      logicalCores: 16,
+      availableRamMib: 32_768,
+      totalRamMib: 65_536,
+      hasAvx2: true,
+      hasAvx512: true,
+      hasVulkan: true,
+      vulkanDeviceName: "AMD Radeon (Vulkan)",
+    };
+    mockModels = buildDefaultInMemorySpeechModels();
+    workspaceTranscriptionDefaults = new Map();
+    workspaceSpokenLanguages = new Map();
+    captureTranscriptionOverrides = new Map();
+    cloudApiKeys = new Map();
+    transcriptionJobs = [];
+    lastTranscriptionTelemetry = null;
+    mockRepoFixtures.clear();
+    blockEditBursts.clear();
+
+    const seedTs = "2026-12-15T10:00:00Z";
+    harnessVocabEntries = [
+      ["pipe wire", "PipeWire"],
+      ["ryoko", "Ryoku"],
+      ["hyperland", "Hyprland"],
+      ["nemotron", "Nemotron"],
+      ["cachy os", "CachyOS"],
+    ].map(([wrongVariant, canonicalTerm], idx) => ({
+      id: `voc-seed-${idx + 1}`,
+      workspaceId: "ws-engineering",
+      wrongVariant,
+      canonicalTerm,
+      confidence: 0.96,
+      status: "active" as const,
+      captureId: null,
+      captureTitle: null,
+      blockId: null,
+      startMs: null,
+      endMs: null,
+      contextSentence: null,
+      candidates: [canonicalTerm],
+      createdAt: seedTs,
+    }));
+
+    workspaceContextSources = [
+      {
+        id: "ctx-seed-1",
+        workspaceId: "ws-engineering",
+        sourceKind: "git_repo",
+        label: "voice-harness",
+        pathOrContent: "~/src/voice-harness",
+        tokenBudget: 1500,
+        enabled: true,
+        createdAt: seedTs,
+      },
+      {
+        id: "ctx-seed-2",
+        workspaceId: "ws-engineering",
+        sourceKind: "git_repo",
+        label: "ryoku-dotfiles",
+        pathOrContent: "~/src/ryoku",
+        tokenBudget: 1500,
+        enabled: true,
+        createdAt: seedTs,
+      },
+    ];
+
+    captures = [
+      {
+        id: "cap-pipewire-sync",
+        workspaceId: "ws-engineering",
+        title: "PipeWire Audio Routing and Wayland Scrubbing Sync",
+        captureKind: "Capture-Meeting",
+        area: "Meetings",
+        subArea: "Work",
+        folder: "E1 Architecture",
+        pinned: true,
+        mediaType: "audio",
+        mediaStorageKind: "managed",
+        mediaPath: null,
+        sourceLabel: "Brave Meet + Shure MV7 (Dual-track .opus)",
+        asrModel: "cohere-transcribe-2.0 · Q8_0 (CPU)",
+        durationMs: 1_120_000,
+        waveformPeaks20hz: [
+          24, 42, 68, 55, 31, 62, 84, 79, 48, 36, 71, 88, 92, 64, 40, 29, 58, 76, 81, 53,
+          45, 67, 73, 38, 22, 60, 85, 90, 74, 52, 41, 63, 77, 69, 34, 49, 82, 95, 78, 56,
+        ],
+        waveformChannels: 1,
+        suggestedDestination: null,
+        tags: ["e1-spec", "pipewire", "wayland"],
+        recordedAt: "2026-12-15T15:00:00Z",
+        dateGroup: "Today",
+        speakers: [
+          {
+            id: "spk-you",
+            slotId: "spk-you",
+            name: "You (Mic)",
+            isSelf: true,
+            colorVar: "--spk-1",
+            talkMs: 425_600,
+            sharePct: 38,
+          },
+          {
+            id: "spk-lea",
+            slotId: "spk-lea",
+            name: "Lea Weber",
+            isSelf: false,
+            colorVar: "--spk-2",
+            talkMs: 492_800,
+            sharePct: 44,
+          },
+          {
+            id: "spk-marc",
+            slotId: "spk-marc",
+            name: "Marc Koenig",
+            isSelf: false,
+            colorVar: "--spk-3",
+            talkMs: 201_600,
+            sharePct: 18,
+          },
+        ],
+        timelineSegments: [
+          { speakerId: "spk-you", startMs: 12_000, endMs: 94_000, startPct: 1, widthPct: 16 },
+          { speakerId: "spk-lea", startMs: 94_000, endMs: 265_000, startPct: 8, widthPct: 24 },
+          { speakerId: "spk-you", startMs: 265_000, endMs: 418_000, startPct: 24, widthPct: 18 },
+          { speakerId: "spk-marc", startMs: 418_000, endMs: 710_000, startPct: 37, widthPct: 20 },
+          { speakerId: "spk-lea", startMs: 710_000, endMs: 1_120_000, startPct: 63, widthPct: 22 },
+        ],
+        blocks: [
+          {
+            id: "blk-1",
+            captureId: "cap-pipewire-sync",
+            seq: 0,
+            startMs: 12_000,
+            endMs: 94_000,
+            speakerId: "spk-you",
+            text: "Let us lock the two open audio and media decisions for E1: how we tap individual apps like Discord or a browser tab under PipeWire without hijacking the desktop default audio sink.",
+            editorNote: null,
+          },
+          {
+            id: "blk-2",
+            captureId: "cap-pipewire-sync",
+            seq: 1,
+            startMs: 94_000,
+            endMs: 265_000,
+            speakerId: "spk-lea",
+            text: "We spawn a private support.null-audio-sink per session as Stream/Input/Audio and attach passive link-factory tees to the selected app output ports so desktop listening stays untouched while recording 48 kHz Opus.",
+            editorNote: null,
+          },
+          {
+            id: "blk-3",
+            captureId: "cap-pipewire-sync",
+            seq: 2,
+            startMs: 418_000,
+            endMs: 710_000,
+            speakerId: "spk-marc",
+            text: "For media scrubbing on Wayland WebKitGTK we bypass protocol-asset in favor of a token-authenticated 127.0.0.1 HTTP 206 Partial Content server paired with the DMA-BUF SHM safeguard.",
+            editorNote: null,
+          },
+        ],
+        polishOutputs: [
+          {
+            id: "po-seed-1",
+            captureId: "cap-pipewire-sync",
+            profileId: "prof-meeting-distill",
+            profileName: "Meeting Distill & Tasks",
+            versionNum: 1,
+            provider: "anthropic",
+            model: "claude-sonnet-4-5",
+            tokensUsed: 3420,
+            summary:
+              "Locked three E1 architecture decisions: private passive PipeWire null-audio-sink routing into 48 kHz Opus, token-authenticated 127.0.0.1 HTTP 206 range streaming on Wayland WebKitGTK, and CPU-first post-recording diarization.",
+            contentMd:
+              "- Flatpak-safe Source Rules resolve portal.app_id -> application.id -> binary.\n- Pre-computed 20 Hz waveform peaks render long sessions immediately.\n- Transcript stays untouched while Polish Profiles append sibling outputs.",
+            createdAt: "2026-12-15T15:30:00Z",
+          },
+        ],
+        tasks: [
+          {
+            id: "tsk-1",
+            workspaceId: "ws-engineering",
+            captureId: "cap-pipewire-sync",
+            captureTitle: "PipeWire Audio Routing and Wayland Scrubbing Sync",
+            sourceMs: 94_000,
+            text: "Encapsulate private PipeWire null-audio-sink behind AudioCaptureSource trait",
+            owner: "Lea",
+            done: false,
+          },
+          {
+            id: "tsk-2",
+            workspaceId: "ws-engineering",
+            captureId: "cap-pipewire-sync",
+            captureTitle: "PipeWire Audio Routing and Wayland Scrubbing Sync",
+            sourceMs: 418_000,
+            text: "Verify 127.0.0.1 HTTP 206 byte-range media seeking on Wayland WebKitGTK",
+            owner: "Marc",
+            done: true,
+          },
+        ],
+      },
+      {
+        id: "cap-journal-single",
+        workspaceId: "ws-engineering",
+        title: "Why the Spoken Transcript Is Never Overwritten",
+        captureKind: "Capture-Single",
+        area: "Journal",
+        subArea: null,
+        folder: "Design Principles",
+        pinned: true,
+        mediaType: "audio",
+        mediaStorageKind: "managed",
+        mediaPath: null,
+        sourceLabel: "Shure MV7 · Mono 48 kHz (.opus)",
+        asrModel: "parakeet-ultra · Q8_0 (CPU)",
+        durationMs: 405_000,
+        waveformPeaks20hz: [
+          18, 32, 54, 61, 49, 44, 63, 70, 52, 28, 35, 58, 67, 73, 60, 41, 25, 48, 64, 69,
+        ],
+        waveformChannels: 1,
+        suggestedDestination: null,
+        tags: ["journal", "polish-profiles"],
+        recordedAt: "2026-12-14T21:15:00Z",
+        dateGroup: "Yesterday",
+        speakers: [],
+        timelineSegments: [],
+        blocks: [
+          {
+            id: "blk-s1",
+            captureId: "cap-journal-single",
+            seq: 0,
+            startMs: 0,
+            endMs: 112_000,
+            speakerId: null,
+            text: "In ephemeral push-to-talk tools, the spoken wording disappears the instant a language model smooths the text. In a long-term archive losing the original phrasing destroys the historical record.",
+            editorNote: null,
+          },
+          {
+            id: "blk-s2",
+            captureId: "cap-journal-single",
+            seq: 1,
+            startMs: 112_000,
+            endMs: 405_000,
+            speakerId: null,
+            text: "Separating the time-aligned Transcript from derived Polish Outputs lets us run a concise task extraction today and a technical specification draft next week against the exact same source paragraphs.",
+            editorNote: null,
+          },
+        ],
+        polishOutputs: [
+          {
+            id: "po-seed-2",
+            captureId: "cap-journal-single",
+            profileId: "prof-clean-monologue",
+            profileName: "Clean Monologue",
+            versionNum: 1,
+            provider: "openai_compat",
+            model: "deepseek-chat",
+            tokensUsed: 980,
+            summary:
+              "Voice Harness preserves the spoken Transcript as the editable source of truth while Polish Profiles generate independent sibling tabs.",
+            contentMd:
+              "- Capture-Single omits speaker diarization in favor of continuous time-marked prose.\n- Retention Policies clean up managed media while keeping text searchable.",
+            createdAt: "2026-12-14T21:23:00Z",
+          },
+        ],
+        tasks: [
+          {
+            id: "tsk-j1",
+            workspaceId: "ws-engineering",
+            captureId: "cap-journal-single",
+            captureTitle: "Why the Spoken Transcript Is Never Overwritten",
+            sourceMs: 112_000,
+            text: "Keep block start_ms and end_ms stable across inline human typo edits",
+            owner: "Dion",
+            done: false,
+          },
+        ],
+      },
+      {
+        id: "cap-unsorted-discord",
+        workspaceId: "ws-engineering",
+        title: "Discord Sync: Worker File Paths Instead of Giant Stdin Pipes",
+        captureKind: "Capture-Meeting",
+        area: "Unsorted",
+        subArea: null,
+        folder: null,
+        pinned: false,
+        mediaType: "audio",
+        mediaStorageKind: "managed",
+        mediaPath: null,
+        sourceLabel: "Discord + Mic (Dual-track .opus)",
+        asrModel: "cohere-transcribe-2.0-nano · Q8_0 (CPU)",
+        durationMs: 640_000,
+        waveformPeaks20hz: [30, 58, 74, 62, 41, 35, 69, 83, 77, 50, 29, 64, 81, 72, 46, 38],
+        waveformChannels: 1,
+        suggestedDestination: {
+          area: "Meetings",
+          subArea: "Work",
+          rule: "Discord -> Meetings / Work",
+        },
+        tags: ["rust-ipc", "worker"],
+        recordedAt: "2026-12-15T15:40:00Z",
+        dateGroup: "Today",
+        speakers: [
+          {
+            id: "spk-u-you",
+            slotId: "spk-you",
+            name: "You (Mic)",
+            isSelf: true,
+            colorVar: "--spk-1",
+            talkMs: 345_600,
+            sharePct: 54,
+          },
+          {
+            id: "spk-u-jan",
+            slotId: "spk-jan",
+            name: "Jan (Discord)",
+            isSelf: false,
+            colorVar: "--spk-2",
+            talkMs: 294_400,
+            sharePct: 46,
+          },
+        ],
+        timelineSegments: [
+          { speakerId: "spk-u-you", startMs: 0, endMs: 88_000, startPct: 0, widthPct: 54 },
+          { speakerId: "spk-u-jan", startMs: 88_000, endMs: 240_000, startPct: 54, widthPct: 46 },
+        ],
+        blocks: [
+          {
+            id: "blk-u1",
+            captureId: "cap-unsorted-discord",
+            seq: 0,
+            startMs: 0,
+            endMs: 88_000,
+            speakerId: "spk-u-you",
+            text: "Piping raw PCM over stdin works for five-second dictations, but a two-hour meeting would push over half a gigabyte through a pipe.",
+            editorNote: null,
+          },
+          {
+            id: "blk-u2",
+            captureId: "cap-unsorted-discord",
+            seq: 1,
+            startMs: 88_000,
+            endMs: 240_000,
+            speakerId: "spk-u-jan",
+            text: "Passing the decoded 16 kHz mono scratch WAV file path to the isolated transcribe-cpp worker avoids pipe backpressure completely.",
+            editorNote: null,
+          },
+        ],
+        polishOutputs: [],
+        tasks: [
+          {
+            id: "tsk-u1",
+            workspaceId: "ws-engineering",
+            captureId: "cap-unsorted-discord",
+            captureTitle: "Discord Sync: Worker File Paths Instead of Giant Stdin Pipes",
+            sourceMs: 88_000,
+            text: "Pass scratch WAV file path instead of stdin PCM pipe to transcribe-cpp worker",
+            owner: "Dion",
+            done: false,
+          },
+        ],
+      },
+      {
+        id: "cap-prof-checkin",
+        workspaceId: "ws-engineering",
+        title: "Open Source Wayland Audio Contract Check-in",
+        captureKind: "Capture-Meeting",
+        area: "Meetings",
+        subArea: "Professional",
+        folder: "E1 Architecture",
+        pinned: false,
+        mediaType: "audio",
+        mediaStorageKind: "managed",
+        mediaPath: null,
+        sourceLabel: "Brave Meet + Mic",
+        asrModel: "parakeet-ultra · Q8_0 (CPU)",
+        durationMs: 480_000,
+        waveformPeaks20hz: [28, 52, 64, 71, 49, 38, 61, 79, 68, 44, 35, 57],
+        waveformChannels: 1,
+        suggestedDestination: null,
+        tags: ["community", "pipewire"],
+        recordedAt: "2026-12-14T14:00:00Z",
+        dateGroup: "Yesterday",
+        speakers: [
+          {
+            id: "spk-p-you",
+            slotId: "spk-you",
+            name: "You (Mic)",
+            isSelf: true,
+            colorVar: "--spk-1",
+            talkMs: 240_000,
+            sharePct: 50,
+          },
+          {
+            id: "spk-p-guest",
+            slotId: "spk-guest",
+            name: "Alex Rivera",
+            isSelf: false,
+            colorVar: "--spk-2",
+            talkMs: 240_000,
+            sharePct: 50,
+          },
+        ],
+        timelineSegments: [
+          { speakerId: "spk-p-you", startMs: 0, endMs: 240_000, startPct: 0, widthPct: 50 },
+          { speakerId: "spk-p-guest", startMs: 240_000, endMs: 480_000, startPct: 50, widthPct: 50 },
+        ],
+        blocks: [
+          {
+            id: "blk-p1",
+            captureId: "cap-prof-checkin",
+            seq: 0,
+            startMs: 0,
+            endMs: 240_000,
+            speakerId: "spk-p-you",
+            text: "Keeping Linux PipeWire behind a clean Rust trait lets E1 ship dual-track per-app capture now without blocking future OS adapters.",
+            editorNote: null,
+          },
+        ],
+        polishOutputs: [],
+        tasks: [],
+      },
+      {
+        id: "cap-obs-video",
+        workspaceId: "ws-engineering",
+        title: "OBS Walkthrough: 1080p Wayland Video Scrubbing Benchmark",
+        captureKind: "Capture-Single",
+        area: "Recordings",
+        subArea: null,
+        folder: "Benchmarks",
+        pinned: false,
+        mediaType: "video",
+        mediaStorageKind: "linked",
+        mediaPath: "/home/user/Videos/wayland-scrub-demo.mp4",
+        sourceLabel: "Linked in-place · wayland-scrub-demo.mp4 (1080p)",
+        asrModel: "cohere-transcribe-2.0 · Q8_0 (CPU)",
+        durationMs: 310_000,
+        waveformPeaks20hz: [22, 47, 63, 71, 58, 40, 52, 78, 84, 66, 45, 36, 61, 74, 69, 49],
+        waveformChannels: 1,
+        suggestedDestination: null,
+        tags: ["video-import", "wayland"],
+        recordedAt: "2026-12-12T14:20:00Z",
+        dateGroup: "This Week",
+        speakers: [],
+        timelineSegments: [],
+        blocks: [
+          {
+            id: "blk-v1",
+            captureId: "cap-obs-video",
+            seq: 0,
+            startMs: 0,
+            endMs: 158_000,
+            speakerId: null,
+            text: "Linking a multi-hundred-megabyte OBS recording in-place avoids duplicating media on disk and permanently exempts user-owned files from automatic retention deletion.",
+            editorNote: null,
+          },
+        ],
+        polishOutputs: [],
+        tasks: [],
+      },
+      {
+        id: "cap-older-conv",
+        workspaceId: "ws-engineering",
+        title: "1:1 Sparring: Open-Speaker Acoustic Bleed Gate",
+        captureKind: "Capture-Meeting",
+        area: "Conversations",
+        subArea: null,
+        folder: null,
+        pinned: false,
+        mediaType: "audio",
+        mediaStorageKind: "managed",
+        mediaPath: null,
+        sourceLabel: "Discord + Laptop Mic",
+        asrModel: "parakeet-ultra · Q8_0 (CPU)",
+        durationMs: 520_000,
+        waveformPeaks20hz: [26, 44, 69, 75, 58, 39, 61, 82, 70, 48, 34, 57, 79, 64],
+        waveformChannels: 1,
+        suggestedDestination: null,
+        tags: ["audio-bleed", "vad"],
+        recordedAt: "2026-12-01T11:05:00Z",
+        dateGroup: "Older",
+        speakers: [
+          {
+            id: "spk-c-you",
+            slotId: "spk-you",
+            name: "You (Mic)",
+            isSelf: true,
+            colorVar: "--spk-1",
+            talkMs: 249_600,
+            sharePct: 48,
+          },
+          {
+            id: "spk-c-nora",
+            slotId: "spk-nora",
+            name: "Nora Blum",
+            isSelf: false,
+            colorVar: "--spk-2",
+            talkMs: 270_400,
+            sharePct: 52,
+          },
+        ],
+        timelineSegments: [
+          { speakerId: "spk-c-nora", startMs: 0, endMs: 270_400, startPct: 0, widthPct: 52 },
+          { speakerId: "spk-c-you", startMs: 270_400, endMs: 520_000, startPct: 52, widthPct: 48 },
+        ],
+        blocks: [
+          {
+            id: "blk-c1",
+            captureId: "cap-older-conv",
+            seq: 0,
+            startMs: 0,
+            endMs: 95_000,
+            speakerId: "spk-c-nora",
+            text: "An RMS and cross-correlation bleed gate between the App track and Mic track suppresses open-speaker echo windows before Silero-VAD runs.",
+            editorNote: null,
+          },
+        ],
+        polishOutputs: [],
+        tasks: [],
+      },
+      {
+        id: "cap-studio-note",
+        workspaceId: "ws-studio",
+        title: "Evening Note: Quiet Acoustic Instruments Over Dashboard Clutter",
+        captureKind: "Capture-Single",
+        area: "Journal",
+        subArea: null,
+        folder: "Reflections",
+        pinned: true,
+        mediaType: "audio",
+        mediaStorageKind: "managed",
+        mediaPath: null,
+        sourceLabel: "Zoom H5 Import (.flac)",
+        asrModel: "parakeet-ultra · Q8_0 (CPU)",
+        durationMs: 230_000,
+        waveformPeaks20hz: [16, 34, 52, 48, 39, 57, 64, 46, 30, 44, 58, 50, 33, 22],
+        waveformChannels: 1,
+        suggestedDestination: null,
+        tags: ["design", "focus"],
+        recordedAt: "2026-12-13T22:10:00Z",
+        dateGroup: "This Week",
+        speakers: [],
+        timelineSegments: [],
+        blocks: [
+          {
+            id: "blk-st1",
+            captureId: "cap-studio-note",
+            seq: 0,
+            startMs: 0,
+            endMs: 115_000,
+            speakerId: null,
+            text: "A personal voice archive should read like an open notebook page with calm typography and instant jumps back to the spoken second.",
+            editorNote: null,
+          },
+        ],
+        polishOutputs: [],
+        tasks: [],
+      },
+    ];
+
+    matonApiKeySecret = null;
+    calendarOffline = false;
+    calendarSources = [];
+    mockMatonEvents = [
+      {
+        externalId: "maton-default-1",
+        title: "Wayland Shell & Retention Review",
+        timeLabel: "17:30–18:00",
+        dayGroup: "Today",
+        suggestedSubArea: "Work",
+      },
+      {
+        externalId: "maton-default-2",
+        title: "Rust Worker IPC & Model Tiering",
+        timeLabel: "Tomorrow, 10:00",
+        dayGroup: "Tomorrow",
+        suggestedSubArea: "Professional",
+      },
+    ];
+    mockIcsFeeds.clear();
+    calendarCacheByWorkspace = new Map([
+      [
+        "ws-engineering",
+        [
+          {
+            id: "calevt-seed-1",
+            sourceId: null,
+            sourceProvider: "local_cache",
+            sourceLabel: "Local schedule",
+            externalId: "hz-ux-checkin",
+            title: "Wayland Shell & Retention Review",
+            startsAt: "2026-12-15T17:30:00Z",
+            endsAt: "2026-12-15T18:00:00Z",
+            dayGroup: "Today",
+            timeLabel: "17:30–18:00",
+            attendees: ["lea@example.com"],
+            locationOrUrl: null,
+            suggestedArea: "Meetings",
+            suggestedSubArea: "Work",
+          },
+          {
+            id: "calevt-seed-2",
+            sourceId: null,
+            sourceProvider: "local_cache",
+            sourceLabel: "Local schedule",
+            externalId: "hz-worker-ipc",
+            title: "Rust Worker IPC & Model Tiering",
+            startsAt: "2026-12-16T10:00:00Z",
+            endsAt: "2026-12-16T10:45:00Z",
+            dayGroup: "Tomorrow",
+            timeLabel: "Tomorrow, 10:00",
+            attendees: ["marc@example.com"],
+            locationOrUrl: null,
+            suggestedArea: "Meetings",
+            suggestedSubArea: "Professional",
+          },
+        ],
+      ],
+    ]);
+
+    recomputeWorkspaceCounts();
+  }
+
+  reset();
+
+  async function buildBootstrap(): Promise<WorkbenchBootstrap> {
+    recomputeWorkspaceCounts();
+    const archive = buildGroupedArchive({
+      workspaceId: activeWorkspaceId,
+      bucket: "All",
+    });
+    const firstId =
+      archive.pinned[0]?.id ?? archive.historyGroups[0]?.captures[0]?.id ?? null;
+    const activeCapture = firstId
+      ? structuredClone(captures.find((c) => c.id === firstId) ?? null)
+      : null;
+
+    return {
+      workspaces: structuredClone(workspaces),
+      activeWorkspaceId,
+      appearance: structuredClone(appearance),
+      archive: structuredClone(archive),
+      workspaceTags: getWorkspaceTagList(activeWorkspaceId),
+      activeCapture,
+      polishProfiles: structuredClone(polishProfiles),
+      workspaceOpenTasks: structuredClone(getOpenTasksForWorkspace(activeWorkspaceId)),
+      horizonEvents: [
+        {
+          id: "hz-live-discord",
+          title: "Discord · #e1-architecture",
+          timeLabel: "Live now",
+          sourceHint: "PipeWire stream detected",
+          isLive: true,
+          defaultArea: "Meetings",
+          defaultSubArea: "Work",
+        },
+        {
+          id: "hz-ux-checkin",
+          title: "Wayland Shell & Retention Review",
+          timeLabel: "17:30",
+          sourceHint: "Local schedule",
+          isLive: false,
+          defaultArea: "Meetings",
+          defaultSubArea: "Work",
+        },
+        {
+          id: "hz-worker-ipc",
+          title: "Rust Worker IPC & Model Tiering",
+          timeLabel: "Tomorrow, 10:00",
+          sourceHint: "Local schedule",
+          isLive: false,
+          defaultArea: "Meetings",
+          defaultSubArea: "Professional",
+        },
+      ],
+      telemetry: buildInMemoryTelemetry(
+        activeWorkspaceId,
+        activeCapture?.asrModel ?? null
+      ),
+    };
+  }
+
+  return {
+    reset,
+    simulateExternalThemeCssWrite(newCss: string) {
+      appearance = { ...appearance, customCss: newCss };
+      for (const listener of cssListeners) {
+        listener(newCss);
+      }
+    },
+    simulateCalendarOffline(offline: boolean) {
+      calendarOffline = offline;
+    },
+    setMockMatonEvents(events: MockCalendarFixtureEvent[]) {
+      mockMatonEvents = [...events];
+    },
+    setMockIcsFeedEvents(
+      endpointOrPath: string,
+      events: MockCalendarFixtureEvent[]
+    ) {
+      mockIcsFeeds.set(endpointOrPath.trim(), [...events]);
+    },
+    setMockHardwareProfile(profile: HardwareProfile) {
+      mockHardwareProfile = structuredClone(profile);
+    },
+    setMockRecordingActive(active: boolean) {
+      mockRecordingActive = active;
+    },
+    bootstrapWorkbench: buildBootstrap,
+    listWorkspaces: async () => {
+      recomputeWorkspaceCounts();
+      return structuredClone(workspaces);
+    },
+    createWorkspace: async (name: string) => {
+      const trimmed = name.trim();
+      if (!trimmed) {
+        throw new Error("Workspace name cannot be empty");
+      }
+      const ws: WorkspaceSummary = {
+        id: nextId("ws"),
+        name: trimmed,
+        captureCount: 0,
+        unsortedCount: 0,
+        createdAt: new Date().toISOString(),
+      };
+      workspaces.push(ws);
+      retentionByWorkspace.set(ws.id, defaultPoliciesForWorkspace(ws.id));
+      activeWorkspaceId = ws.id;
+      return structuredClone(ws);
+    },
+    setActiveWorkspace: async (workspaceId: string) => {
+      if (!workspaces.some((w) => w.id === workspaceId)) {
+        throw new Error(`Workspace '${workspaceId}' not found`);
+      }
+      activeWorkspaceId = workspaceId;
+      return buildBootstrap();
+    },
+    listGroupedArchive: async (filter) =>
+      structuredClone(buildGroupedArchive(filter)),
+    getCaptureDetail: async (captureId) => {
+      const found = captures.find((c) => c.id === captureId);
+      if (!found) throw new Error(`Capture '${captureId}' not found`);
+      return structuredClone(found);
+    },
+    createQuickUnsortedNote: async (workspaceId, title) => {
+      const id = nextId("cap");
+      const created: CaptureDetail = {
+        id,
+        workspaceId,
+        title: title ?? "Quick Voice Note",
+        captureKind: "Capture-Single",
+        area: "Unsorted",
+        subArea: null,
+        folder: null,
+        pinned: false,
+        mediaType: "audio",
+        mediaStorageKind: "managed",
+        mediaPath: null,
+        sourceLabel: "Default Mic · 48 kHz (.opus)",
+        asrModel: "parakeet-ultra · Q8_0 (CPU)",
+        durationMs: 72_000,
+        waveformPeaks20hz: [22, 46, 68, 74, 53, 41, 63, 77, 59, 38, 49, 65],
+        waveformChannels: 1,
+        suggestedDestination: {
+          area: "Journal",
+          subArea: null,
+          rule: "Single microphone -> Journal",
+        },
+        tags: ["quick-note"],
+        recordedAt: "2026-12-15T16:10:00Z",
+        dateGroup: "Today",
+        speakers: [],
+        timelineSegments: [],
+        blocks: [
+          {
+            id: nextId("blk"),
+            captureId: id,
+            seq: 0,
+            startMs: 0,
+            endMs: 72_000,
+            speakerId: null,
+            text: "Captured into Unsorted inbox for later filing without interrupting focus.",
+            editorNote: null,
+          },
+        ],
+        polishOutputs: [],
+        tasks: [],
+      };
+      captures.unshift(created);
+      recomputeWorkspaceCounts();
+      return structuredClone(created);
+    },
+    updateCaptureOrganization: async (captureId, area, subArea, folder) => {
+      const found = captures.find((c) => c.id === captureId);
+      if (!found) throw new Error(`Capture '${captureId}' not found`);
+      found.area = area;
+      found.subArea =
+        area === "Unsorted" ? null : subArea && subArea.trim() ? subArea.trim() : null;
+      found.folder = folder && folder.trim() ? folder.trim() : null;
+      if (area !== "Unsorted") {
+        found.suggestedDestination = null;
+      }
+      recomputeWorkspaceCounts();
+      return structuredClone(found);
+    },
+    setCapturePinned: async (captureId, pinned) => {
+      const found = captures.find((c) => c.id === captureId);
+      if (!found) throw new Error(`Capture '${captureId}' not found`);
+      found.pinned = pinned;
+      return pinned;
+    },
+    attachTag: async (captureId, rawTag) => {
+      const found = captures.find((c) => c.id === captureId);
+      if (!found) throw new Error(`Capture '${captureId}' not found`);
+      const tag = normalizeTag(rawTag);
+      if (tag && !found.tags.includes(tag)) {
+        found.tags = [...found.tags, tag].sort();
+      }
+      return [...found.tags];
+    },
+    detachTag: async (captureId, rawTag) => {
+      const found = captures.find((c) => c.id === captureId);
+      if (!found) throw new Error(`Capture '${captureId}' not found`);
+      const tag = normalizeTag(rawTag);
+      if (tag) {
+        found.tags = found.tags.filter((t) => t !== tag);
+      }
+      return [...found.tags];
+    },
+    listWorkspaceTags: async (workspaceId) => getWorkspaceTagList(workspaceId),
+    updateTranscriptBlockText: async (blockId, text) => {
+      for (const cap of captures) {
+        const blk = cap.blocks.find((b) => b.id === blockId);
+        if (blk) {
+          const prevText = blk.text;
+          const prevWords =
+            blk.words && blk.words.length > 0
+              ? blk.words
+              : interpolateWordAnchors(prevText, blk.startMs, blk.endMs);
+          blk.text = text;
+          blk.words = interpolateWordAnchors(text, blk.startMs, blk.endMs);
+
+          const nowMs = Date.now();
+          const prevCleanToks = prevText
+            .trim()
+            .split(/\s+/)
+            .map(stripOuterPunctInMemory)
+            .filter(Boolean);
+          const nextCleanToks = text
+            .trim()
+            .split(/\s+/)
+            .map(stripOuterPunctInMemory)
+            .filter(Boolean);
+          const maxCleanLen = Math.max(
+            prevCleanToks.length,
+            nextCleanToks.length
+          );
+          const prevTokSet = new Set(prevCleanToks);
+          const overlapCount = nextCleanToks.filter((t) =>
+            prevTokSet.has(t)
+          ).length;
+          if (maxCleanLen >= 5 && overlapCount * 2 < maxCleanLen) {
+            blockEditBursts.set(blockId, {
+              baselineText: text,
+              baselineWords: blk.words,
+              lastEditMs: nowMs,
+              burstCardIds: [],
+            });
+            return structuredClone(blk);
+          }
+
+          const existingBurst = blockEditBursts.get(blockId);
+          const baselineText =
+            existingBurst && nowMs - existingBurst.lastEditMs <= 10_000
+              ? existingBurst.baselineText
+              : prevText;
+          const baselineWords =
+            existingBurst && nowMs - existingBurst.lastEditMs <= 10_000
+              ? existingBurst.baselineWords
+              : prevWords;
+          const staleIds =
+            existingBurst && nowMs - existingBurst.lastEditMs <= 10_000
+              ? existingBurst.burstCardIds
+              : [];
+          if (staleIds.length > 0) {
+            const staleSet = new Set(staleIds);
+            harnessVocabEntries = harnessVocabEntries.filter(
+              (e) => !(staleSet.has(e.id) && e.status === "pending_card")
+            );
+          }
+
+          const newIds = detectBlockEditCorrectionsInMemory(
+            cap,
+            blk,
+            baselineText,
+            baselineWords,
+            text
+          );
+          blockEditBursts.set(blockId, {
+            baselineText,
+            baselineWords,
+            lastEditMs: nowMs,
+            burstCardIds: newIds,
+          });
+          return structuredClone(blk);
+        }
+      }
+      throw new Error(`Block '${blockId}' not found`);
+    },
+    splitTranscriptBlock: async (blockId, charOffset) => {
+      for (const cap of captures) {
+        const idx = cap.blocks.findIndex((b) => b.id === blockId);
+        if (idx === -1) continue;
+        const blk = cap.blocks[idx];
+        const beforeText = blk.text.slice(0, charOffset).trim();
+        const afterText = blk.text.slice(charOffset).trim();
+        if (!beforeText || !afterText) {
+          throw new Error("Split offset must leave non-empty text in both blocks");
+        }
+
+        const existingWords =
+          blk.words && blk.words.length > 0
+            ? blk.words
+            : interpolateWordAnchors(blk.text, blk.startMs, blk.endMs);
+        const origTokens = blk.text.trim().split(/\s+/).filter(Boolean);
+        const beforeTokens = beforeText.split(/\s+/).filter(Boolean);
+        const afterTokens = afterText.split(/\s+/).filter(Boolean);
+        const k = beforeTokens.length;
+
+        let midMs: number;
+        let firstWords: WordAnchor[];
+        let secondWords: WordAnchor[];
+        if (
+          k > 0 &&
+          k + afterTokens.length === origTokens.length &&
+          existingWords.length === origTokens.length &&
+          beforeTokens.every((t, i) => t === origTokens[i]) &&
+          afterTokens.every((t, i) => t === origTokens[k + i])
+        ) {
+          midMs = Math.min(
+            blk.endMs,
+            Math.max(blk.startMs, existingWords[k].startMs)
+          );
+          firstWords = existingWords.slice(0, k).map((w) => ({ ...w }));
+          secondWords = existingWords.slice(k).map((w) => ({ ...w }));
+        } else {
+          const bLen = Math.max(1, beforeText.replace(/\s+/g, "").length);
+          const aLen = Math.max(1, afterText.replace(/\s+/g, "").length);
+          midMs =
+            blk.startMs +
+            Math.round(((blk.endMs - blk.startMs) * bLen) / (bLen + aLen));
+          firstWords = interpolateWordAnchors(beforeText, blk.startMs, midMs);
+          secondWords = interpolateWordAnchors(afterText, midMs, blk.endMs);
+        }
+
+        const origEnd = blk.endMs;
+        blk.endMs = midMs;
+        blk.text = beforeText;
+        blk.words = firstWords;
+
+        const secondBlock: TranscriptBlock = {
+          id: nextId("blk"),
+          captureId: cap.id,
+          seq: blk.seq + 1,
+          startMs: midMs,
+          endMs: origEnd,
+          speakerId: blk.speakerId,
+          text: afterText,
+          editorNote: null,
+          words: secondWords,
+        };
+
+        cap.blocks.splice(idx + 1, 0, secondBlock);
+        cap.blocks.forEach((b, seqIdx) => {
+          b.seq = seqIdx;
+        });
+        blockEditBursts.delete(blockId);
+        blockEditBursts.delete(secondBlock.id);
+
+        return structuredClone({ first: blk, second: secondBlock });
+      }
+      throw new Error(`Block '${blockId}' not found`);
+    },
+    mergeTranscriptBlocks: async (firstBlockId, secondBlockId) => {
+      for (const cap of captures) {
+        const i1 = cap.blocks.findIndex((b) => b.id === firstBlockId);
+        const i2 = cap.blocks.findIndex((b) => b.id === secondBlockId);
+        if (i1 === -1 && i2 === -1) continue;
+        if (i1 === -1 || i2 === -1 || i1 + 1 !== i2) {
+          throw new Error("Only adjacent Transcript blocks can be merged");
+        }
+        const first = cap.blocks[i1];
+        const second = cap.blocks[i2];
+        first.startMs = Math.min(first.startMs, second.startMs);
+        first.endMs = Math.max(first.endMs, second.endMs);
+        first.text = `${first.text.trimEnd()} ${second.text.trimStart()}`.trim();
+        if (first.editorNote && second.editorNote) {
+          first.editorNote = `${first.editorNote}\n${second.editorNote}`;
+        } else if (!first.editorNote && second.editorNote) {
+          first.editorNote = second.editorNote;
+        }
+        first.words = interpolateWordAnchors(
+          first.text,
+          first.startMs,
+          first.endMs
+        );
+        cap.blocks.splice(i2, 1);
+        cap.blocks.forEach((b, seqIdx) => {
+          b.seq = seqIdx;
+        });
+        blockEditBursts.delete(firstBlockId);
+        blockEditBursts.delete(secondBlockId);
+        return structuredClone(first);
+      }
+      throw new Error(`Block '${firstBlockId}' not found`);
+    },
+    renameSpeaker: async (captureId, speakerId, newName) => {
+      const trimmed = newName.trim();
+      if (!trimmed) throw new Error("Speaker name cannot be empty");
+      const cap = captures.find((c) => c.id === captureId);
+      if (!cap) throw new Error(`Capture '${captureId}' not found`);
+      const spk = cap.speakers.find((s) => s.id === speakerId);
+      if (!spk) throw new Error(`Speaker '${speakerId}' not found`);
+      spk.name = trimmed;
+      return structuredClone(cap);
+    },
+    mergeSpeakers: async (captureId, sourceSpeakerId, targetSpeakerId) => {
+      if (sourceSpeakerId === targetSpeakerId) {
+        throw new Error("Source and target speakers must be distinct");
+      }
+      const cap = captures.find((c) => c.id === captureId);
+      if (!cap) throw new Error(`Capture '${captureId}' not found`);
+      const src = cap.speakers.find((s) => s.id === sourceSpeakerId);
+      const tgt = cap.speakers.find((s) => s.id === targetSpeakerId);
+      if (!src || !tgt) throw new Error("Speaker not found");
+
+      for (const blk of cap.blocks) {
+        if (blk.speakerId === sourceSpeakerId) {
+          blk.speakerId = targetSpeakerId;
+        }
+      }
+      tgt.talkMs += src.talkMs;
+      if (src.isSelf) tgt.isSelf = true;
+      cap.speakers = cap.speakers.filter((s) => s.id !== sourceSpeakerId);
+
+      const totalTalk = cap.speakers.reduce((acc, s) => acc + s.talkMs, 0);
+      if (totalTalk > 0 && cap.speakers.length > 0) {
+        let sumPct = 0;
+        let maxIdx = 0;
+        cap.speakers.forEach((s, idx) => {
+          s.sharePct = Math.round((s.talkMs / totalTalk) * 100);
+          sumPct += s.sharePct;
+          if (s.talkMs > cap.speakers[maxIdx].talkMs) {
+            maxIdx = idx;
+          }
+        });
+        const diff = 100 - sumPct;
+        if (diff !== 0) {
+          cap.speakers[maxIdx].sharePct = Math.min(
+            100,
+            Math.max(0, cap.speakers[maxIdx].sharePct + diff)
+          );
+        }
+      }
+
+      for (const seg of cap.timelineSegments) {
+        if (seg.speakerId === sourceSpeakerId) {
+          seg.speakerId = targetSpeakerId;
+        }
+      }
+
+      return structuredClone(cap);
+    },
+    upsertEditorNote: async (blockId, text) => {
+      for (const cap of captures) {
+        const blk = cap.blocks.find((b) => b.id === blockId);
+        if (blk) {
+          const trimmed = text.trim();
+          blk.editorNote = trimmed.length > 0 ? trimmed : null;
+          return structuredClone(blk);
+        }
+      }
+      throw new Error(`Block '${blockId}' not found`);
+    },
+    deleteEditorNote: async (blockId) => {
+      for (const cap of captures) {
+        const blk = cap.blocks.find((b) => b.id === blockId);
+        if (blk) {
+          blk.editorNote = null;
+          return structuredClone(blk);
+        }
+      }
+      throw new Error(`Block '${blockId}' not found`);
+    },
+    searchWorkspace: async (workspaceId, query, limit = 24) => {
+      const trimmed = query.trim();
+      if (!trimmed || limit <= 0) return [];
+      const preferTag = trimmed.startsWith("#");
+      const terms = trimmed
+        .replace(/^#+/, "")
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .filter(Boolean);
+      if (terms.length === 0) return [];
+
+      const matchesAll = (haystack: string): boolean => {
+        const lower = haystack.toLowerCase();
+        return terms.every((t) => lower.includes(t));
+      };
+
+      const hits: SearchHit[] = [];
+      for (const cap of captures) {
+        if (cap.workspaceId !== workspaceId) continue;
+
+        for (const tag of cap.tags) {
+          if (matchesAll(tag)) {
+            hits.push({
+              entityKind: "tag",
+              entityId: `${cap.id}:tag:${tag}`,
+              captureId: cap.id,
+              captureTitle: cap.title,
+              area: cap.area,
+              subArea: cap.subArea,
+              snippet: `#${tag}`,
+              startMs: 0,
+              jumpMs: 0,
+              rank: -4,
+            });
+          }
+        }
+        if (preferTag) continue;
+
+        if (matchesAll(cap.title)) {
+          hits.push({
+            entityKind: "capture",
+            entityId: cap.id,
+            captureId: cap.id,
+            captureTitle: cap.title,
+            area: cap.area,
+            subArea: cap.subArea,
+            snippet: cap.title,
+            startMs: 0,
+            jumpMs: 0,
+            rank: -5,
+          });
+        }
+
+        for (const spk of cap.speakers) {
+          if (matchesAll(spk.name)) {
+            const firstBlk = cap.blocks.find((b) => b.speakerId === spk.id);
+            const jumpMs = firstBlk?.startMs ?? 0;
+            hits.push({
+              entityKind: "speaker",
+              entityId: spk.id,
+              captureId: cap.id,
+              captureTitle: cap.title,
+              area: cap.area,
+              subArea: cap.subArea,
+              snippet: spk.name,
+              startMs: jumpMs,
+              jumpMs,
+              rank: -3,
+            });
+          }
+        }
+
+        for (const blk of cap.blocks) {
+          if (blk.editorNote && matchesAll(blk.editorNote)) {
+            hits.push({
+              entityKind: "editor_note",
+              entityId: blk.id,
+              captureId: cap.id,
+              captureTitle: cap.title,
+              area: cap.area,
+              subArea: cap.subArea,
+              snippet: blk.editorNote,
+              startMs: blk.startMs,
+              jumpMs: blk.startMs,
+              rank: -3.5,
+            });
+          }
+          if (matchesAll(blk.text)) {
+            hits.push({
+              entityKind: "block",
+              entityId: blk.id,
+              captureId: cap.id,
+              captureTitle: cap.title,
+              area: cap.area,
+              subArea: cap.subArea,
+              snippet: blk.text,
+              startMs: blk.startMs,
+              jumpMs: blk.startMs,
+              rank: -2,
+            });
+          }
+        }
+
+        for (const po of cap.polishOutputs) {
+          const combined = `${po.profileName} — ${po.summary} ${po.contentMd}`;
+          if (matchesAll(combined)) {
+            hits.push({
+              entityKind: "polish_output",
+              entityId: po.id,
+              captureId: cap.id,
+              captureTitle: cap.title,
+              area: cap.area,
+              subArea: cap.subArea,
+              snippet: `${po.profileName} — ${po.summary}`,
+              startMs: 0,
+              jumpMs: 0,
+              rank: -1.5,
+            });
+          }
+        }
+      }
+
+      hits.sort((a, b) => a.rank - b.rank || a.jumpMs - b.jumpMs);
+      return structuredClone(hits.slice(0, limit));
+    },
+    exportCapture: async (captureId, destDir, includeAudio) => {
+      const cap = captures.find((c) => c.id === captureId);
+      if (!cap) throw new Error(`Capture '${captureId}' not found`);
+      const dir = (destDir && destDir.trim()) || "~/Exports/voice-harness";
+      const slug = slugifyTitle(cap.title, cap.id);
+      const audioExt =
+        cap.mediaPath && cap.mediaPath.includes(".")
+          ? cap.mediaPath.split(".").pop() || "opus"
+          : "opus";
+      const audioFilename =
+        includeAudio && cap.mediaStorageKind !== "removed"
+          ? `${slug}.${audioExt}`
+          : null;
+      const md = renderCaptureMarkdownInMemory(cap, audioFilename);
+      return {
+        captureId: cap.id,
+        title: cap.title,
+        slug,
+        markdownPath: `${dir}/${slug}.md`,
+        metaJsonPath: `${dir}/${slug}.meta.json`,
+        audioPath: audioFilename ? `${dir}/${audioFilename}` : null,
+        markdownPreview: md,
+      };
+    },
+    exportWorkspace: async (workspaceId, destDir, includeAudio) => {
+      const ws = workspaces.find((w) => w.id === workspaceId);
+      if (!ws) throw new Error(`Workspace '${workspaceId}' not found`);
+      const dir = (destDir && destDir.trim()) || "~/Exports/voice-harness";
+      const wsCaps = captures.filter((c) => c.workspaceId === workspaceId);
+      const exported: ExportedCaptureFiles[] = [];
+      const usedSlugs = new Set<string>();
+      for (const cap of wsCaps) {
+        const base = slugifyTitle(cap.title, cap.id);
+        let slug = base;
+        let n = 2;
+        while (usedSlugs.has(slug)) {
+          slug = `${base}-${n}`;
+          n += 1;
+        }
+        usedSlugs.add(slug);
+        const audioExt =
+          cap.mediaPath && cap.mediaPath.includes(".")
+            ? cap.mediaPath.split(".").pop() || "opus"
+            : "opus";
+        const audioFilename =
+          includeAudio && cap.mediaStorageKind !== "removed"
+            ? `${slug}.${audioExt}`
+            : null;
+        const md = renderCaptureMarkdownInMemory(cap, audioFilename);
+        exported.push({
+          captureId: cap.id,
+          title: cap.title,
+          slug,
+          markdownPath: `${dir}/${slug}.md`,
+          metaJsonPath: `${dir}/${slug}.meta.json`,
+          audioPath: audioFilename ? `${dir}/${audioFilename}` : null,
+          markdownPreview: md,
+        });
+      }
+      return {
+        workspaceId: ws.id,
+        workspaceName: ws.name,
+        destDir: dir,
+        workspaceIndexPath: `${dir}/workspace.json`,
+        captures: exported,
+      };
+    },
+    runStarterPolish: async (captureId, profileId) => {
+      const found = captures.find((c) => c.id === captureId);
+      if (!found) throw new Error(`Capture '${captureId}' not found`);
+      const profile =
+        polishProfiles.find((p) => p.id === profileId) ?? polishProfiles[0];
+      const nextVersion = found.polishOutputs.length + 1;
+      const out: PolishOutputSummary = {
+        id: nextId("po"),
+        captureId,
+        profileId: profile.id,
+        profileName: profile.name,
+        versionNum: nextVersion,
+        provider: profile.defaultProvider,
+        model: profile.defaultModel,
+        tokensUsed: 520,
+        summary: `Non-destructive ${profile.name} (v${nextVersion}) synthesized from ${found.blocks.length} time-aligned ${found.captureKind} blocks. The spoken Transcript remains untouched.`,
+        contentMd: `- Evaluated ${found.blocks.length} source time blocks in ${found.title}.\n- Stored as sibling tab ${profile.name} · v${nextVersion} alongside Transcript.`,
+        createdAt: new Date().toISOString(),
+      };
+      found.polishOutputs.unshift(out);
+      return structuredClone(out);
+    },
+    toggleTask: async (taskId, done) => {
+      for (const cap of captures) {
+        const task = cap.tasks.find((t) => t.id === taskId);
+        if (task) {
+          task.done = done;
+          return structuredClone({ ...task, captureTitle: cap.title });
+        }
+      }
+      throw new Error(`Task '${taskId}' not found`);
+    },
+    listWorkspaceOpenTasks: async (workspaceId) =>
+      structuredClone(getOpenTasksForWorkspace(workspaceId)),
+    getAppearance: async () => structuredClone(appearance),
+    updateAppearance: async (input) => {
+      appearance = {
+        ...appearance,
+        ...(input.theme !== undefined ? { theme: input.theme } : {}),
+        ...(input.accent !== undefined ? { accent: input.accent } : {}),
+        ...(input.tileOpacity !== undefined ? { tileOpacity: input.tileOpacity } : {}),
+        ...(input.glassBlur !== undefined ? { glassBlur: input.glassBlur } : {}),
+        ...(input.customCss !== undefined ? { customCss: input.customCss } : {}),
+      };
+      return structuredClone(appearance);
+    },
+    subscribeThemeCss: async (onCssChanged) => {
+      cssListeners.add(onCssChanged);
+      return () => {
+        cssListeners.delete(onCssChanged);
+      };
+    },
+    listUpcomingCalendar: async (workspaceId, forceRefresh = false) => {
+      const wsSources = calendarSources.filter(
+        (s) => s.workspaceId === workspaceId
+      );
+      const enabledSources = wsSources.filter((s) => s.enabled);
+      const existingCache = calendarCacheByWorkspace.get(workspaceId) ?? [];
+
+      if (calendarOffline) {
+        return {
+          workspaceId,
+          events: structuredClone(existingCache),
+          sources: structuredClone(wsSources),
+          hasMatonApiKey: Boolean(matonApiKeySecret),
+          syncState: "offlineCached",
+          statusNotice:
+            existingCache.length > 0
+              ? "Offline · showing cached schedule"
+              : "Calendar unreachable · working offline",
+          lastSyncedAt:
+            wsSources
+              .map((s) => s.lastSyncedAt)
+              .filter((v): v is string => Boolean(v))
+              .sort()
+              .at(-1) ?? null,
+        };
+      }
+
+      if (enabledSources.length === 0) {
+        return {
+          workspaceId,
+          events: structuredClone(existingCache),
+          sources: structuredClone(wsSources),
+          hasMatonApiKey: Boolean(matonApiKeySecret),
+          syncState: existingCache.length > 0 ? "cached" : "unconfigured",
+          statusNotice: null,
+          lastSyncedAt: null,
+        };
+      }
+
+      let missingKeyNotice: string | null = null;
+      let didSync = false;
+      const nowIso = "2026-12-15T16:00:00Z";
+      const nextEvents: UpcomingCalendarEvent[] = [];
+
+      for (const src of enabledSources) {
+        if (src.provider === "maton_google") {
+          if (!matonApiKeySecret) {
+            missingKeyNotice =
+              existingCache.length > 0
+                ? "Maton API key not set · showing cached schedule"
+                : "Add Maton API key in Calendar to sync";
+            const cachedForSrc = existingCache.filter(
+              (ev) => ev.sourceId === src.id
+            );
+            nextEvents.push(...cachedForSrc);
+            continue;
+          }
+          if (forceRefresh || !src.lastSyncedAt) {
+            src.lastSyncedAt = nowIso;
+            didSync = true;
+          }
+          mockMatonEvents.forEach((item, idx) => {
+            nextEvents.push({
+              id: `calevt-${src.id}-${item.externalId}`,
+              sourceId: src.id,
+              sourceProvider: src.provider,
+              sourceLabel: src.label,
+              externalId: item.externalId,
+              title: item.title,
+              startsAt:
+                item.dayGroup === "Today"
+                  ? `2026-12-15T18:0${idx}:00Z`
+                  : `2026-12-16T09:0${idx}:00Z`,
+              endsAt:
+                item.dayGroup === "Today"
+                  ? `2026-12-15T18:4${idx}:00Z`
+                  : `2026-12-16T09:4${idx}:00Z`,
+              dayGroup: item.dayGroup,
+              timeLabel: item.timeLabel,
+              attendees: [],
+              locationOrUrl: null,
+              suggestedArea: "Meetings",
+              suggestedSubArea: item.suggestedSubArea ?? "Work",
+            });
+          });
+        } else {
+          if (forceRefresh || !src.lastSyncedAt) {
+            src.lastSyncedAt = nowIso;
+            didSync = true;
+          }
+          const feedItems = mockIcsFeeds.get(src.endpointOrPath) ?? [];
+          feedItems.forEach((item, idx) => {
+            nextEvents.push({
+              id: `calevt-${src.id}-${item.externalId}`,
+              sourceId: src.id,
+              sourceProvider: src.provider,
+              sourceLabel: src.label,
+              externalId: item.externalId,
+              title: item.title,
+              startsAt:
+                item.dayGroup === "Today"
+                  ? `2026-12-15T19:0${idx}:00Z`
+                  : `2026-12-16T09:3${idx}:00Z`,
+              endsAt:
+                item.dayGroup === "Today"
+                  ? `2026-12-15T19:3${idx}:00Z`
+                  : `2026-12-16T10:1${idx}:00Z`,
+              dayGroup: item.dayGroup,
+              timeLabel: item.timeLabel,
+              attendees: [],
+              locationOrUrl: null,
+              suggestedArea: "Meetings",
+              suggestedSubArea: item.suggestedSubArea ?? "Work",
+            });
+          });
+        }
+      }
+
+      nextEvents.sort((a, b) => a.startsAt.localeCompare(b.startsAt));
+      calendarCacheByWorkspace.set(workspaceId, nextEvents);
+
+      return {
+        workspaceId,
+        events: structuredClone(nextEvents),
+        sources: structuredClone(
+          calendarSources.filter((s) => s.workspaceId === workspaceId)
+        ),
+        hasMatonApiKey: Boolean(matonApiKeySecret),
+        syncState: missingKeyNotice
+          ? "offlineCached"
+          : didSync
+            ? "synced"
+            : "cached",
+        statusNotice: missingKeyNotice,
+        lastSyncedAt:
+          enabledSources
+            .map((s) => s.lastSyncedAt)
+            .filter((v): v is string => Boolean(v))
+            .sort()
+            .at(-1) ?? null,
+      };
+    },
+    setMatonApiKey: async (apiKey) => {
+      const trimmed = apiKey.trim();
+      if (!trimmed) {
+        throw new Error("Maton API key cannot be empty");
+      }
+      matonApiKeySecret = trimmed;
+      return true;
+    },
+    clearMatonApiKey: async () => {
+      matonApiKeySecret = null;
+      return false;
+    },
+    upsertCalendarSource: async (input) => {
+      const endpointOrPath =
+        input.provider === "maton_google"
+          ? input.endpointOrPath?.trim() || DEFAULT_MATON_ENDPOINT
+          : (input.endpointOrPath ?? "").trim();
+      if (!endpointOrPath) {
+        throw new Error("Calendar path or URL cannot be empty");
+      }
+      const label =
+        input.label?.trim() || defaultLabelForProvider(input.provider);
+      const enabled = input.enabled ?? true;
+
+      const existing = calendarSources.find(
+        (s) =>
+          s.workspaceId === input.workspaceId &&
+          (input.provider === "maton_google"
+            ? s.provider === "maton_google"
+            : s.provider === input.provider &&
+              s.endpointOrPath === endpointOrPath)
+      );
+
+      if (existing) {
+        if (existing.endpointOrPath !== endpointOrPath) {
+          existing.lastSyncedAt = null;
+        }
+        existing.label = label;
+        existing.endpointOrPath = endpointOrPath;
+        existing.enabled = enabled;
+        return structuredClone(existing);
+      }
+
+      const created: CalendarSourceConfig = {
+        id: nextId("calsrc"),
+        workspaceId: input.workspaceId,
+        provider: input.provider,
+        label,
+        endpointOrPath,
+        enabled,
+        lastSyncedAt: null,
+        createdAt: "2026-12-15T16:00:00Z",
+      };
+      calendarSources.push(created);
+      return structuredClone(created);
+    },
+    removeCalendarSource: async (sourceId) => {
+      const target = calendarSources.find((s) => s.id === sourceId);
+      calendarSources = calendarSources.filter((s) => s.id !== sourceId);
+      if (target) {
+        const prev = calendarCacheByWorkspace.get(target.workspaceId) ?? [];
+        calendarCacheByWorkspace.set(
+          target.workspaceId,
+          prev.filter((ev) => ev.sourceId !== sourceId)
+        );
+      }
+    },
+    prepareCaptureFromEvent: async (workspaceId, eventIdOrTitle, subArea) => {
+      const wsCache = calendarCacheByWorkspace.get(workspaceId) ?? [];
+      const matched = wsCache.find(
+        (ev) => ev.id === eventIdOrTitle || ev.externalId === eventIdOrTitle
+      );
+      const resolvedTitle = matched ? matched.title : eventIdOrTitle.trim();
+      if (!resolvedTitle) {
+        throw new Error("Event title cannot be empty");
+      }
+      const resolvedSub = subArea ?? matched?.suggestedSubArea ?? "Work";
+      const id = nextId("cap");
+      const spkId = nextId("spk");
+      const created: CaptureDetail = {
+        id,
+        workspaceId,
+        title: resolvedTitle,
+        captureKind: "Capture-Meeting",
+        area: "Meetings",
+        subArea: resolvedSub,
+        folder: null,
+        pinned: false,
+        mediaType: "audio",
+        mediaStorageKind: "managed",
+        mediaPath: null,
+        sourceLabel: matched
+          ? `Scheduled · ${matched.sourceLabel}`
+          : "Scheduled meeting",
+        asrModel: "cohere-transcribe-2.0 · Q8_0 (CPU)",
+        durationMs: 0,
+        waveformPeaks20hz: [],
+        waveformChannels: 1,
+        suggestedDestination: null,
+        tags: [],
+        recordedAt: "2026-12-15T16:15:00Z",
+        dateGroup: "Today",
+        speakers: [
+          {
+            id: spkId,
+            slotId: "spk-you",
+            name: "You (Mic)",
+            isSelf: true,
+            colorVar: "--spk-1",
+            talkMs: 0,
+            sharePct: 100,
+          },
+        ],
+        timelineSegments: [],
+        blocks: [
+          {
+            id: nextId("blk"),
+            captureId: id,
+            seq: 0,
+            startMs: 0,
+            endMs: 0,
+            speakerId: spkId,
+            text: "",
+            editorNote: null,
+          },
+        ],
+        polishOutputs: [],
+        tasks: [],
+      };
+      captures.unshift(created);
+      recomputeWorkspaceCounts();
+      return structuredClone(created);
+    },
+    registerMockMediaFixture(path: string, config: MockMediaFixtureConfig) {
+      mockMediaFixtures.set(path.trim(), config);
+    },
+    registerMockRepoFixture(path: string, config: MockRepoFixtureConfig) {
+      mockRepoFixtures.set(path.trim(), structuredClone(config));
+    },
+    getMediaStreamUrl: async (captureId: string) => {
+      const found = captures.find((c) => c.id === captureId);
+      if (!found || found.mediaStorageKind === "removed") {
+        return null;
+      }
+      return `http://127.0.0.1:49206/media/${mockSessionToken}/${captureId}`;
+    },
+    probeMediaFile: async (rawPath: string) => {
+      const trimmed = rawPath.trim();
+      if (!trimmed) {
+        throw new Error("Media file path cannot be empty");
+      }
+      const segments = trimmed.split(/[/\\]/);
+      const fileName = segments[segments.length - 1] || "capture.opus";
+      const dotIdx = fileName.lastIndexOf(".");
+      const extension =
+        dotIdx >= 0 ? fileName.slice(dotIdx + 1).toLowerCase() : "opus";
+      const mediaType: MediaType = ["mp4", "mkv", "webm", "mov"].includes(extension)
+        ? "video"
+        : "audio";
+      const mimeMap: Record<string, string> = {
+        opus: "audio/opus",
+        ogg: "audio/ogg",
+        wav: "audio/wav",
+        flac: "audio/flac",
+        mp3: "audio/mpeg",
+        mp4: "video/mp4",
+        mkv: "video/x-matroska",
+        webm: "video/webm",
+      };
+      const mimeType = mimeMap[extension] ?? "application/octet-stream";
+
+      const registered = mockMediaFixtures.get(trimmed);
+      const isDualByConvention =
+        extension === "mkv" || /dual|multitrack|obs/i.test(fileName);
+      const isLargeByConvention = /large|1080p|obs|4k|200mb/i.test(fileName);
+
+      const fileSizeBytes =
+        registered?.fileSizeBytes ??
+        (isLargeByConvention ? 148 * 1024 * 1024 : 18 * 1024 * 1024);
+      const durationMs = registered?.durationMs ?? 185_000;
+      const exceedsCopyThreshold = fileSizeBytes > LINK_IN_PLACE_THRESHOLD_BYTES;
+      const defaultStorageKind: MediaStorageKind = exceedsCopyThreshold
+        ? "linked"
+        : "managed";
+
+      const audioTracks: ProbedAudioTrack[] =
+        registered?.audioTracks ??
+        (isDualByConvention
+          ? [
+              {
+                streamIndex: 0,
+                trackId: 1,
+                codec: extension === "mp4" ? "aac" : "opus",
+                channels: 1,
+                sampleRateHz: 48_000,
+                label: "Mic",
+                suggestedRole: "mic",
+              },
+              {
+                streamIndex: 1,
+                trackId: 2,
+                codec: extension === "mp4" ? "aac" : "opus",
+                channels: 2,
+                sampleRateHz: 48_000,
+                label: "Desktop",
+                suggestedRole: "app",
+              },
+            ]
+          : [
+              {
+                streamIndex: 0,
+                trackId: 0,
+                codec: extension === "wav" ? "pcm" : extension,
+                channels: 1,
+                sampleRateHz: 48_000,
+                label: null,
+                suggestedRole: "mixed",
+              },
+            ]);
+
+      return structuredClone({
+        path: trimmed,
+        fileName,
+        extension,
+        fileSizeBytes,
+        mediaType,
+        mimeType,
+        durationMs,
+        audioTracks,
+        defaultStorageKind,
+        exceedsCopyThreshold,
+      });
+    },
+    ingestMediaFile: async (request: IngestMediaRequest) => {
+      const probe = await defaultProbeHelper(request.sourcePath);
+      const storageKind: MediaStorageKind =
+        request.storageKind ?? probe.defaultStorageKind;
+      const area: Area = request.area ?? "Unsorted";
+      const hasDual =
+        request.trackAssignments.some((a) => a.role === "mic") &&
+        request.trackAssignments.some((a) => a.role === "app");
+      const defaultKindByArea: CaptureKind =
+        area === "Meetings" || area === "Conversations"
+          ? "Capture-Meeting"
+          : "Capture-Single";
+      const captureKind: CaptureKind =
+        request.captureKind ?? (hasDual ? "Capture-Meeting" : defaultKindByArea);
+
+      const id = nextId("cap");
+      const stem = probe.fileName.replace(/\.[^.]+$/, "") || "Imported Capture";
+      const title =
+        request.title && request.title.trim() ? request.title.trim() : stem;
+      const storedPath =
+        storageKind === "managed"
+          ? `~/.local/share/voice-harness/media/${id}.${probe.extension}`
+          : probe.path;
+      const prefix =
+        storageKind === "managed" ? "Copied to Archive" : "Linked in-place";
+
+      const speakers =
+        captureKind === "Capture-Meeting" && hasDual
+          ? [
+              {
+                id: `${id}-spk-you`,
+                slotId: "spk-you",
+                name: "You (Mic)",
+                isSelf: true,
+                colorVar: "--spk-1",
+                talkMs: Math.floor(probe.durationMs * 0.5),
+                sharePct: 50,
+              },
+              {
+                id: `${id}-spk-app`,
+                slotId: "spk-app",
+                name: "App / Speakers",
+                isSelf: false,
+                colorVar: "--spk-2",
+                talkMs: probe.durationMs - Math.floor(probe.durationMs * 0.5),
+                sharePct: 50,
+              },
+            ]
+          : [];
+
+      const timelineSegments =
+        speakers.length === 2
+          ? [
+              {
+                speakerId: speakers[0].id,
+                startMs: 0,
+                endMs: Math.floor(probe.durationMs * 0.5),
+                startPct: 0,
+                widthPct: 50,
+              },
+              {
+                speakerId: speakers[1].id,
+                startMs: Math.floor(probe.durationMs * 0.5),
+                endMs: probe.durationMs,
+                startPct: 50,
+                widthPct: 50,
+              },
+            ]
+          : [];
+
+      const created: CaptureDetail = {
+        id,
+        workspaceId: request.workspaceId,
+        title,
+        captureKind,
+        area,
+        subArea: area === "Unsorted" ? null : request.subArea ?? null,
+        folder: request.folder ?? null,
+        pinned: request.pinned,
+        mediaType: probe.mediaType,
+        mediaStorageKind: storageKind,
+        mediaPath: storedPath,
+        sourceLabel: hasDual
+          ? `${prefix} · ${probe.fileName} (Dual-track)`
+          : `${prefix} · ${probe.fileName}`,
+        asrModel: "parakeet-ultra · Q8_0 (CPU)",
+        durationMs: probe.durationMs,
+        waveformPeaks20hz: [
+          96, 142, 188, 214, 172, 128, 164, 208, 232, 180, 134, 158, 198, 174, 120, 148,
+        ],
+        waveformChannels: hasDual ? 2 : 1,
+        suggestedDestination: null,
+        tags: request.tags
+          .map(normalizeTag)
+          .filter((t): t is string => t !== null),
+        recordedAt: request.recordedAt ?? "2026-12-15T16:15:00Z",
+        dateGroup: "Today",
+        speakers,
+        timelineSegments,
+        blocks: [
+          {
+            id: nextId("blk"),
+            captureId: id,
+            seq: 0,
+            startMs: 0,
+            endMs: probe.durationMs,
+            speakerId: speakers[0]?.id ?? null,
+            text: `Imported ${probe.fileName} with 16 kHz scratch WAV and 20 Hz waveform peaks.`,
+            editorNote: null,
+          },
+        ],
+        polishOutputs: [],
+        tasks: [],
+      };
+
+      captures.unshift(created);
+      recomputeWorkspaceCounts();
+
+      return structuredClone({
+        capture: created,
+        micScratchWavPath: `/tmp/vh-scratch/${id}_mic_16k.wav`,
+        appScratchWavPath: hasDual ? `/tmp/vh-scratch/${id}_app_16k.wav` : null,
+        usedFfmpegFallback: false,
+      });
+    },
+    listRetentionPolicies: async (workspaceId: string) => {
+      const existing =
+        retentionByWorkspace.get(workspaceId) ??
+        defaultPoliciesForWorkspace(workspaceId);
+      retentionByWorkspace.set(workspaceId, existing);
+      return structuredClone(existing);
+    },
+    updateRetentionPolicy: async (
+      workspaceId: string,
+      area: Area,
+      retainDays: number | null,
+      enabled: boolean
+    ) => {
+      const list =
+        retentionByWorkspace.get(workspaceId) ??
+        defaultPoliciesForWorkspace(workspaceId);
+      const updatedAt = "2026-12-15T16:20:00Z";
+      const next = list.map((p) =>
+        p.area === area ? { ...p, retainDays, enabled, updatedAt } : p
+      );
+      retentionByWorkspace.set(workspaceId, next);
+      const found = next.find((p) => p.area === area)!;
+      return structuredClone(found);
+    },
+    runRetentionSweep: async (workspaceId: string) => {
+      const policies =
+        retentionByWorkspace.get(workspaceId) ??
+        defaultPoliciesForWorkspace(workspaceId);
+      const nowMs = Date.parse("2026-12-15T16:00:00Z");
+      const cleanedCaptureIds: string[] = [];
+      let bytesReclaimed = 0;
+
+      for (const cap of captures) {
+        // CRITICAL DATA-SAFETY INVARIANT: Managed & unpinned ONLY — Linked files are immune
+        if (
+          cap.workspaceId !== workspaceId ||
+          cap.mediaStorageKind !== "managed" ||
+          cap.pinned ||
+          cap.area === "Unsorted"
+        ) {
+          continue;
+        }
+        const pol = policies.find((p) => p.area === cap.area);
+        if (!pol || !pol.enabled || pol.retainDays === null) {
+          continue;
+        }
+        const recMs = Date.parse(cap.recordedAt);
+        if (Number.isNaN(recMs)) continue;
+        const ageDays = (nowMs - recMs) / (1000 * 60 * 60 * 24);
+        if (ageDays >= pol.retainDays) {
+          cap.mediaStorageKind = "removed";
+          cap.mediaPath = null;
+          cleanedCaptureIds.push(cap.id);
+          bytesReclaimed += 12 * 1024 * 1024;
+        }
+      }
+
+      return {
+        workspaceId,
+        cleanedCaptureIds,
+        bytesReclaimed,
+      };
+    },
+    manualCleanupCapture: async (captureId: string, mode: ManualCleanupMode) => {
+      const idx = captures.findIndex((c) => c.id === captureId);
+      if (idx < 0) {
+        throw new Error(`Capture '${captureId}' not found`);
+      }
+      const found = captures[idx];
+      const wasManaged = found.mediaStorageKind === "managed";
+
+      if (mode === "keep_transcript_and_polish_only") {
+        found.mediaStorageKind = "removed";
+        found.mediaPath = null;
+        return structuredClone({
+          captureId,
+          mode,
+          capture: found,
+          deletedManagedMediaFile: wasManaged,
+        });
+      }
+
+      if (mode === "keep_media_only") {
+        found.blocks = [];
+        found.polishOutputs = [];
+        found.tasks = [];
+        found.speakers = [];
+        found.timelineSegments = [];
+        return structuredClone({
+          captureId,
+          mode,
+          capture: found,
+          deletedManagedMediaFile: false,
+        });
+      }
+
+      captures.splice(idx, 1);
+      recomputeWorkspaceCounts();
+      return {
+        captureId,
+        mode,
+        capture: null,
+        deletedManagedMediaFile: wasManaged,
+      };
+    },
+    enqueueMockLlmResponse(fixture: MockLlmResponseFixture) {
+      mockLlmQueue.push(structuredClone(fixture));
+    },
+    getRecordedPolishPrompts() {
+      return structuredClone(recordedPolishPrompts);
+    },
+    listLlmProviders: async () => {
+      const synced = llmProviders.map((p) => ({
+        ...p,
+        hasApiKey: llmApiKeys.has(p.id),
+      }));
+      return structuredClone({
+        providers: synced,
+        activeProviderId: activePolishProviderId,
+        activeModel: activePolishModel,
+        keyringBackend: "session_memory",
+      });
+    },
+    configureLlmProvider: async (input: ConfigureLlmProviderInput) => {
+      const target = llmProviders.find((p) => p.id === input.providerId);
+      if (!target) {
+        throw new Error(`Unsupported LLM provider '${input.providerId}'`);
+      }
+      if (input.baseUrl !== undefined) {
+        const trimmed = (input.baseUrl ?? "").trim();
+        target.baseUrl = trimmed || target.defaultBaseUrl;
+      }
+      if (input.selectedModel !== undefined) {
+        const trimmed = (input.selectedModel ?? "").trim();
+        target.selectedModel = trimmed || target.defaultModel;
+      }
+      if (input.setAsActive === true) {
+        activePolishProviderId = target.id;
+        activePolishModel = target.selectedModel;
+      } else if (
+        input.setAsActive === false &&
+        activePolishProviderId === target.id
+      ) {
+        activePolishProviderId = null;
+        activePolishModel = null;
+      } else if (activePolishProviderId === target.id) {
+        activePolishModel = target.selectedModel;
+      }
+      target.hasApiKey = llmApiKeys.has(target.id);
+      return structuredClone(target);
+    },
+    setLlmProviderApiKey: async (providerId: string, apiKey: string) => {
+      const trimmed = apiKey.trim();
+      if (!trimmed) {
+        throw new Error("Provider API key cannot be empty");
+      }
+      llmApiKeys.set(providerId, trimmed);
+      const target = llmProviders.find((p) => p.id === providerId);
+      if (target) target.hasApiKey = true;
+      return true;
+    },
+    clearLlmProviderApiKey: async (providerId: string) => {
+      llmApiKeys.delete(providerId);
+      const target = llmProviders.find((p) => p.id === providerId);
+      if (target) target.hasApiKey = false;
+      return false;
+    },
+    listPolishProfiles: async () => structuredClone(polishProfiles),
+    createPolishProfile: async (input: CreatePolishProfileInput) => {
+      const name = input.name.trim();
+      if (!name) {
+        throw new Error("Polish Profile name cannot be empty");
+      }
+      const tier =
+        input.modelFitTier === "deep_reasoning"
+          ? "deep_reasoning"
+          : "small_friendly";
+      const badge =
+        tier === "deep_reasoning"
+          ? "Deep Reasoning · Claude Sonnet / DeepSeek R1"
+          : "Small-Model Friendly · DeepSeek V3 / Gemini Flash / Qwen 8B";
+      const created: PolishProfileSummary = {
+        id: nextId("prof-custom"),
+        name,
+        description: input.description.trim(),
+        systemPrompt:
+          input.systemPrompt.trim() ||
+          `Apply ${name} while honoring block Editor Notes.`,
+        modelFitTier: tier,
+        modelFitBadge: badge,
+        defaultProvider: input.defaultProvider || "deepseek",
+        defaultModel: input.defaultModel.trim() || "deepseek-chat",
+        isBuiltin: false,
+      };
+      polishProfiles.push(created);
+      return structuredClone(created);
+    },
+    updatePolishProfile: async (input: UpdatePolishProfileInput) => {
+      const target = polishProfiles.find((p) => p.id === input.id);
+      if (!target) {
+        throw new Error(`Polish Profile '${input.id}' not found`);
+      }
+      if (input.name !== undefined && input.name !== null) {
+        const trimmed = input.name.trim();
+        if (!trimmed) throw new Error("Polish Profile name cannot be empty");
+        if (target.isBuiltin && trimmed !== target.name) {
+          throw new Error("Built-in Polish Profile names cannot be renamed");
+        }
+        target.name = trimmed;
+      }
+      if (input.description !== undefined && input.description !== null) {
+        target.description = input.description.trim();
+      }
+      if (input.systemPrompt !== undefined && input.systemPrompt !== null) {
+        const trimmed = input.systemPrompt.trim();
+        if (trimmed) target.systemPrompt = trimmed;
+      }
+      if (input.modelFitTier !== undefined && input.modelFitTier !== null) {
+        target.modelFitTier = input.modelFitTier;
+        target.modelFitBadge =
+          target.id === "prof-journal-reflection"
+            ? "Small-Model Friendly · DeepSeek V3 / Gemini Flash / Local 8B"
+            : input.modelFitTier === "deep_reasoning"
+              ? "Deep Reasoning · Claude Sonnet / DeepSeek R1"
+              : "Small-Model Friendly · DeepSeek V3 / Gemini Flash / Qwen 8B";
+      }
+      if (input.defaultProvider !== undefined && input.defaultProvider !== null) {
+        target.defaultProvider = input.defaultProvider;
+      }
+      if (input.defaultModel !== undefined && input.defaultModel !== null) {
+        const trimmed = input.defaultModel.trim();
+        if (trimmed) target.defaultModel = trimmed;
+      }
+      return structuredClone(target);
+    },
+    deletePolishProfile: async (profileId: string) => {
+      const target = polishProfiles.find((p) => p.id === profileId);
+      if (!target) {
+        throw new Error(`Polish Profile '${profileId}' not found`);
+      }
+      if (target.isBuiltin) {
+        throw new Error("Built-in Polish Profiles cannot be deleted");
+      }
+      polishProfiles = polishProfiles.filter((p) => p.id !== profileId);
+    },
+    runPolishProfile: async (request: RunPolishRequest) => {
+      const found = captures.find((c) => c.id === request.captureId);
+      if (!found) {
+        throw new Error(`Capture '${request.captureId}' not found`);
+      }
+      const profile =
+        polishProfiles.find((p) => p.id === request.profileId) ??
+        polishProfiles[0];
+
+      const explicitOverride = request.providerOverride?.trim() || null;
+      let resolvedProvider = "offline_local";
+      let resolvedModel = "offline-synthesizer";
+
+      if (explicitOverride) {
+        if (explicitOverride === "offline_local") {
+          resolvedProvider = "offline_local";
+          resolvedModel = "offline-synthesizer";
+        } else {
+          const prov = llmProviders.find((p) => p.id === explicitOverride);
+          if (!prov) {
+            throw new Error(`Unsupported LLM provider '${explicitOverride}'`);
+          }
+          if (prov.requiresApiKey && !llmApiKeys.has(prov.id)) {
+            throw new Error(
+              `No API key connected for ${prov.label}. Open Providers & keys to connect your key in the system keyring`
+            );
+          }
+          resolvedProvider = prov.id;
+          resolvedModel = request.modelOverride?.trim() || prov.selectedModel;
+        }
+      } else if (activePolishProviderId) {
+        if (activePolishProviderId === "offline_local") {
+          resolvedProvider = "offline_local";
+          resolvedModel = "offline-synthesizer";
+        } else {
+          const prov = llmProviders.find((p) => p.id === activePolishProviderId);
+          if (prov) {
+            if (prov.requiresApiKey && !llmApiKeys.has(prov.id)) {
+              throw new Error(
+                `No API key connected for ${prov.label}. Open Providers & keys to connect your key in the system keyring`
+              );
+            }
+            resolvedProvider = prov.id;
+            resolvedModel =
+              request.modelOverride?.trim() ||
+              activePolishModel ||
+              prov.selectedModel;
+          }
+        }
+      } else {
+        const profProv = llmProviders.find(
+          (p) => p.id === profile.defaultProvider
+        );
+        if (profProv && (!profProv.requiresApiKey || llmApiKeys.has(profProv.id))) {
+          resolvedProvider = profProv.id;
+          resolvedModel =
+            request.modelOverride?.trim() || profile.defaultModel;
+        }
+      }
+
+      const activeVocabPairs = harnessVocabEntries.filter(
+        (v) => v.workspaceId === found.workspaceId && v.status === "active"
+      );
+      const assembledCtx = assembleWorkspaceContextInMemory(found.workspaceId);
+      const noteLines = found.blocks
+        .filter((b) => b.editorNote && b.editorNote.trim().length > 0)
+        .map(
+          (b) =>
+            `- [${formatDurationMs(b.startMs)} / start_ms=${b.startMs}]: ${b.editorNote!.trim()}`
+        );
+      const transcriptLines = found.blocks.map(
+        (b) => `[${formatDurationMs(b.startMs)} / start_ms=${b.startMs}] ${b.text}`
+      );
+      const promptSections = [`CAPTURE METADATA:\n- Title: ${found.title}`];
+      if (activeVocabPairs.length > 0) {
+        promptSections.push(
+          `HARNESS MEMORY VOCABULARY:\n${activeVocabPairs
+            .map((v) => `- "${v.wrongVariant}" -> "${v.canonicalTerm}"`)
+            .join("\n")}`
+        );
+      }
+      if (assembledCtx.assembledText.trim()) {
+        promptSections.push(
+          `LINKED WORKSPACE CONTEXT:\n${assembledCtx.assembledText}`
+        );
+      }
+      promptSections.push(
+        `AUTHORITATIVE USER EDITOR NOTES (HIGH PRIORITY INTENT):\n${
+          noteLines.length > 0 ? noteLines.join("\n") : "(None attached)"
+        }`
+      );
+      promptSections.push(
+        `SPOKEN TRANSCRIPT (HISTORICAL SOURCE OF TRUTH):\n${transcriptLines.join("\n")}`
+      );
+      const userPrompt = promptSections.join("\n\n");
+
+      recordedPolishPrompts.push({
+        captureId: found.id,
+        profileId: profile.id,
+        providerId: resolvedProvider,
+        model: resolvedModel,
+        userPrompt,
+      });
+
+      const nextVersion =
+        found.polishOutputs.reduce(
+          (maxV, p) => Math.max(maxV, p.versionNum),
+          0
+        ) + 1;
+
+      const queued = mockLlmQueue.shift();
+      let summary: string;
+      let contentMd: string;
+      let candidateTasks: ExtractedPolishTask[] = [];
+      let tokensUsed: number;
+
+      if (queued) {
+        summary = queued.summary;
+        contentMd = queued.contentMd;
+        candidateTasks = queued.tasks ?? [];
+        tokensUsed = queued.tokensUsed ?? 640;
+      } else {
+        const bullets: string[] = [
+          `- Evaluated ${found.blocks.length} source time blocks in ${found.title}.`,
+        ];
+        for (const blk of found.blocks) {
+          if (blk.editorNote && blk.editorNote.trim()) {
+            const cleanNote = blk.editorNote.trim();
+            bullets.push(
+              `- Incorporated Editor Note at ${formatDurationMs(blk.startMs)}: ${cleanNote}`
+            );
+            const actionMatch = cleanNote.match(/^(?:TODO|Task|Action):\s*(.+)$/i);
+            if (actionMatch && actionMatch[1].trim()) {
+              candidateTasks.push({
+                text: actionMatch[1].trim(),
+                owner: null,
+                sourceMs: blk.startMs,
+              });
+            }
+          }
+        }
+        bullets.push(
+          `- Stored as sibling tab ${profile.name} · v${nextVersion} alongside Transcript.`
+        );
+        summary = `Non-destructive ${profile.name} (v${nextVersion}) synthesized from ${found.blocks.length} time-aligned ${found.captureKind} blocks. The spoken Transcript remains untouched.`;
+        contentMd = bullets.join("\n");
+        tokensUsed = 520 + noteLines.length * 90;
+      }
+
+      const out: PolishOutputSummary = {
+        id: nextId("po"),
+        captureId: found.id,
+        profileId: profile.id,
+        profileName: profile.name,
+        versionNum: nextVersion,
+        provider: resolvedProvider,
+        model: resolvedModel,
+        tokensUsed,
+        summary,
+        contentMd,
+        createdAt: new Date().toISOString(),
+      };
+      found.polishOutputs.unshift(out);
+      detectPostPolishDiscrepanciesInMemory(found, summary, contentMd);
+
+      const normalizeDedup = (raw: string): string =>
+        raw
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, " ")
+          .trim()
+          .replace(/\s+/g, " ");
+
+      const seenOpen = new Set<string>(
+        found.tasks
+          .filter((t) => !t.done)
+          .map((t) => normalizeDedup(t.text))
+          .filter(Boolean)
+      );
+
+      const addedTasks: TaskItem[] = [];
+      let deduplicatedTaskCount = 0;
+
+      for (const cand of candidateTasks) {
+        const cleanText = cand.text.trim();
+        if (!cleanText) continue;
+        const key = normalizeDedup(cleanText);
+        if (!key || seenOpen.has(key)) {
+          deduplicatedTaskCount += 1;
+          continue;
+        }
+        seenOpen.add(key);
+        const clampedMs =
+          found.durationMs > 0
+            ? Math.min(found.durationMs, Math.max(0, cand.sourceMs))
+            : Math.max(0, cand.sourceMs);
+        const createdTask: TaskItem = {
+          id: nextId("tsk"),
+          workspaceId: found.workspaceId,
+          captureId: found.id,
+          captureTitle: found.title,
+          sourceMs: clampedMs,
+          text: cleanText,
+          owner: cand.owner,
+          done: false,
+        };
+        found.tasks.push(createdTask);
+        addedTasks.push(createdTask);
+      }
+
+      const sessionPolishTokens = captures
+        .filter((c) => c.workspaceId === found.workspaceId)
+        .flatMap((c) => c.polishOutputs)
+        .reduce((acc, p) => acc + p.tokensUsed, 0);
+
+      return structuredClone({
+        output: out,
+        addedTasks,
+        deduplicatedTaskCount,
+        sessionPolishTokens,
+      });
+    },
+    getTranscriptionEngineSnapshot: async (workspaceId, captureId) => {
+      const wsDefault =
+        workspaceTranscriptionDefaults.get(workspaceId) ??
+        defaultTranscriptionSelection();
+      const savedLangs = workspaceSpokenLanguages.get(workspaceId);
+      const spokenLanguages = savedLangs ?? detectDefaultSpokenLanguages();
+      const capOverride = captureId
+        ? captureTranscriptionOverrides.get(captureId) ?? null
+        : null;
+      const cloudProviders: CloudProviderKeyStatus[] = (
+        ["groq_whisper", "openai_audio", "deepgram"] as const
+      ).map((prov) => ({
+        provider: prov,
+        label: cloudProviderDisplayLabel(prov),
+        secretKeyName: cloudProviderSecretName(prov),
+        hasApiKey: Boolean(cloudApiKeys.get(prov)),
+        defaultModel: cloudProviderDefaultModel(prov),
+      }));
+      const wsJobs = transcriptionJobs.filter(
+        (j) => !j.workspaceId || j.workspaceId === workspaceId
+      );
+      return structuredClone({
+        workspaceId,
+        captureId: captureId ?? null,
+        spokenLanguages,
+        hardware: gradeInMemoryHardware(
+          mockHardwareProfile,
+          savedLangs ?? [],
+          mockModels
+        ),
+        models: mockModels,
+        workspaceDefault: wsDefault,
+        captureOverride: capOverride,
+        cloudProviders,
+        jobs: wsJobs,
+        isRecordingActive: mockRecordingActive,
+        activeRunningJobs: 0,
+        telemetry: buildInMemoryTelemetry(workspaceId, null),
+      });
+    },
+    setWorkspaceTranscriptionSelection: async (workspaceId, selection) => {
+      const cloned = structuredClone(selection);
+      workspaceTranscriptionDefaults.set(workspaceId, cloned);
+      return structuredClone(cloned);
+    },
+    setWorkspaceSpokenLanguages: async (workspaceId, languages) => {
+      const normalized = normalizeSpokenLanguagesList(languages);
+      const effective =
+        normalized.length > 0 ? normalized : detectDefaultSpokenLanguages();
+      workspaceSpokenLanguages.set(workspaceId, effective);
+      return [...effective];
+    },
+    setCaptureTranscriptionOverride: async (captureId, selection) => {
+      if (selection) {
+        const cloned = structuredClone(selection);
+        captureTranscriptionOverrides.set(captureId, cloned);
+        return structuredClone(cloned);
+      }
+      captureTranscriptionOverrides.delete(captureId);
+      return null;
+    },
+    setCloudSttApiKey: async (provider, apiKey) => {
+      const trimmed = apiKey.trim();
+      if (!trimmed) {
+        throw new Error(`API key for ${provider} cannot be empty`);
+      }
+      cloudApiKeys.set(provider, trimmed);
+      return true;
+    },
+    clearCloudSttApiKey: async (provider) => {
+      cloudApiKeys.delete(provider);
+      return false;
+    },
+    downloadSpeechModel: async (modelId, onProgress) => {
+      const target = mockModels.find((m) => m.id === modelId);
+      if (!target) {
+        throw new Error(`Speech model '${modelId}' not found`);
+      }
+      const totalBytes = Math.round(target.sizeMib * 1024 * 1024);
+      for (const pct of [35, 75, 100]) {
+        onProgress?.({
+          modelId,
+          downloadedBytes: Math.round((totalBytes * pct) / 100),
+          totalBytes,
+          percent: pct,
+        });
+      }
+      target.availability =
+        target.id === "silero-vad-v6.2" ? "bundled" : "ready_downloaded";
+      target.availabilityLabel =
+        target.id === "silero-vad-v6.2" ? "Ready · Bundled" : "Ready · Local";
+      target.localPath = `~/.local/share/voice-harness/models/${target.filename}`;
+      target.ggufVersion = 3;
+      return structuredClone(target);
+    },
+    enqueueAndRunTranscription: async (input) => {
+      const cap = captures.find((c) => c.id === input.captureId);
+      if (!cap) {
+        throw new Error(`Capture '${input.captureId}' not found`);
+      }
+      const effectiveSelection =
+        input.overrideSelection ??
+        captureTranscriptionOverrides.get(cap.id) ??
+        workspaceTranscriptionDefaults.get(cap.workspaceId) ??
+        defaultTranscriptionSelection();
+
+      const preferCpuOnly = effectiveSelection.computeTarget === "cpu_only";
+      const modelLabel =
+        effectiveSelection.backendMode === "local_gguf"
+          ? `${effectiveSelection.localModelId} · Q8_0 (${
+              preferCpuOnly ? "CPU" : "Vulkan"
+            })`
+          : `${cloudProviderDisplayLabel(
+              effectiveSelection.cloudProvider
+            )} · ${effectiveSelection.cloudModel}`;
+
+      if (
+        effectiveSelection.backendMode === "cloud_stt" &&
+        !cloudApiKeys.get(effectiveSelection.cloudProvider)
+      ) {
+        throw new Error(
+          `${cloudProviderSecretName(
+            effectiveSelection.cloudProvider
+          )} is not configured for ${cloudProviderDisplayLabel(
+            effectiveSelection.cloudProvider
+          )}`
+        );
+      }
+
+      const nowIso = "2026-12-15T16:30:00Z";
+      const job: TranscriptionJobSummary = {
+        id: nextId("job"),
+        workspaceId: cap.workspaceId,
+        captureId: cap.id,
+        captureTitle: cap.title,
+        status: "queued",
+        backendMode: effectiveSelection.backendMode,
+        modelLabel,
+        preferCpuOnly,
+        rtfX: null,
+        peakRssMib: null,
+        errorMessage: null,
+        attempts: 0,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      transcriptionJobs.unshift(job);
+
+      if (mockRecordingActive) {
+        return { outcome: "yieldedToRecording" };
+      }
+
+      const rtfX =
+        effectiveSelection.backendMode === "cloud_stt"
+          ? 46.8
+          : preferCpuOnly
+            ? 34.2
+            : 52.4;
+      const peakRssMib =
+        effectiveSelection.backendMode === "cloud_stt"
+          ? 64
+          : effectiveSelection.localModelId === "cohere-transcribe-2.0"
+            ? 2480
+            : effectiveSelection.localModelId === "cohere-transcribe-2.0-nano"
+              ? 640
+              : 684;
+
+      job.status = "succeeded";
+      job.attempts = 1;
+      job.rtfX = rtfX;
+      job.peakRssMib = peakRssMib;
+
+      cap.asrModel = modelLabel;
+      if (cap.blocks.length === 0) {
+        cap.blocks = [
+          {
+            id: nextId("blk"),
+            captureId: cap.id,
+            seq: 0,
+            startMs: 0,
+            endMs: Math.max(4_000, cap.durationMs),
+            speakerId:
+              cap.captureKind === "Capture-Meeting"
+                ? cap.speakers[0]?.id ?? null
+                : null,
+            text: `Transcribed via ${modelLabel} through serial SQLite worker queue.`,
+            editorNote: null,
+          },
+        ];
+      }
+
+      const rtfPrefix =
+        effectiveSelection.backendMode === "cloud_stt"
+          ? "Cloud"
+          : preferCpuOnly
+            ? "CPU"
+            : "Vulkan";
+      lastTranscriptionTelemetry = {
+        activeModel: modelLabel,
+        cpuRtfLabel: `${rtfPrefix} ${rtfX.toFixed(1)}x RTF · ${peakRssMib} MiB`,
+      };
+
+      const telemetry = buildInMemoryTelemetry(cap.workspaceId, cap.asrModel);
+      return structuredClone({
+        outcome: "processed" as const,
+        job,
+        capture: cap,
+        telemetry,
+      });
+    },
+    processNextTranscriptionJob: async () => {
+      if (mockRecordingActive) {
+        return { outcome: "yieldedToRecording" };
+      }
+      let nextQueued: TranscriptionJobSummary | undefined;
+      for (let i = transcriptionJobs.length - 1; i >= 0; i -= 1) {
+        if (transcriptionJobs[i].status === "queued") {
+          nextQueued = transcriptionJobs[i];
+          break;
+        }
+      }
+      if (!nextQueued) {
+        return { outcome: "emptyQueue" };
+      }
+      const cap = captures.find((c) => c.id === nextQueued.captureId);
+      if (!cap) {
+        nextQueued.status = "failed";
+        nextQueued.errorMessage = `Capture '${nextQueued.captureId}' not found`;
+        throw new Error(nextQueued.errorMessage);
+      }
+
+      const effectiveSelection =
+        captureTranscriptionOverrides.get(cap.id) ??
+        workspaceTranscriptionDefaults.get(cap.workspaceId) ??
+        defaultTranscriptionSelection();
+
+      if (
+        effectiveSelection.backendMode === "cloud_stt" &&
+        !cloudApiKeys.get(effectiveSelection.cloudProvider)
+      ) {
+        nextQueued.status = "failed";
+        nextQueued.attempts += 1;
+        nextQueued.errorMessage = `${cloudProviderSecretName(
+          effectiveSelection.cloudProvider
+        )} is not configured`;
+        throw new Error(nextQueued.errorMessage);
+      }
+
+      const preferCpuOnly = nextQueued.preferCpuOnly;
+      const rtfX =
+        nextQueued.backendMode === "cloud_stt"
+          ? 46.8
+          : preferCpuOnly
+            ? 34.2
+            : 52.4;
+      const peakRssMib = nextQueued.backendMode === "cloud_stt" ? 64 : 684;
+
+      nextQueued.status = "succeeded";
+      nextQueued.attempts += 1;
+      nextQueued.rtfX = rtfX;
+      nextQueued.peakRssMib = peakRssMib;
+      cap.asrModel = nextQueued.modelLabel;
+
+      const rtfPrefix =
+        nextQueued.backendMode === "cloud_stt"
+          ? "Cloud"
+          : preferCpuOnly
+            ? "CPU"
+            : "Vulkan";
+      lastTranscriptionTelemetry = {
+        activeModel: nextQueued.modelLabel,
+        cpuRtfLabel: `${rtfPrefix} ${rtfX.toFixed(1)}x RTF · ${peakRssMib} MiB`,
+      };
+
+      const telemetry = buildInMemoryTelemetry(cap.workspaceId, cap.asrModel);
+      return structuredClone({
+        outcome: "processed" as const,
+        job: nextQueued,
+        capture: cap,
+        telemetry,
+      });
+    },
+    setMockDetectedStreams: (streams: DetectedAudioStream[]) => {
+      mockDetectedStreams = structuredClone(streams);
+    },
+    advanceMockRecordingClock: (
+      deltaMs: number,
+      micLevel?: number,
+      appLevel?: number
+    ) => {
+      if (recordingStatus.state === "recording") {
+        recordingStatus.elapsedMs += Math.max(0, deltaMs);
+        if (micLevel !== undefined) recordingStatus.micLevel = micLevel;
+        if (appLevel !== undefined) recordingStatus.appLevel = appLevel;
+      }
+    },
+    listCaptureStreams: async () =>
+      structuredClone(prioritizeDetectedStreamsInMemory(mockDetectedStreams)),
+    listSourceRules: async (workspaceId: string) => {
+      const existing =
+        sourceRulesByWorkspace.get(workspaceId) ??
+        defaultSourceRulesForWorkspace(workspaceId);
+      sourceRulesByWorkspace.set(workspaceId, existing);
+      return structuredClone(
+        [...existing].sort((a, b) => b.priority - a.priority)
+      );
+    },
+    upsertSourceRule: async (input: UpsertSourceRuleInput) => {
+      const list =
+        sourceRulesByWorkspace.get(input.workspaceId) ??
+        defaultSourceRulesForWorkspace(input.workspaceId);
+      const matchField: SourceRuleMatchField = input.matchField ?? "any";
+      const targetSubArea =
+        input.targetArea === "Unsorted" ? null : input.targetSubArea ?? null;
+      const captureKind: CaptureKind =
+        input.captureKind ??
+        (input.targetArea === "Meetings" || input.targetArea === "Conversations"
+          ? "Capture-Meeting"
+          : "Capture-Single");
+      const enabled = input.enabled ?? true;
+      const priority = input.priority ?? 100;
+
+      if (input.id) {
+        const idx = list.findIndex((r) => r.id === input.id);
+        if (idx >= 0) {
+          list[idx] = {
+            ...list[idx],
+            matchPattern: input.matchPattern.trim(),
+            matchField,
+            targetArea: input.targetArea,
+            targetSubArea,
+            captureKind,
+            enabled,
+            priority,
+          };
+          sourceRulesByWorkspace.set(input.workspaceId, list);
+          return structuredClone(list[idx]);
+        }
+      }
+
+      const created: SourceRule = {
+        id: input.id ?? nextId("sr"),
+        workspaceId: input.workspaceId,
+        matchPattern: input.matchPattern.trim(),
+        matchField,
+        targetArea: input.targetArea,
+        targetSubArea,
+        captureKind,
+        enabled,
+        priority,
+        createdAt: "2026-12-15T16:00:00Z",
+      };
+      list.unshift(created);
+      sourceRulesByWorkspace.set(input.workspaceId, list);
+      return structuredClone(created);
+    },
+    toggleSourceRule: async (ruleId: string, enabled: boolean) => {
+      for (const [wsId, list] of sourceRulesByWorkspace.entries()) {
+        const idx = list.findIndex((r) => r.id === ruleId);
+        if (idx >= 0) {
+          list[idx] = { ...list[idx], enabled };
+          sourceRulesByWorkspace.set(wsId, list);
+          return structuredClone(list[idx]);
+        }
+      }
+      throw new Error(`Source Rule '${ruleId}' not found`);
+    },
+    deleteSourceRule: async (ruleId: string) => {
+      for (const [wsId, list] of sourceRulesByWorkspace.entries()) {
+        const idx = list.findIndex((r) => r.id === ruleId);
+        if (idx >= 0) {
+          list.splice(idx, 1);
+          sourceRulesByWorkspace.set(wsId, list);
+          return;
+        }
+      }
+      throw new Error(`Source Rule '${ruleId}' not found`);
+    },
+    inspectRecordingSetup: async (workspaceId: string) => {
+      const detectedStreams =
+        prioritizeDetectedStreamsInMemory(mockDetectedStreams);
+      const sourceRules =
+        sourceRulesByWorkspace.get(workspaceId) ??
+        defaultSourceRulesForWorkspace(workspaceId);
+      sourceRulesByWorkspace.set(workspaceId, sourceRules);
+      const matchedRule = matchStreamsWithSourceRulesInMemory(
+        detectedStreams,
+        sourceRules
+      );
+
+      if (matchedRule) {
+        return structuredClone({
+          detectedStreams,
+          sourceRules,
+          matchedRule,
+          preselectedStreamNodeIds:
+            matchedRule.rule.captureKind === "Capture-Meeting"
+              ? [matchedRule.matchedStream.nodeId]
+              : [],
+          suggestedCaptureKind: matchedRule.rule.captureKind,
+          suggestedArea: matchedRule.rule.targetArea,
+          suggestedSubArea: matchedRule.rule.targetSubArea,
+          autoStarted: false,
+        });
+      }
+
+      const activeCall = detectedStreams.find(
+        (s) => s.hasActiveOutput && s.hasActiveMic
+      );
+      return structuredClone({
+        detectedStreams,
+        sourceRules,
+        matchedRule: null,
+        preselectedStreamNodeIds: activeCall ? [activeCall.nodeId] : [],
+        suggestedCaptureKind: activeCall ? "Capture-Meeting" : "Capture-Single",
+        suggestedArea: "Unsorted",
+        suggestedSubArea: null,
+        autoStarted: false,
+      });
+    },
+    getRecordingStatus: async () => structuredClone(recordingStatus),
+    startRecordingSession: async (request: StartRecordingRequest) => {
+      const detectedStreams =
+        prioritizeDetectedStreamsInMemory(mockDetectedStreams);
+      const sourceRules =
+        sourceRulesByWorkspace.get(request.workspaceId) ??
+        defaultSourceRulesForWorkspace(request.workspaceId);
+      const matched = matchStreamsWithSourceRulesInMemory(
+        detectedStreams,
+        sourceRules
+      );
+      const selectedIds =
+        request.selectedStreamNodeIds ??
+        (matched && matched.rule.captureKind === "Capture-Meeting"
+          ? [matched.matchedStream.nodeId]
+          : []);
+      const selectedStreams = detectedStreams.filter((s) =>
+        selectedIds.includes(s.nodeId)
+      );
+      const captureKind: CaptureKind =
+        request.captureKind ??
+        (selectedStreams.length > 0 ? "Capture-Meeting" : "Capture-Single");
+      const lockRule = request.lockRuleDestination ?? true;
+      const targetArea: Area =
+        request.targetArea ??
+        (lockRule && matched ? matched.rule.targetArea : "Unsorted");
+      const targetSubArea: string | null =
+        targetArea === "Unsorted"
+          ? null
+          : request.targetSubArea !== undefined
+            ? request.targetSubArea
+            : lockRule && matched
+              ? matched.rule.targetSubArea
+              : null;
+
+      recordingStatus = {
+        state: "recording",
+        sessionId: nextId("rec"),
+        workspaceId: request.workspaceId,
+        title: request.title?.trim() || null,
+        elapsedMs: 1_000,
+        micLevel: 0.62,
+        appLevel:
+          captureKind === "Capture-Meeting" && selectedStreams.length > 0
+            ? 0.48
+            : 0,
+        captureKind,
+        selectedStreams:
+          captureKind === "Capture-Meeting" ? selectedStreams : [],
+        targetArea,
+        targetSubArea,
+        matchedRuleLabel: matched?.ruleLabel ?? null,
+      };
+      return structuredClone(recordingStatus);
+    },
+    pauseRecordingSession: async () => {
+      if (recordingStatus.state === "idle") {
+        throw new Error("No active recording session to pause");
+      }
+      recordingStatus = {
+        ...recordingStatus,
+        state: "paused",
+        micLevel: 0,
+        appLevel: 0,
+      };
+      return structuredClone(recordingStatus);
+    },
+    resumeRecordingSession: async () => {
+      if (recordingStatus.state === "idle") {
+        throw new Error("No active recording session to resume");
+      }
+      recordingStatus = {
+        ...recordingStatus,
+        state: "recording",
+        micLevel: 0.58,
+        appLevel:
+          recordingStatus.captureKind === "Capture-Meeting" &&
+          recordingStatus.selectedStreams.length > 0
+            ? 0.44
+            : 0,
+      };
+      return structuredClone(recordingStatus);
+    },
+    stopRecordingSession: async () => {
+      if (recordingStatus.state === "idle" || !recordingStatus.workspaceId) {
+        throw new Error("No active recording session to stop");
+      }
+      const snap = { ...recordingStatus };
+      recordingStatus = { ...IDLE_RECORDING_STATUS };
+
+      const id = nextId("cap");
+      const isDual =
+        snap.captureKind === "Capture-Meeting" &&
+        snap.selectedStreams.length > 0;
+      const appNames = snap.selectedStreams.map((s) => s.displayName);
+      const defaultTitle =
+        snap.title ||
+        (snap.captureKind === "Capture-Meeting"
+          ? appNames[0]
+            ? `${appNames[0]} Session`
+            : "Dual-Track Session"
+          : "Voice Note");
+      const durationMs = Math.max(4_000, snap.elapsedMs);
+      const primaryMediaPath = `~/.local/share/voice-harness/media/${id}.opus`;
+
+      const speakers =
+        snap.captureKind === "Capture-Meeting"
+          ? [
+              {
+                id: `${id}-spk-you`,
+                slotId: "spk-you",
+                name: "You (Mic)",
+                isSelf: true,
+                colorVar: "--spk-1",
+                talkMs: Math.floor(durationMs * 0.5),
+                sharePct: 50,
+              },
+              {
+                id: `${id}-spk-app`,
+                slotId: "spk-app",
+                name: appNames[0] ?? "App / Speakers",
+                isSelf: false,
+                colorVar: "--spk-2",
+                talkMs: durationMs - Math.floor(durationMs * 0.5),
+                sharePct: 50,
+              },
+            ]
+          : [];
+
+      const created: CaptureDetail = {
+        id,
+        workspaceId: snap.workspaceId ?? activeWorkspaceId,
+        title: defaultTitle,
+        captureKind: snap.captureKind,
+        area: snap.targetArea,
+        subArea: snap.targetSubArea,
+        folder: null,
+        pinned: false,
+        mediaType: "audio",
+        mediaStorageKind: "managed",
+        mediaPath: primaryMediaPath,
+        sourceLabel: isDual
+          ? `${appNames.join(" + ")} + Mic · Dual-track 48 kHz (.opus)`
+          : "Default Mic · Mono 48 kHz (.opus)",
+        asrModel: "parakeet-ultra · Q8_0 (CPU)",
+        durationMs,
+        waveformPeaks20hz: [38, 64, 92, 118, 86, 72, 104, 132, 96, 58, 74, 88],
+        waveformChannels: isDual ? 2 : 1,
+        suggestedDestination:
+          snap.targetArea === "Unsorted" && snap.matchedRuleLabel
+            ? {
+                area: "Conversations",
+                subArea: null,
+                rule: snap.matchedRuleLabel,
+              }
+            : null,
+        tags: [],
+        recordedAt: "2026-12-15T16:30:00Z",
+        dateGroup: "Today",
+        speakers,
+        timelineSegments:
+          speakers.length === 2
+            ? [
+                {
+                  speakerId: speakers[0].id,
+                  startMs: 0,
+                  endMs: Math.floor(durationMs * 0.5),
+                  startPct: 0,
+                  widthPct: 50,
+                },
+                {
+                  speakerId: speakers[1].id,
+                  startMs: Math.floor(durationMs * 0.5),
+                  endMs: durationMs,
+                  startPct: 50,
+                  widthPct: 50,
+                },
+              ]
+            : [],
+        blocks: [
+          {
+            id: nextId("blk"),
+            captureId: id,
+            seq: 0,
+            startMs: 0,
+            endMs: durationMs,
+            speakerId: speakers[0]?.id ?? null,
+            text: "Queued for local CPU transcription.",
+            editorNote: null,
+          },
+        ],
+        polishOutputs: [],
+        tasks: [],
+      };
+
+      captures.unshift(created);
+      recomputeWorkspaceCounts();
+
+      const wsSelection =
+        workspaceTranscriptionDefaults.get(created.workspaceId) ??
+        defaultTranscriptionSelection();
+      const preferCpuOnly = wsSelection.computeTarget === "cpu_only";
+      const modelLabel =
+        wsSelection.backendMode === "local_gguf"
+          ? `${wsSelection.localModelId} · Q8_0 (${
+              preferCpuOnly ? "CPU" : "Vulkan"
+            })`
+          : `${cloudProviderDisplayLabel(wsSelection.cloudProvider)} · ${
+              wsSelection.cloudModel
+            }`;
+      const queuedJobId = nextId("job");
+      transcriptionJobs.unshift({
+        id: queuedJobId,
+        workspaceId: created.workspaceId,
+        captureId: created.id,
+        captureTitle: created.title,
+        status: "queued",
+        backendMode: wsSelection.backendMode,
+        modelLabel,
+        preferCpuOnly,
+        rtfX: null,
+        peakRssMib: null,
+        errorMessage: null,
+        attempts: 0,
+        createdAt: "2026-12-15T16:30:00Z",
+        updatedAt: "2026-12-15T16:30:00Z",
+      });
+
+      return structuredClone({
+        capture: created,
+        primaryMediaPath,
+        micScratchWavPath: `/tmp/vh-scratch/${id}_mic_16k.wav`,
+        appScratchWavPath: isDual ? `/tmp/vh-scratch/${id}_app_16k.wav` : null,
+        queuedJobId,
+      });
+    },
+    getTelemetry: async (workspaceId, activeModel) =>
+      structuredClone(buildInMemoryTelemetry(workspaceId, activeModel ?? null)),
+    getHarnessMemorySnapshot: async (workspaceId) =>
+      structuredClone({
+        workspaceId,
+        memoryCards: harnessVocabEntries.filter(
+          (e) => e.workspaceId === workspaceId && e.status === "pending_card"
+        ),
+        vocabulary: harnessVocabEntries.filter(
+          (e) => e.workspaceId === workspaceId && e.status !== "pending_card"
+        ),
+        context: assembleWorkspaceContextInMemory(workspaceId),
+        telemetry: buildInMemoryTelemetry(workspaceId, null),
+      }),
+    listMemoryCards: async (workspaceId) =>
+      structuredClone(
+        harnessVocabEntries.filter(
+          (e) => e.workspaceId === workspaceId && e.status === "pending_card"
+        )
+      ),
+    listHarnessVocab: async (workspaceId) =>
+      structuredClone(
+        harnessVocabEntries.filter(
+          (e) => e.workspaceId === workspaceId && e.status !== "pending_card"
+        )
+      ),
+    confirmMemoryCard: async (input: ConfirmMemoryCardInput) => {
+      const target = harnessVocabEntries.find((e) => e.id === input.cardId);
+      if (!target) {
+        throw new Error(`Memory Card '${input.cardId}' not found`);
+      }
+      const canonical =
+        input.canonicalTerm && input.canonicalTerm.trim()
+          ? input.canonicalTerm.trim()
+          : target.canonicalTerm;
+      target.canonicalTerm = canonical;
+      target.status = "active";
+      target.confidence = Math.max(target.confidence, 0.96);
+      if (!target.candidates.includes(canonical)) {
+        target.candidates.unshift(canonical);
+      }
+
+      // Remove duplicate pending cards for the same spoken variant in this Workspace
+      harnessVocabEntries = harnessVocabEntries.filter(
+        (e) =>
+          e.id === target.id ||
+          !(
+            e.workspaceId === target.workspaceId &&
+            e.status === "pending_card" &&
+            e.wrongVariant.trim().toLowerCase() ===
+              target.wrongVariant.trim().toLowerCase()
+          )
+      );
+
+      const shouldSelfHeal = input.selfHeal ?? true;
+      const healReport = shouldSelfHeal
+        ? selfHealWorkspaceInMemory(
+            target.workspaceId,
+            target.id,
+            target.wrongVariant,
+            target.canonicalTerm
+          )
+        : null;
+
+      return structuredClone({
+        entry: target,
+        healReport,
+        telemetry: buildInMemoryTelemetry(target.workspaceId, null),
+      });
+    },
+    ignoreMemoryCard: async (cardId: string) => {
+      const target = harnessVocabEntries.find((e) => e.id === cardId);
+      if (!target) {
+        throw new Error(`Memory Card '${cardId}' not found`);
+      }
+      target.status = "ignored";
+      return structuredClone(target);
+    },
+    upsertHarnessVocab: async (input: UpsertHarnessVocabInput) => {
+      const wrong = input.wrongVariant.trim();
+      const canonical = input.canonicalTerm.trim();
+      if (!wrong || !canonical) {
+        throw new Error(
+          "Both spoken variant and canonical spelling are required"
+        );
+      }
+      const status: HarnessVocabStatus = input.status ?? "active";
+
+      if (input.id) {
+        const byId = harnessVocabEntries.find((e) => e.id === input.id);
+        if (byId) {
+          byId.wrongVariant = wrong;
+          byId.canonicalTerm = canonical;
+          byId.status = status;
+          if (!byId.candidates.includes(canonical)) {
+            byId.candidates.unshift(canonical);
+          }
+          return structuredClone(byId);
+        }
+      }
+
+      const existing = harnessVocabEntries.find(
+        (e) =>
+          e.workspaceId === input.workspaceId &&
+          e.wrongVariant.trim().toLowerCase() === wrong.toLowerCase()
+      );
+      if (existing) {
+        existing.wrongVariant = wrong;
+        existing.canonicalTerm = canonical;
+        existing.status = status;
+        existing.confidence = 0.98;
+        if (!existing.candidates.includes(canonical)) {
+          existing.candidates.unshift(canonical);
+        }
+        return structuredClone(existing);
+      }
+
+      const created: HarnessVocabEntry = {
+        id: nextId("voc"),
+        workspaceId: input.workspaceId,
+        wrongVariant: wrong,
+        canonicalTerm: canonical,
+        confidence: 0.98,
+        status,
+        captureId: null,
+        captureTitle: null,
+        blockId: null,
+        startMs: null,
+        endMs: null,
+        contextSentence: null,
+        candidates: [canonical],
+        createdAt: "2026-12-15T17:00:00Z",
+      };
+      harnessVocabEntries.unshift(created);
+      return structuredClone(created);
+    },
+    deleteHarnessVocab: async (vocabId: string) => {
+      const exists = harnessVocabEntries.some((e) => e.id === vocabId);
+      if (!exists) {
+        throw new Error(`Harness Memory entry '${vocabId}' not found`);
+      }
+      harnessVocabEntries = harnessVocabEntries.filter((e) => e.id !== vocabId);
+    },
+    selfHealWorkspaceVocab: async (vocabId: string) => {
+      const entry = harnessVocabEntries.find((e) => e.id === vocabId);
+      if (!entry) {
+        throw new Error(`Harness Memory entry '${vocabId}' not found`);
+      }
+      return structuredClone(
+        selfHealWorkspaceInMemory(
+          entry.workspaceId,
+          entry.id,
+          entry.wrongVariant,
+          entry.canonicalTerm
+        )
+      );
+    },
+    revertTranscriptBlockHeal: async (blockId, healId) => {
+      for (const cap of captures) {
+        const blk = cap.blocks.find((b) => b.id === blockId);
+        if (!blk) continue;
+        const history = blk.healedHistory ?? [];
+        if (history.length === 0) {
+          throw new Error(
+            "Transcript block has no self-heal history to revert"
+          );
+        }
+        const idx =
+          healId && healId.trim()
+            ? history.findIndex((h) => h.healId === healId.trim())
+            : history.length - 1;
+        if (idx < 0) {
+          throw new Error(
+            `Heal record '${healId}' not found on block '${blockId}'`
+          );
+        }
+        const target = history[idx];
+        blk.text = target.previousText;
+        blk.words = interpolateWordAnchors(blk.text, blk.startMs, blk.endMs);
+        blk.healedHistory = history.slice(0, idx);
+        blockEditBursts.delete(blockId);
+        return structuredClone(blk);
+      }
+      throw new Error(`Block '${blockId}' not found`);
+    },
+    listWorkspaceContextSources: async (workspaceId) =>
+      structuredClone(
+        workspaceContextSources.filter((s) => s.workspaceId === workspaceId)
+      ),
+    addWorkspaceContextSource: async (
+      input: AddWorkspaceContextSourceInput
+    ) => {
+      const pathOrContent = input.pathOrContent.trim();
+      if (!pathOrContent) {
+        throw new Error("Context path or note content cannot be empty");
+      }
+      const defaultLabel =
+        input.sourceKind === "note"
+          ? pathOrContent.split("\n")[0].trim().slice(0, 32) || "Durable note"
+          : pathOrContent
+              .replace(/[/\\]+$/, "")
+              .split(/[/\\]/)
+              .pop() || pathOrContent;
+      const label =
+        input.label && input.label.trim() ? input.label.trim() : defaultLabel;
+      const defaultBudget = input.sourceKind === "note" ? 800 : 1500;
+      const tokenBudget = Math.min(
+        MAX_WORKSPACE_CONTEXT_TOKENS,
+        Math.max(64, Math.round(input.tokenBudget ?? defaultBudget))
+      );
+      const created: WorkspaceContextSource = {
+        id: nextId("ctx"),
+        workspaceId: input.workspaceId,
+        sourceKind: input.sourceKind,
+        label,
+        pathOrContent,
+        tokenBudget,
+        enabled: true,
+        createdAt: "2026-12-15T17:00:00Z",
+      };
+      workspaceContextSources.push(created);
+      return structuredClone(created);
+    },
+    toggleWorkspaceContextSource: async (sourceId, enabled) => {
+      const target = workspaceContextSources.find((s) => s.id === sourceId);
+      if (!target) {
+        throw new Error(`Context source '${sourceId}' not found`);
+      }
+      target.enabled = enabled;
+      return structuredClone(target);
+    },
+    removeWorkspaceContextSource: async (sourceId) => {
+      const exists = workspaceContextSources.some((s) => s.id === sourceId);
+      if (!exists) {
+        throw new Error(`Context source '${sourceId}' not found`);
+      }
+      workspaceContextSources = workspaceContextSources.filter(
+        (s) => s.id !== sourceId
+      );
+    },
+    assembleWorkspaceContext: async (workspaceId) =>
+      structuredClone(assembleWorkspaceContextInMemory(workspaceId)),
+    pickFilesystemPath: async () => null,
+  };
+
+  function stripOuterPunctInMemory(tok: string): string {
+    const trimmed = tok.replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9]+$/g, "");
+    const withoutPossessive = trimmed.replace(/(?:'s|’s)$/i, "");
+    return withoutPossessive.length >= 2 ? withoutPossessive : trimmed;
+  }
+
+  function phoneticSkeletonInMemory(word: string): string {
+    const lower = word.toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (!lower) return "";
+    return lower
+      .replace(/ph/g, "f")
+      .replace(/ch|sh/g, "x")
+      .replace(/y/g, "i")
+      .replace(/[cq]/g, "k")
+      .replace(/z/g, "s")
+      .replace(/(.)\1+/g, "$1");
+  }
+
+  function levenshteinInMemory(a: string, b: string): number {
+    const m = a.length;
+    const n = b.length;
+    if (m === 0) return n;
+    if (n === 0) return m;
+    let prev = Array.from({ length: n + 1 }, (_, j) => j);
+    let curr = new Array<number>(n + 1).fill(0);
+    for (let i = 1; i <= m; i += 1) {
+      curr[0] = i;
+      for (let j = 1; j <= n; j += 1) {
+        const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+        curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+      }
+      [prev, curr] = [curr, prev];
+    }
+    return prev[n];
+  }
+
+  function isCommonProseWordInMemory(lower: string): boolean {
+    const COMMON = new Set([
+      "a", "an", "and", "are", "as", "at", "audio", "archive", "bar", "be", "block", "blocks",
+      "by", "capture", "captures", "companion", "completely", "decisions", "desktop", "editor",
+      "everything", "fast", "first", "for", "from", "hello", "historical", "how", "in", "into",
+      "is", "it", "journal", "kernel", "let", "lock", "long", "media", "meeting", "meetings",
+      "memory", "needle", "note", "notes", "of", "on", "open", "or", "output", "outputs",
+      "polish", "recorded", "recording", "rendered", "rewritten", "second", "sentence",
+      "sentences", "session", "spoken", "status", "stay", "stays", "summary", "tested",
+      "testing", "that", "the", "then", "this", "time", "to", "today", "tools", "transcript",
+      "two", "uh", "um", "under", "untouched", "us", "voice", "was", "we", "widgets", "with",
+      "work", "workspace", "yesterday", "you",
+    ]);
+    return COMMON.has(lower);
+  }
+
+  function isNearMissInMemory(wrong: string, canonical: string): boolean {
+    const w = wrong.toLowerCase().replace(/[^a-z0-9]/g, "");
+    const c = canonical.toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (!w || !c) return false;
+    if (w === c) return true;
+    if (w.length >= 4 && c.startsWith(w)) return true;
+    if (
+      w.length >= 4 &&
+      phoneticSkeletonInMemory(w) === phoneticSkeletonInMemory(c)
+    ) {
+      return true;
+    }
+    const dist = levenshteinInMemory(w, c);
+    const maxLen = Math.max(w.length, c.length);
+    return w[0] === c[0] && ((maxLen >= 4 && dist <= 1) || (maxLen >= 6 && dist <= 2));
+  }
+
+  function extractContextSentenceInMemory(fullText: string, needle: string): string {
+    const lowerNeedle = needle.toLowerCase();
+    const parts = fullText.split(/(?<=[.!?])\s+|\n+/);
+    for (const seg of parts) {
+      if (seg.toLowerCase().includes(lowerNeedle)) {
+        return seg.trim();
+      }
+    }
+    return fullText.trim().slice(0, 220);
+  }
+
+  function enqueuePendingCardInMemory(
+    workspaceId: string,
+    wrongVariant: string,
+    canonicalTerm: string,
+    confidence: number,
+    cap: CaptureDetail,
+    blk: TranscriptBlock,
+    startMs: number,
+    endMs: number,
+    contextSentence: string,
+    extraCandidates: string[] = []
+  ): string | null {
+    const w = wrongVariant.trim();
+    const c = canonicalTerm.trim();
+    if (!w || !c || w === c) return null;
+    const alreadyExists = harnessVocabEntries.some(
+      (e) =>
+        e.workspaceId === workspaceId &&
+        e.wrongVariant.trim().toLowerCase() === w.toLowerCase()
+    );
+    if (alreadyExists) return null;
+
+    const candidates: string[] = [c];
+    for (const extra of extraCandidates) {
+      const t = extra.trim();
+      if (t && t !== w && !candidates.includes(t)) {
+        candidates.push(t);
+      }
+    }
+    if (!w.includes(" ")) {
+      const titleCased = w[0].toUpperCase() + w.slice(1).toLowerCase();
+      if (titleCased !== w && !candidates.includes(titleCased)) {
+        candidates.push(titleCased);
+      }
+    }
+
+    const cardId = nextId("voc");
+    harnessVocabEntries.unshift({
+      id: cardId,
+      workspaceId,
+      wrongVariant: w,
+      canonicalTerm: c,
+      confidence,
+      status: "pending_card",
+      captureId: cap.id,
+      captureTitle: cap.title,
+      blockId: blk.id,
+      startMs,
+      endMs,
+      contextSentence,
+      candidates: candidates.slice(0, 4),
+      createdAt: "2026-12-15T17:05:00Z",
+    });
+    return cardId;
+  }
+
+  function detectBlockEditCorrectionsInMemory(
+    cap: CaptureDetail,
+    blk: TranscriptBlock,
+    prevText: string,
+    prevWords: WordAnchor[],
+    newText: string
+  ): string[] {
+    const prevRaw = prevText.trim().split(/\s+/).filter(Boolean);
+    const nextRaw = newText.trim().split(/\s+/).filter(Boolean);
+    if (prevRaw.length === 0 || nextRaw.length === 0) return [];
+
+    const prevClean = prevRaw.map(stripOuterPunctInMemory);
+    const nextClean = nextRaw.map(stripOuterPunctInMemory);
+    if (
+      prevClean.length === nextClean.length &&
+      prevClean.every((t, i) => t === nextClean[i])
+    ) {
+      return [];
+    }
+
+    let prefix = 0;
+    while (
+      prefix < prevClean.length &&
+      prefix < nextClean.length &&
+      prevClean[prefix] === nextClean[prefix]
+    ) {
+      prefix += 1;
+    }
+    let oldEnd = prevClean.length;
+    let newEnd = nextClean.length;
+    while (
+      oldEnd > prefix &&
+      newEnd > prefix &&
+      prevClean[oldEnd - 1] === nextClean[newEnd - 1]
+    ) {
+      oldEnd -= 1;
+      newEnd -= 1;
+    }
+
+    const midOld = prevClean.slice(prefix, oldEnd);
+    const midNew = nextClean.slice(prefix, newEnd);
+    if (
+      midOld.length === 0 ||
+      midNew.length === 0 ||
+      midOld.length > 60 ||
+      midNew.length > 60
+    ) {
+      return [];
+    }
+
+    const m = midOld.length;
+    const n = midNew.length;
+    const dp: number[][] = Array.from({ length: m + 1 }, () =>
+      new Array<number>(n + 1).fill(0)
+    );
+    for (let i = m - 1; i >= 0; i -= 1) {
+      for (let j = n - 1; j >= 0; j -= 1) {
+        if (midOld[i] === midNew[j]) {
+          dp[i][j] = 1 + dp[i + 1][j + 1];
+        } else {
+          dp[i][j] = Math.max(dp[i + 1][j], dp[i][j + 1]);
+        }
+      }
+    }
+
+    const totalMatched = prefix + (prevClean.length - oldEnd) + dp[0][0];
+    const maxLen = Math.max(prevClean.length, nextClean.length);
+    if (maxLen >= 5 && totalMatched * 2 < maxLen) {
+      return [];
+    }
+
+    const matches: Array<[number, number]> = [];
+    let i = 0;
+    let j = 0;
+    while (i < m && j < n) {
+      if (midOld[i] === midNew[j]) {
+        matches.push([prefix + i, prefix + j]);
+        i += 1;
+        j += 1;
+      } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+        i += 1;
+      } else {
+        j += 1;
+      }
+    }
+    matches.push([oldEnd, newEnd]);
+
+    const createdIds: string[] = [];
+    let prevO = prefix;
+    let prevN = prefix;
+    for (const [mo, mn] of matches) {
+      if (mo > prevO && mn > prevN) {
+        const oLen = mo - prevO;
+        const nLen = mn - prevN;
+        if (oLen >= 1 && oLen <= 2 && nLen >= 1 && nLen <= 3) {
+          const wrongVariant = prevClean.slice(prevO, mo).join(" ");
+          const canonicalTerm = nextClean.slice(prevN, mn).join(" ");
+          const hasUpper = /[A-Z]/.test(canonicalTerm);
+          const hasInternalUpper = /[A-Z]/.test(canonicalTerm.slice(1));
+          const wLower = wrongVariant.toLowerCase();
+          const cLower = canonicalTerm.toLowerCase();
+          const atStart =
+            prevO === 0 || /[.!?]$/.test(prevRaw[prevO - 1] ?? "");
+
+          const isTrivialCommon =
+            !hasInternalUpper &&
+            !wrongVariant.includes(" ") &&
+            !canonicalTerm.includes(" ") &&
+            isCommonProseWordInMemory(cLower) &&
+            (atStart || wLower === cLower || isCommonProseWordInMemory(wLower));
+
+          if (
+            !isTrivialCommon &&
+            wrongVariant.length >= 2 &&
+            canonicalTerm.length >= 2 &&
+            ((hasUpper &&
+              (isNearMissInMemory(wrongVariant, canonicalTerm) ||
+                !isCommonProseWordInMemory(wLower))) ||
+              (!isCommonProseWordInMemory(wLower) &&
+                !isCommonProseWordInMemory(cLower) &&
+                isNearMissInMemory(wrongVariant, canonicalTerm)))
+          ) {
+            const wStart =
+              prevWords[prevO]?.startMs ?? blk.startMs;
+            const wEnd =
+              prevWords[Math.min(prevWords.length - 1, mo - 1)]?.endMs ??
+              blk.endMs;
+            const upperBound = Math.max(cap.durationMs, blk.endMs);
+            const snipStart = Math.max(0, wStart - 1500);
+            const snipEnd = Math.max(
+              snipStart + 500,
+              Math.min(upperBound, wEnd + 1500)
+            );
+            const sentence = extractContextSentenceInMemory(
+              prevText,
+              wrongVariant
+            );
+            const createdId = enqueuePendingCardInMemory(
+              cap.workspaceId,
+              wrongVariant,
+              canonicalTerm,
+              0.9,
+              cap,
+              blk,
+              snipStart,
+              snipEnd,
+              sentence
+            );
+            if (createdId) {
+              createdIds.push(createdId);
+            }
+          }
+        }
+      }
+      prevO = mo + 1;
+      prevN = mn + 1;
+    }
+    return createdIds;
+  }
+
+  function detectPostPolishDiscrepanciesInMemory(
+    cap: CaptureDetail,
+    summary: string,
+    contentMd: string
+  ): void {
+    const combined = `${summary}\n${contentMd}`;
+    const canonicalPool = new Set<string>();
+    for (const rawTok of combined.split(/\s+/)) {
+      const cleaned = stripOuterPunctInMemory(rawTok);
+      if (cleaned.length < 4) continue;
+      const hasInternalUpper = /[A-Z]/.test(cleaned.slice(1));
+      const startsUpper = /^[A-Z]/.test(cleaned);
+      if (
+        hasInternalUpper ||
+        (startsUpper && !isCommonProseWordInMemory(cleaned.toLowerCase()))
+      ) {
+        canonicalPool.add(cleaned);
+      }
+    }
+    if (canonicalPool.size === 0) return;
+
+    for (const blk of cap.blocks) {
+      const words =
+        blk.words && blk.words.length > 0
+          ? blk.words
+          : interpolateWordAnchors(blk.text, blk.startMs, blk.endMs);
+      const tokens = blk.text
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean)
+        .map(stripOuterPunctInMemory);
+      tokens.forEach((tok, idx) => {
+        if (tok.length < 4 || isCommonProseWordInMemory(tok.toLowerCase())) {
+          return;
+        }
+        for (const canon of canonicalPool) {
+          if (tok === canon) continue;
+          if (
+            tok.toLowerCase() === canon.toLowerCase() ||
+            phoneticSkeletonInMemory(tok) === phoneticSkeletonInMemory(canon)
+          ) {
+            const wStart = words[idx]?.startMs ?? blk.startMs;
+            const wEnd = words[idx]?.endMs ?? blk.endMs;
+            const snipStart = Math.max(0, wStart - 1500);
+            const snipEnd = Math.min(
+              Math.max(cap.durationMs, blk.endMs),
+              wEnd + 1500
+            );
+            enqueuePendingCardInMemory(
+              cap.workspaceId,
+              tok,
+              canon,
+              0.86,
+              cap,
+              blk,
+              snipStart,
+              Math.max(snipStart + 500, snipEnd),
+              extractContextSentenceInMemory(blk.text, tok)
+            );
+            break;
+          }
+        }
+      });
+    }
+  }
+
+  function replacePhraseWithBoundariesInMemory(
+    text: string,
+    wrongVariant: string,
+    canonicalTerm: string
+  ): { nextText: string; count: number } | null {
+    const patTokens = wrongVariant
+      .trim()
+      .split(/\s+/)
+      .map(stripOuterPunctInMemory)
+      .filter(Boolean);
+    const canon = canonicalTerm.trim();
+    if (patTokens.length === 0 || !canon) return null;
+
+    const escaped = patTokens
+      .map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+      .join("\\s+");
+    const re = new RegExp(`(^|[^a-zA-Z0-9])(${escaped})(?=$|[^a-zA-Z0-9])`, "gi");
+    let count = 0;
+    const nextText = text.replace(re, (full, lead: string, matched: string) => {
+      if (matched === canon) return full;
+      count += 1;
+      return `${lead}${canon}`;
+    });
+    return count > 0 ? { nextText, count } : null;
+  }
+
+  function selfHealWorkspaceInMemory(
+    workspaceId: string,
+    vocabId: string | null,
+    wrongVariant: string,
+    canonicalTerm: string
+  ): SelfHealReport {
+    const healedCaptureIds: string[] = [];
+    const healedBlockIds: string[] = [];
+    let totalReplacements = 0;
+
+    for (const cap of captures) {
+      if (cap.workspaceId !== workspaceId) continue;
+      let capTouched = false;
+      for (const blk of cap.blocks) {
+        const res = replacePhraseWithBoundariesInMemory(
+          blk.text,
+          wrongVariant,
+          canonicalTerm
+        );
+        if (!res) continue;
+        const prevText = blk.text;
+        const prevWordsJson = JSON.stringify(
+          blk.words ?? interpolateWordAnchors(prevText, blk.startMs, blk.endMs)
+        );
+        blk.text = res.nextText;
+        blk.words = interpolateWordAnchors(blk.text, blk.startMs, blk.endMs);
+        const record: TranscriptHealRecord = {
+          healId: nextId("heal"),
+          vocabId,
+          wrongVariant,
+          canonicalTerm,
+          previousText: prevText,
+          previousWordsJson: prevWordsJson,
+          healedAt: "2026-12-15T17:10:00Z",
+          occurrences: res.count,
+        };
+        blk.healedHistory = [...(blk.healedHistory ?? []), record];
+        healedBlockIds.push(blk.id);
+        totalReplacements += res.count;
+        capTouched = true;
+      }
+      if (capTouched) {
+        healedCaptureIds.push(cap.id);
+      }
+    }
+
+    return {
+      workspaceId,
+      vocabId,
+      wrongVariant,
+      canonicalTerm,
+      healedCaptureIds,
+      healedBlockIds,
+      totalReplacements,
+    };
+  }
+
+  function estimateTokensInMemory(text: string): number {
+    const trimmed = text.trim();
+    if (!trimmed) return 0;
+    const charEst = Math.ceil(Array.from(trimmed).length / 4);
+    const wordEst = trimmed
+      .split(/\s+/)
+      .reduce((acc, w) => acc + Math.max(1, Math.ceil(Array.from(w).length / 4)), 0);
+    return Math.max(charEst, wordEst);
+  }
+
+  function truncateToTokenBudgetInMemory(
+    text: string,
+    maxTokens: number
+  ): { text: string; truncated: boolean } {
+    const trimmed = text.trim();
+    if (maxTokens <= 0 || !trimmed) {
+      return { text: "", truncated: Boolean(trimmed) };
+    }
+    const maxChars = maxTokens * 4;
+    if (
+      estimateTokensInMemory(trimmed) <= maxTokens &&
+      Array.from(trimmed).length <= maxChars
+    ) {
+      return { text: trimmed, truncated: false };
+    }
+    const lines = trimmed.split("\n");
+    let acc = "";
+    for (let i = 0; i < lines.length; i += 1) {
+      const cand = i === 0 && !acc ? lines[i] : `${acc}\n${lines[i]}`;
+      if (
+        estimateTokensInMemory(cand) <= maxTokens &&
+        Array.from(cand).length <= maxChars
+      ) {
+        acc = cand;
+      } else {
+        if (!acc) {
+          acc = lines[i].slice(0, maxChars);
+        }
+        return { text: acc, truncated: true };
+      }
+    }
+    return { text: acc, truncated: true };
+  }
+
+  function assembleWorkspaceContextInMemory(
+    workspaceId: string
+  ): AssembledWorkspaceContext {
+    const wsSources = workspaceContextSources.filter(
+      (s) => s.workspaceId === workspaceId
+    );
+    const previews: ContextSourcePreview[] = [];
+    const blocks: string[] = [];
+    let runningTokens = 0;
+    let wasTruncated = false;
+
+    for (const src of wsSources) {
+      if (!src.enabled) {
+        previews.push({
+          source: structuredClone(src),
+          reachable: true,
+          statusNote: "Disabled",
+          gitBranch: null,
+          recentCommits: [],
+          indexedFiles: [],
+          estimatedTokens: 0,
+          wasTruncated: false,
+          excerpt: "",
+        });
+        continue;
+      }
+
+      const remaining = Math.max(
+        0,
+        MAX_WORKSPACE_CONTEXT_TOKENS - runningTokens - 4
+      );
+      const budget = Math.min(src.tokenBudget, remaining);
+
+      if (src.sourceKind === "note") {
+        const raw = `### Durable Note: ${src.label}\n${src.pathOrContent}`;
+        const tr = truncateToTokenBudgetInMemory(raw, budget);
+        const est = estimateTokensInMemory(tr.text);
+        if (tr.truncated) wasTruncated = true;
+        if (tr.text) {
+          runningTokens += est;
+          blocks.push(tr.text);
+        }
+        previews.push({
+          source: structuredClone(src),
+          reachable: true,
+          statusNote: null,
+          gitBranch: null,
+          recentCommits: [],
+          indexedFiles: [],
+          estimatedTokens: est,
+          wasTruncated: tr.truncated,
+          excerpt: tr.text.slice(0, 220),
+        });
+        continue;
+      }
+
+      const fixture = mockRepoFixtures.get(src.pathOrContent);
+      const reachable = fixture?.reachable ?? true;
+      if (!reachable) {
+        previews.push({
+          source: structuredClone(src),
+          reachable: false,
+          statusNote: "Path not found on disk",
+          gitBranch: null,
+          recentCommits: [],
+          indexedFiles: [],
+          estimatedTokens: 0,
+          wasTruncated: false,
+          excerpt: "",
+        });
+        continue;
+      }
+
+      const gitBranch =
+        fixture?.branch !== undefined
+          ? fixture.branch
+          : src.sourceKind === "git_repo"
+            ? "main"
+            : null;
+      const recentCommits =
+        fixture?.commits ??
+        (src.sourceKind === "git_repo"
+          ? [`1f2e3d4 update ${src.label} domain glossary and docs`]
+          : []);
+      const glossaryMd =
+        fixture?.glossaryMd !== undefined
+          ? fixture.glossaryMd
+          : `**${src.label}**: Linked Workspace context repository.`;
+      const readmeMd =
+        fixture?.readmeMd !== undefined
+          ? fixture.readmeMd
+          : `# ${src.label}\nLocal-first Linux systems repository.`;
+
+      const indexedFiles: string[] = [];
+      const parts: string[] = [`### Project: ${src.label} (${src.sourceKind})`];
+      if (gitBranch) parts.push(`Branch: ${gitBranch}`);
+      if (recentCommits.length > 0) {
+        parts.push(
+          `Recent commits:\n${recentCommits.map((c) => `- ${c}`).join("\n")}`
+        );
+      }
+      if (glossaryMd) {
+        indexedFiles.push("GLOSSARY.md");
+        parts.push(`GLOSSARY.md:\n${glossaryMd}`);
+      }
+      if (readmeMd) {
+        indexedFiles.push("README.md");
+        parts.push(`README.md:\n${readmeMd}`);
+      }
+
+      const fullRaw = parts.join("\n");
+      const tr = truncateToTokenBudgetInMemory(fullRaw, budget);
+      const est = estimateTokensInMemory(tr.text);
+      if (tr.truncated) wasTruncated = true;
+      if (tr.text) {
+        runningTokens += est;
+        blocks.push(tr.text);
+      }
+
+      previews.push({
+        source: structuredClone(src),
+        reachable: true,
+        statusNote: null,
+        gitBranch,
+        recentCommits,
+        indexedFiles,
+        estimatedTokens: est,
+        wasTruncated: tr.truncated,
+        excerpt: tr.text.slice(0, 220),
+      });
+    }
+
+    const joined = blocks.join("\n\n");
+    const finalBounded = truncateToTokenBudgetInMemory(
+      joined,
+      MAX_WORKSPACE_CONTEXT_TOKENS
+    );
+    if (finalBounded.truncated) wasTruncated = true;
+
+    return {
+      workspaceId,
+      maxTokenBudget: MAX_WORKSPACE_CONTEXT_TOKENS,
+      totalEstimatedTokens: estimateTokensInMemory(finalBounded.text),
+      wasTruncated,
+      assembledText: finalBounded.text,
+      sources: previews,
+    };
+  }
+
+  function buildInMemoryTelemetry(
+    workspaceId: string,
+    activeModelOverride: string | null
+  ): TelemetrySnapshot {
+    const totalPolishTokens = captures
+      .filter((c) => c.workspaceId === workspaceId)
+      .flatMap((c) => c.polishOutputs)
+      .reduce((acc, p) => acc + p.tokensUsed, 0);
+    const vocabTermCount = harnessVocabEntries.filter(
+      (e) => e.workspaceId === workspaceId && e.status === "active"
+    ).length;
+    const pendingMemoryCards = harnessVocabEntries.filter(
+      (e) => e.workspaceId === workspaceId && e.status === "pending_card"
+    ).length;
+    const contextSourceCount = workspaceContextSources.filter(
+      (s) => s.workspaceId === workspaceId && s.enabled
+    ).length;
+    return {
+      activeModel:
+        activeModelOverride ??
+        lastTranscriptionTelemetry?.activeModel ??
+        "cohere-transcribe-2.0 · Q8_0 (CPU)",
+      cpuRtfLabel:
+        lastTranscriptionTelemetry?.cpuRtfLabel ?? "CPU 38x RTF · 612 MiB",
+      sessionPolishTokens: totalPolishTokens,
+      vocabTermCount,
+      contextSourceCount,
+      pendingMemoryCards,
+    };
+  }
+
+  async function defaultProbeHelper(path: string): Promise<MediaProbeResult> {
+    const trimmed = path.trim();
+    const segments = trimmed.split(/[/\\]/);
+    const fileName = segments[segments.length - 1] || "capture.opus";
+    const dotIdx = fileName.lastIndexOf(".");
+    const extension =
+      dotIdx >= 0 ? fileName.slice(dotIdx + 1).toLowerCase() : "opus";
+    const mediaType: MediaType = ["mp4", "mkv", "webm", "mov"].includes(extension)
+      ? "video"
+      : "audio";
+    const registered = mockMediaFixtures.get(trimmed);
+    const isLarge = /large|1080p|obs|4k|200mb/i.test(fileName);
+    const fileSizeBytes =
+      registered?.fileSizeBytes ?? (isLarge ? 148 * 1024 * 1024 : 18 * 1024 * 1024);
+    const durationMs = registered?.durationMs ?? 185_000;
+    const exceedsCopyThreshold = fileSizeBytes > LINK_IN_PLACE_THRESHOLD_BYTES;
+    return {
+      path: trimmed,
+      fileName,
+      extension,
+      fileSizeBytes,
+      mediaType,
+      mimeType: mediaType === "video" ? "video/mp4" : "audio/opus",
+      durationMs,
+      audioTracks: registered?.audioTracks ?? [],
+      defaultStorageKind: exceedsCopyThreshold ? "linked" : "managed",
+      exceedsCopyThreshold,
+    };
+  }
+}
+
+function defaultTranscriptionSelection(): TranscriptionTargetSelection {
+  return {
+    backendMode: "local_gguf",
+    localModelId: "parakeet-ultra-Q8_0",
+    computeTarget: "cpu_only",
+    cloudProvider: "groq_whisper",
+    cloudModel: "whisper-large-v3-turbo",
+    languageHint: null,
+  };
+}
+
+function cloudProviderDisplayLabel(provider: CloudSttProvider): string {
+  if (provider === "groq_whisper") return "Groq Whisper";
+  if (provider === "openai_audio") return "OpenAI Audio";
+  return "Deepgram";
+}
+
+function cloudProviderSecretName(provider: CloudSttProvider): string {
+  if (provider === "groq_whisper") return "GROQ_API_KEY";
+  if (provider === "openai_audio") return "OPENAI_API_KEY";
+  return "DEEPGRAM_API_KEY";
+}
+
+function cloudProviderDefaultModel(provider: CloudSttProvider): string {
+  if (provider === "groq_whisper") return "whisper-large-v3-turbo";
+  if (provider === "openai_audio") return "whisper-1";
+  return "nova-3";
+}
+
+function normalizePrimaryLanguageCode(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const beforeDot = trimmed.split(".")[0] ?? trimmed;
+  const beforeAt = beforeDot.split("@")[0] ?? beforeDot;
+  const primary = (beforeAt.split(/[-_]/)[0] ?? beforeAt)
+    .trim()
+    .toLowerCase();
+  if (!primary || primary === "c" || primary === "posix") {
+    return null;
+  }
+  return primary;
+}
+
+function normalizeSpokenLanguagesList(rawList: readonly string[]): string[] {
+  const out: string[] = [];
+  for (const raw of rawList) {
+    const code = normalizePrimaryLanguageCode(raw);
+    if (code && !out.includes(code)) {
+      out.push(code);
+    }
+  }
+  return out;
+}
+
+function detectDefaultSpokenLanguages(): string[] {
+  const candidates =
+    typeof navigator !== "undefined"
+      ? navigator.languages?.length
+        ? navigator.languages
+        : [navigator.language]
+      : ["en"];
+  const normalized = normalizeSpokenLanguagesList(candidates);
+  const first = normalized[0] ?? "en";
+  if (first === "en") {
+    return ["en"];
+  }
+  return [first, "en"];
+}
+
+function formatCatalogLicense(raw: string, modelId: string): string {
+  const lower = raw.trim().toLowerCase();
+  if (lower === "mit") return "MIT";
+  if (lower === "apache-2.0") return "Apache-2.0";
+  if (lower === "cc-by-4.0") return "CC-BY-4.0";
+  if (lower === "bsd-2-clause") return "BSD-2-Clause";
+  if (lower === "bsd-3-clause") return "BSD-3-Clause";
+  if (modelId.toLowerCase() === "nemotron-3-diarization") return "OpenMDW-1.1";
+  if (
+    modelId.toLowerCase().includes("parakeet") ||
+    modelId.toLowerCase().includes("nemotron")
+  ) {
+    return "NVIDIA-Open";
+  }
+  return "Upstream";
+}
+
+function buildDefaultInMemorySpeechModels(): DiscoveredSpeechModel[] {
+  const sileroCat = getHandyCatalogModel("silero-vad-v6.2");
+  const sileroRev =
+    sileroCat?.revision ?? "97bbd75179f535e4708bccdf61e9278b8b60dfc7";
+  const sileroSha =
+    (sileroCat ? getHandyModelFile(sileroCat)?.sha256 : null) ??
+    "0d871a800c420fdd5d1b17a3aea4296d1c39608f0ff4a9295eb76457eb1c88e6";
+
+  const models: DiscoveredSpeechModel[] = [
+    {
+      id: "silero-vad-v6.2",
+      catalogId: "silero-vad-v6.2",
+      displayName: "Silero VAD v6.2",
+      description:
+        "Bundled offline voice-activity detector for speech segmentation and silence chunking.",
+      parameters: "2M",
+      languages: [],
+      role: "vad",
+      quantization: "F32",
+      filename: "silero-vad-v6.2-F32.gguf",
+      sizeMib: 1.2,
+      license: "MIT",
+      supportsWordTimestamps: false,
+      supportsSegmentTimestamps: true,
+      hfRepo: "handy-computer/silero-vad-v6.2-gguf",
+      hfRevision: sileroRev,
+      downloadUrl: `https://huggingface.co/handy-computer/silero-vad-v6.2-gguf/resolve/${sileroRev}/silero-vad-v6.2-F32.gguf`,
+      expectedSha256: sileroSha,
+      availability: "bundled",
+      availabilityLabel: "Ready · Bundled",
+      localPath: "~/.local/share/voice-harness/models/silero-vad-v6.2.gguf",
+      ggufVersion: 3,
+    },
+  ];
+
+  for (const mod of HANDY_CURATED_MODELS) {
+    if (
+      mod.id === "cohere-transcribe-03-2026" ||
+      mod.id === "canary-1b" ||
+      mod.id.endsWith("-nc")
+    ) {
+      continue;
+    }
+    const file = getHandyModelFile(mod);
+    if (!file) continue;
+    const id = mod.id === "parakeet-ultra" ? "parakeet-ultra-Q8_0" : mod.id;
+    const sizeMib = Math.max(
+      0.1,
+      Math.round((file.size / (1024 * 1024)) * 10) / 10
+    );
+    const supportsWordTimestamps = (mod.timestampGranularities ?? []).some(
+      (g) => g === "word" || g === "token"
+    );
+    const isSharedHandy = id === "parakeet-ultra-Q8_0";
+    const isSharedHf = id === "cohere-transcribe-2.0-nano";
+
+    models.push({
+      id,
+      catalogId: mod.id,
+      displayName: mod.name,
+      description: mod.description,
+      parameters: mod.parameters ?? null,
+      languages: normalizeSpokenLanguagesList(mod.languages),
+      role: "asr",
+      quantization: mod.quant,
+      filename: file.filename,
+      sizeMib,
+      license: formatCatalogLicense(mod.license, mod.id),
+      supportsWordTimestamps,
+      supportsSegmentTimestamps: mod.capabilities.timestamps,
+      hfRepo: mod.repository,
+      hfRevision: mod.revision,
+      downloadUrl: `https://huggingface.co/${mod.repository}/resolve/${mod.revision}/${file.filename}`,
+      expectedSha256: file.sha256,
+      availability: isSharedHandy
+        ? "ready_shared_handy"
+        : isSharedHf
+          ? "ready_shared_hf"
+          : "downloadable",
+      availabilityLabel:
+        isSharedHandy || isSharedHf ? "Ready · Shared cache" : "Download",
+      localPath: isSharedHandy
+        ? "~/.local/share/com.pais.handy/models/parakeet-ultra-Q8_0.gguf"
+        : isSharedHf
+          ? `~/.cache/huggingface/hub/models--handy-computer--cohere-transcribe-2.0-nano-gguf/snapshots/${mod.revision}/${file.filename}`
+          : null,
+      ggufVersion: isSharedHandy || isSharedHf ? 3 : null,
+    });
+  }
+
+  const nemotron = getHandyCatalogModel("Nemotron-3-Diarization");
+  if (nemotron) {
+    const file = getHandyModelFile(nemotron);
+    if (file) {
+      models.push({
+        id: nemotron.id,
+        catalogId: nemotron.id,
+        displayName: nemotron.name,
+        description:
+          "Arrival-order multi-speaker diarizer (up to 8 speakers) for Capture-Meeting App tracks.",
+        parameters: nemotron.parameters,
+        languages: [],
+        role: "diarize",
+        quantization: nemotron.quant,
+        filename: file.filename,
+        sizeMib: Math.round((file.size / (1024 * 1024)) * 10) / 10,
+        license: "OpenMDW-1.1",
+        supportsWordTimestamps: false,
+        supportsSegmentTimestamps: true,
+        hfRepo: nemotron.repository,
+        hfRevision: nemotron.revision,
+        downloadUrl: `https://huggingface.co/${nemotron.repository}/resolve/${nemotron.revision}/${file.filename}`,
+        expectedSha256: file.sha256,
+        availability: "downloadable",
+        availabilityLabel: "Download",
+        localPath: null,
+        ggufVersion: null,
+      });
+    }
+  }
+
+  const langFile = getHandyModelFile(HANDY_LANG_DETECT_MODEL);
+  if (langFile) {
+    models.push({
+      id: HANDY_LANG_DETECT_MODEL.id,
+      catalogId: HANDY_LANG_DETECT_MODEL.id,
+      displayName: HANDY_LANG_DETECT_MODEL.name,
+      description:
+        "VoxLingua107 spoken-language detector for automatic language switching.",
+      parameters: HANDY_LANG_DETECT_MODEL.parameters,
+      languages: normalizeSpokenLanguagesList(HANDY_LANG_DETECT_MODEL.languages),
+      role: "lang_id",
+      quantization: HANDY_LANG_DETECT_MODEL.quant,
+      filename: langFile.filename,
+      sizeMib: Math.round((langFile.size / (1024 * 1024)) * 10) / 10,
+      license: formatCatalogLicense(
+        HANDY_LANG_DETECT_MODEL.license,
+        HANDY_LANG_DETECT_MODEL.id
+      ),
+      supportsWordTimestamps: false,
+      supportsSegmentTimestamps: false,
+      hfRepo: HANDY_LANG_DETECT_MODEL.repository,
+      hfRevision: HANDY_LANG_DETECT_MODEL.revision,
+      downloadUrl: `https://huggingface.co/${HANDY_LANG_DETECT_MODEL.repository}/resolve/${HANDY_LANG_DETECT_MODEL.revision}/${langFile.filename}`,
+      expectedSha256: langFile.sha256,
+      availability: "downloadable",
+      availabilityLabel: "Download",
+      localPath: null,
+      ggufVersion: null,
+    });
+  }
+
+  return models;
+}
+
+function gradeInMemoryHardware(
+  profile: HardwareProfile,
+  spokenLanguages: readonly string[] = [],
+  models: readonly DiscoveredSpeechModel[] = []
+): HardwareTierRecommendation {
+  const langs = normalizeSpokenLanguagesList(spokenLanguages);
+  const hasVector = profile.hasAvx2 || profile.hasAvx512;
+  const tier =
+    profile.availableRamMib < 8_192 || !hasVector
+      ? "Class A"
+      : profile.availableRamMib >= 16_384 &&
+          (profile.hasAvx512 || profile.hasVulkan)
+        ? "Class C"
+        : "Class B";
+
+  if (langs.length === 0) {
+    if (tier === "Class A") {
+      return {
+        tier: "Class A",
+        headline: "Class A · Cloud STT or compact Nano Q8_0",
+        rationale: `${profile.availableRamMib} MiB free RAM · Cloud STT or cohere-transcribe-2.0-nano Q8_0 (503 MiB) recommended`,
+        prefersCloudStt: true,
+        recommendedAsrModelId: "cohere-transcribe-2.0-nano",
+        alternativeAsrModelIds: [],
+        recommendedDiarizerModelId: null,
+        recommendedCloudProviders: ["groq_whisper", "openai_audio", "deepgram"],
+        spokenLanguages: [],
+        bestForLanguageModelId: "cohere-transcribe-2.0-nano",
+        fastForLanguageModelId: "cohere-transcribe-2.0-nano",
+        accurateForLanguageModelId: "parakeet-ultra-Q8_0",
+        profile: structuredClone(profile),
+      };
+    }
+    if (tier === "Class C") {
+      return {
+        tier: "Class C",
+        headline: "Class C · High-headroom CPU/RAM & 2B offline Q8_0",
+        rationale: `${profile.availableRamMib} MiB free RAM · parakeet-ultra-Q8_0 + cohere-transcribe-2.0 (2,243 MiB) + Nemotron-3-Diarization`,
+        prefersCloudStt: false,
+        recommendedAsrModelId: "parakeet-ultra-Q8_0",
+        alternativeAsrModelIds: [
+          "cohere-transcribe-2.0",
+          "cohere-transcribe-2.0-nano",
+        ],
+        recommendedDiarizerModelId: "Nemotron-3-Diarization",
+        recommendedCloudProviders: ["groq_whisper", "openai_audio", "deepgram"],
+        spokenLanguages: [],
+        bestForLanguageModelId: "parakeet-ultra-Q8_0",
+        fastForLanguageModelId: "cohere-transcribe-2.0-nano",
+        accurateForLanguageModelId: "cohere-transcribe-2.0",
+        profile: structuredClone(profile),
+      };
+    }
+    return {
+      tier: "Class B",
+      headline: "Class B · Balanced AVX2 CPU/RAM local Q8_0",
+      rationale: `${profile.availableRamMib} MiB free RAM with AVX2 · parakeet-ultra-Q8_0 (706 MiB) + Nemotron-3-Diarization (104 MiB)`,
+      prefersCloudStt: false,
+      recommendedAsrModelId: "parakeet-ultra-Q8_0",
+      alternativeAsrModelIds: ["cohere-transcribe-2.0-nano"],
+      recommendedDiarizerModelId: "Nemotron-3-Diarization",
+      recommendedCloudProviders: ["groq_whisper", "openai_audio", "deepgram"],
+      spokenLanguages: [],
+      bestForLanguageModelId: "parakeet-ultra-Q8_0",
+      fastForLanguageModelId: "cohere-transcribe-2.0-nano",
+      accurateForLanguageModelId: "whisper-large-v3-turbo",
+      profile: structuredClone(profile),
+    };
+  }
+
+  const maxSizeMib =
+    tier === "Class A" ? 860 : tier === "Class B" ? 1_650 : 8_192;
+  const compat = models.filter(
+    (m) =>
+      m.role === "asr" &&
+      (m.languages?.length ?? 0) > 0 &&
+      langs.every((want) => m.languages?.includes(want))
+  );
+  const withinRam = compat.filter((m) => m.sizeMib <= maxSizeMib);
+  const hasWithinRam = (id: string): boolean =>
+    withinRam.some((m) => m.id === id);
+  const hasCompat = (id: string): boolean => compat.some((m) => m.id === id);
+  const isEnOnly = langs.length === 1 && langs[0] === "en";
+
+  const fast =
+    isEnOnly && tier === "Class A" && hasWithinRam("parakeet-tdt_ctc-110m")
+      ? "parakeet-tdt_ctc-110m"
+      : isEnOnly &&
+          tier !== "Class A" &&
+          hasWithinRam("parakeet-unified-en-0.6b")
+        ? "parakeet-unified-en-0.6b"
+        : hasWithinRam("cohere-transcribe-2.0-nano")
+          ? "cohere-transcribe-2.0-nano"
+          : hasWithinRam("canary-180m-flash")
+            ? "canary-180m-flash"
+            : hasWithinRam("SenseVoiceSmall")
+              ? "SenseVoiceSmall"
+              : hasWithinRam("whisper-small")
+                ? "whisper-small"
+                : withinRam[0]?.id ?? compat[0]?.id ?? "whisper-small";
+
+  const best =
+    tier === "Class A"
+      ? hasWithinRam("cohere-transcribe-2.0-nano")
+        ? "cohere-transcribe-2.0-nano"
+        : hasWithinRam("whisper-small")
+          ? "whisper-small"
+          : fast
+      : isEnOnly && hasWithinRam("parakeet-unified-en-0.6b")
+        ? "parakeet-unified-en-0.6b"
+        : tier === "Class C" &&
+            langs.length === 1 &&
+            langs[0] !== "en" &&
+            hasWithinRam("cohere-transcribe-2.0")
+          ? "cohere-transcribe-2.0"
+          : hasWithinRam("parakeet-ultra-Q8_0")
+            ? "parakeet-ultra-Q8_0"
+            : hasWithinRam("cohere-transcribe-2.0-nano")
+              ? "cohere-transcribe-2.0-nano"
+              : hasWithinRam("Qwen3-ASR-0.6B")
+                ? "Qwen3-ASR-0.6B"
+                : hasWithinRam("whisper-large-v3-turbo")
+                  ? "whisper-large-v3-turbo"
+                  : fast;
+
+  const accurate =
+    tier === "Class C"
+      ? isEnOnly && hasCompat("Qwen3-ASR-1.7B")
+        ? "Qwen3-ASR-1.7B"
+        : hasCompat("cohere-transcribe-2.0")
+          ? "cohere-transcribe-2.0"
+          : hasCompat("Qwen3-ASR-1.7B")
+            ? "Qwen3-ASR-1.7B"
+            : hasCompat("whisper-large-v3")
+              ? "whisper-large-v3"
+              : best
+      : hasWithinRam("parakeet-ultra-Q8_0") && best !== "parakeet-ultra-Q8_0"
+        ? "parakeet-ultra-Q8_0"
+        : hasWithinRam("whisper-large-v3")
+          ? "whisper-large-v3"
+          : hasWithinRam("whisper-large-v3-turbo")
+            ? "whisper-large-v3-turbo"
+            : hasWithinRam("Qwen3-ASR-0.6B")
+              ? "Qwen3-ASR-0.6B"
+              : best;
+
+  const bestModel = models.find((m) => m.id === best);
+  const bestLabel = bestModel
+    ? `${bestModel.id} (${Math.round(bestModel.sizeMib)} MiB)`
+    : best;
+  const langsBadge = langs.join(" + ").toUpperCase();
+
+  return {
+    tier,
+    headline:
+      tier === "Class A"
+        ? `Class A · Cloud STT or compact Nano Q8_0 (${langsBadge})`
+        : tier === "Class C"
+          ? `Class C · High-headroom local Q8_0 (${langsBadge})`
+          : `Class B · Balanced AVX2 local Q8_0 (${langsBadge})`,
+    rationale: `${profile.availableRamMib} MiB free RAM · tailored for ${langs.join(
+      ", "
+    )} -> ${bestLabel} (Best) · ${fast} (Fast)`,
+    prefersCloudStt: tier === "Class A",
+    recommendedAsrModelId: best,
+    alternativeAsrModelIds: [accurate, fast].filter(
+      (id, idx, arr) => id !== best && arr.indexOf(id) === idx
+    ),
+    recommendedDiarizerModelId:
+      tier === "Class A" ? null : "Nemotron-3-Diarization",
+    recommendedCloudProviders: ["groq_whisper", "openai_audio", "deepgram"],
+    spokenLanguages: langs,
+    bestForLanguageModelId: best,
+    fastForLanguageModelId: fast,
+    accurateForLanguageModelId: accurate,
+    profile: structuredClone(profile),
+  };
+}
+
+export const defaultInMemoryIpc = createInMemoryIpcClient();
+
+export const vhIpc: VhIpcClient = isTauriRuntime()
+  ? createTauriIpcClient()
+  : defaultInMemoryIpc;
+

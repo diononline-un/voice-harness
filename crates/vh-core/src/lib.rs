@@ -1,10 +1,12 @@
 pub mod calendar;
 pub mod capture;
+pub mod context;
 pub mod error;
 pub mod export;
 pub mod http_range;
 pub mod llm;
 pub mod media;
+pub mod memory;
 pub mod models;
 pub mod pipewire_linux;
 pub mod polish;

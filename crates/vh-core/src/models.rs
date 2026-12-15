@@ -337,6 +337,20 @@ pub struct WordAnchor {
     pub end_ms: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptHealRecord {
+    pub heal_id: String,
+    pub vocab_id: Option<String>,
+    pub wrong_variant: String,
+    pub canonical_term: String,
+    pub previous_text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_words_json: Option<String>,
+    pub healed_at: String,
+    pub occurrences: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TranscriptBlock {
@@ -350,6 +364,8 @@ pub struct TranscriptBlock {
     pub editor_note: Option<String>,
     #[serde(default)]
     pub words: Vec<WordAnchor>,
+    #[serde(default)]
+    pub healed_history: Vec<TranscriptHealRecord>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -687,6 +687,7 @@ async fn chunks_cloud_stt_at_vad_silence_boundaries_and_reassembles_global_times
                 model_id: "whisper-large-v3-turbo".into(),
                 language_hint: Some("en".into()),
                 prefer_cpu_only: true,
+                vocabulary_hints: vec![],
             },
             &["PipeWire".into()],
         )
@@ -784,6 +785,7 @@ async fn chunks_cloud_stt_at_vad_silence_boundaries_and_reassembles_global_times
                 model_id: "nova-3".into(),
                 language_hint: Some("en".into()),
                 prefer_cpu_only: true,
+                vocabulary_hints: vec![],
             },
             &[],
         )

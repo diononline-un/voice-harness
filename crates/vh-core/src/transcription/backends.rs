@@ -164,6 +164,8 @@ impl LocalTranscribeCppBackend {
         request: &TranscriptionRequest,
         vocabulary_hints: &[String],
     ) -> VhResult<RichTranscriptionOutput> {
+        let merged_hints = merge_request_and_arg_hints(&request.vocabulary_hints, vocabulary_hints);
+        let vocabulary_hints = merged_hints.as_slice();
         apply_linux_glibc_arena_tuning();
         let started = Instant::now();
 
@@ -591,8 +593,22 @@ impl TranscriptionBackend for LocalTranscribeCppBackend {
     }
 
     async fn transcribe(&self, request: TranscriptionRequest) -> VhResult<TranscriptionOutput> {
-        Ok(self.transcribe_rich(&request, &[]).await?.output)
+        Ok(self
+            .transcribe_rich(&request, &request.vocabulary_hints)
+            .await?
+            .output)
     }
+}
+
+fn merge_request_and_arg_hints(req_hints: &[String], arg_hints: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for h in req_hints.iter().chain(arg_hints.iter()) {
+        let t = h.trim();
+        if !t.is_empty() && !out.iter().any(|existing| existing.eq_ignore_ascii_case(t)) {
+            out.push(t.to_string());
+        }
+    }
+    out
 }
 
 fn synthesize_words_for_spans(
@@ -693,6 +709,8 @@ impl CloudSttBackend {
         request: &TranscriptionRequest,
         vocabulary_hints: &[String],
     ) -> VhResult<RichTranscriptionOutput> {
+        let merged_hints = merge_request_and_arg_hints(&request.vocabulary_hints, vocabulary_hints);
+        let vocabulary_hints = merged_hints.as_slice();
         let api_key = self.load_api_key()?;
         let started = Instant::now();
         let model_to_send = if request.model_id.trim().is_empty()
@@ -1127,7 +1145,10 @@ impl TranscriptionBackend for CloudSttBackend {
     }
 
     async fn transcribe(&self, request: TranscriptionRequest) -> VhResult<TranscriptionOutput> {
-        Ok(self.transcribe_rich(&request, &[]).await?.output)
+        Ok(self
+            .transcribe_rich(&request, &request.vocabulary_hints)
+            .await?
+            .output)
     }
 }
 

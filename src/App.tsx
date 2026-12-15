@@ -1,6 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { CenterCapturePane } from "./components/CenterCapturePane";
 import { ExportModal } from "./components/ExportModal";
+import {
+  HarnessMemoryModal,
+  type HarnessMemoryTab,
+} from "./components/HarnessMemoryModal";
 import { ImportMediaModal } from "./components/ImportMediaModal";
 import { LeftArchivePane } from "./components/LeftArchivePane";
 import {
@@ -159,6 +163,8 @@ export function App({
   const [isSearchModalOpen, setIsSearchModalOpen] = useState<boolean>(false);
   const [isExportModalOpen, setIsExportModalOpen] = useState<boolean>(false);
   const [isEngineModalOpen, setIsEngineModalOpen] = useState<boolean>(false);
+  const [memoryModalTab, setMemoryModalTab] =
+    useState<HarnessMemoryTab | null>(null);
   const [showImportModal, setShowImportModal] = useState<boolean>(false);
   const [mediaStreamUrl, setMediaStreamUrl] = useState<string | null>(null);
   const [retentionPolicies, setRetentionPolicies] = useState<
@@ -650,6 +656,47 @@ export function App({
           }
         : prev
     );
+    if (activeWorkspaceId) {
+      const nextTelem = await client.getTelemetry(
+        activeWorkspaceId,
+        activeCapture.asrModel
+      );
+      setTelemetry(nextTelem);
+    }
+  }
+
+  async function handleRevertBlockHeal(
+    blockId: string,
+    healId?: string | null
+  ): Promise<void> {
+    if (!activeCapture) return;
+    const revertedBlk = await client.revertTranscriptBlockHeal(
+      blockId,
+      healId ?? null
+    );
+    setActiveCapture((prev) =>
+      prev
+        ? {
+            ...prev,
+            blocks: prev.blocks.map((b) =>
+              b.id === blockId ? revertedBlk : b
+            ),
+          }
+        : prev
+    );
+  }
+
+  async function handleMemoryMutated(
+    nextTelemetry: TelemetrySnapshot
+  ): Promise<void> {
+    setTelemetry((prev) => ({
+      ...nextTelemetry,
+      activeModel: activeCapture?.asrModel ?? nextTelemetry.activeModel ?? prev.activeModel,
+    }));
+    if (activeCapture) {
+      const reloaded = await client.getCaptureDetail(activeCapture.id);
+      setActiveCapture(reloaded);
+    }
   }
 
   async function handleSplitBlock(
@@ -752,21 +799,34 @@ export function App({
         providerOverride: providerOverride ?? null,
         modelOverride: modelOverride ?? null,
       });
-      const [reloaded, nextOpenTasks] = await Promise.all([
+      const [reloaded, nextOpenTasks, nextTelem] = await Promise.all([
         client.getCaptureDetail(activeCapture.id),
         activeWorkspaceId
           ? client.listWorkspaceOpenTasks(activeWorkspaceId)
           : Promise.resolve([]),
+        activeWorkspaceId
+          ? client.getTelemetry(activeWorkspaceId, activeCapture.asrModel)
+          : Promise.resolve(null),
       ]);
       setActiveCapture(reloaded);
       setWorkspaceOpenTasks(nextOpenTasks);
-      setTelemetry((prev) => ({
-        ...prev,
-        sessionPolishTokens: Math.max(
-          prev.sessionPolishTokens + res.output.tokensUsed,
-          res.sessionPolishTokens
-        ),
-      }));
+      if (nextTelem) {
+        setTelemetry({
+          ...nextTelem,
+          sessionPolishTokens: Math.max(
+            nextTelem.sessionPolishTokens,
+            res.sessionPolishTokens
+          ),
+        });
+      } else {
+        setTelemetry((prev) => ({
+          ...prev,
+          sessionPolishTokens: Math.max(
+            prev.sessionPolishTokens + res.output.tokensUsed,
+            res.sessionPolishTokens
+          ),
+        }));
+      }
     } catch (err) {
       setPolishError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -1083,6 +1143,7 @@ export function App({
             onSelectCapture={(id) => void handleSelectCapture(id)}
             onOpenSearchModal={() => setIsSearchModalOpen(true)}
             onOpenExport={() => setIsExportModalOpen(true)}
+            onOpenMemory={() => setMemoryModalTab("cards")}
           />
 
           <CenterCapturePane
@@ -1115,6 +1176,9 @@ export function App({
               handleUpsertEditorNote(blkId, txt)
             }
             onDeleteEditorNote={(blkId) => handleDeleteEditorNote(blkId)}
+            onRevertBlockHeal={(blkId, healId) =>
+              handleRevertBlockHeal(blkId, healId)
+            }
             onRunPolish={(profId, provOverride, modOverride) =>
               void handleRunPolish(profId, provOverride, modOverride)
             }
@@ -1203,6 +1267,23 @@ export function App({
         onCreateProfile={handleCreatePolishProfile}
         onUpdateProfile={handleUpdatePolishProfile}
         onDeleteProfile={handleDeletePolishProfile}
+      />
+
+      <HarnessMemoryModal
+        isOpen={memoryModalTab !== null}
+        initialTab={memoryModalTab ?? "cards"}
+        workspaceId={activeWorkspaceId}
+        workspaceName={activeWorkspace?.name ?? "Workspace"}
+        client={client}
+        onClose={() => setMemoryModalTab(null)}
+        onMemoryMutated={handleMemoryMutated}
+        onSeekCaptureSnippet={(cid, ms) => {
+          if (activeCapture?.id === cid) {
+            setCurrentTimeMs(ms);
+          } else {
+            void handleJumpToCaptureMs(cid, ms);
+          }
+        }}
       />
     </div>
   );

@@ -226,6 +226,7 @@ async fn all_five_spec8_boundary_traits_operate_headlessly_and_over_loopback() {
             model_id: "parakeet-ultra-Q8_0".into(),
             language_hint: Some("en".into()),
             prefer_cpu_only: true,
+            vocabulary_hints: vec![],
         })
         .await
         .unwrap();

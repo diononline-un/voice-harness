@@ -466,9 +466,9 @@ impl VhService {
 
         let tags = load_capture_tags(conn, capture_id)?;
 
-        // Blocks + optional Editor Notes + word anchors
+        // Blocks + optional Editor Notes + word anchors + healed history
         let mut blk_stmt = conn.prepare(
-            "SELECT b.id, b.capture_id, b.seq, b.start_ms, b.end_ms, b.speaker_id, b.text, n.text, b.words_json
+            "SELECT b.id, b.capture_id, b.seq, b.start_ms, b.end_ms, b.speaker_id, b.text, n.text, b.words_json, b.healed_history_json
              FROM transcript_blocks b
              LEFT JOIN editor_notes n ON n.block_id = b.id
              WHERE b.capture_id = ?1
@@ -480,8 +480,11 @@ impl VhService {
                 let end_ms: i64 = r.get(4)?;
                 let text: String = r.get(6)?;
                 let words_json: Option<String> = r.get(8)?;
+                let healed_history_json: Option<String> = r.get(9)?;
                 let words =
                     parse_or_interpolate_words(words_json.as_deref(), &text, start_ms, end_ms);
+                let healed_history =
+                    crate::memory::parse_healed_history(healed_history_json.as_deref());
                 Ok(TranscriptBlock {
                     id: r.get(0)?,
                     capture_id: r.get(1)?,
@@ -496,6 +499,7 @@ impl VhService {
                     text,
                     editor_note: r.get(7)?,
                     words,
+                    healed_history,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;

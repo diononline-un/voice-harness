@@ -77,7 +77,11 @@ pub struct TranscriptionRequest {
     pub model_id: String,
     pub language_hint: Option<String>,
     pub prefer_cpu_only: bool,
+    #[serde(default)]
+    pub vocabulary_hints: Vec<String>,
 }
+
+pub type TranscriptionJobRequest = TranscriptionRequest;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

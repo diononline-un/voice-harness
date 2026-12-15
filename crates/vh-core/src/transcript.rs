@@ -92,7 +92,8 @@ pub(crate) fn load_transcript_block_in_conn(
                     b.text,
                     b.words_json,
                     n.text,
-                    c.capture_kind
+                    c.capture_kind,
+                    b.healed_history_json
              FROM transcript_blocks b
              INNER JOIN captures c ON c.id = b.capture_id
              LEFT JOIN editor_notes n ON n.block_id = b.id
@@ -110,6 +111,7 @@ pub(crate) fn load_transcript_block_in_conn(
                     r.get::<_, Option<String>>(7)?,
                     r.get::<_, Option<String>>(8)?,
                     r.get::<_, String>(9)?,
+                    r.get::<_, Option<String>>(10)?,
                 ))
             },
         )
@@ -121,6 +123,7 @@ pub(crate) fn load_transcript_block_in_conn(
     let end_ms = row.4;
     let text = row.6;
     let words = parse_or_interpolate_words(row.7.as_deref(), &text, start_ms, end_ms);
+    let healed_history = crate::memory::parse_healed_history(row.10.as_deref());
 
     Ok(TranscriptBlock {
         id: row.0,
@@ -132,6 +135,7 @@ pub(crate) fn load_transcript_block_in_conn(
         text,
         editor_note: row.8,
         words,
+        healed_history,
     })
 }
 
@@ -186,11 +190,38 @@ impl VhService {
         new_text: &str,
     ) -> VhResult<TranscriptBlock> {
         let conn = self.lock_conn()?;
-        let (capture_id, start_ms, end_ms): (String, i64, i64) = conn
+        let (workspace_id, capture_id, capture_duration_ms, start_ms, end_ms, prev_text, prev_words_json): (
+            String,
+            String,
+            i64,
+            i64,
+            i64,
+            String,
+            Option<String>,
+        ) = conn
             .query_row(
-                "SELECT capture_id, start_ms, end_ms FROM transcript_blocks WHERE id = ?1",
+                "SELECT c.workspace_id,
+                        b.capture_id,
+                        c.duration_ms,
+                        b.start_ms,
+                        b.end_ms,
+                        b.text,
+                        b.words_json
+                 FROM transcript_blocks b
+                 INNER JOIN captures c ON c.id = b.capture_id
+                 WHERE b.id = ?1",
                 params![block_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                    ))
+                },
             )
             .optional()?
             .ok_or_else(|| VhError::NotFound(format!("Block '{block_id}' not found")))?;
@@ -203,6 +234,21 @@ impl VhService {
             params![new_text, words_json, block_id],
         )?;
         rebuild_capture_fts(&conn, &capture_id)?;
+
+        // Issue #15: Detect manual word/proper-noun corrections and enqueue non-duplicate pending Memory Cards
+        let _ = crate::memory::detect_and_enqueue_block_edit_corrections_in_conn(
+            &conn,
+            &workspace_id,
+            &capture_id,
+            capture_duration_ms,
+            block_id,
+            start_ms,
+            end_ms,
+            &prev_text,
+            prev_words_json.as_deref(),
+            new_text,
+            Utc::now(),
+        )?;
 
         load_transcript_block_in_conn(&conn, block_id)
     }

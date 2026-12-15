@@ -1,0 +1,1306 @@
+//! Unified Transcription Engine & Serial SQLite Job Queue (Issue #12 / Spec #8).
+//!
+//! Coordinates:
+//! - Bundled `silero-vad-v6.2` GGUF v3 + zero-redownload Handy & Hugging Face Hub model discovery
+//! - Linux CPU (`AVX-512` / `AVX2`), `MemAvailable`, and Vulkan probing -> Class A / B / C tiers
+//! - Post-recording dual-track `Mic`/`App` RMS + cross-correlation open-speaker bleed gating
+//! - Local `transcribe-cpp` worker supervisor (`--cpu-only` default, scratch WAV paths on disk)
+//! - VAD-silence-chunked (`< 25 MB`) Cloud STT APIs (`Groq Whisper`, `OpenAI Audio`, `Deepgram`)
+//! - Strict serial SQLite `jobs` queue (`concurrency == 1`) yielding to active live recording
+
+pub mod backends;
+pub mod catalog;
+pub mod dsp;
+pub mod hardware;
+
+use chrono::{DateTime, Utc};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+use std::f32::consts::PI;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, RwLock};
+use tokio::sync::{Mutex as AsyncMutex, Notify};
+use uuid::Uuid;
+
+use crate::error::{VhError, VhResult};
+use crate::media::{
+    extract_scratch_and_waveform, probe_media_file, write_scratch_wav_16k, AudioTrackAssignment,
+    AudioTrackRole, SCRATCH_SAMPLE_RATE_HZ,
+};
+use crate::models::{CaptureDetail, CaptureKind, TelemetrySnapshot};
+use crate::search::rebuild_capture_fts;
+use crate::service::VhService;
+use crate::traits::{TranscriptionBackend, TranscriptionRequest};
+use crate::transcript::interpolate_word_anchors;
+
+pub use backends::{
+    apply_linux_glibc_arena_tuning, trim_linux_glibc_arenas, CloudSttBackend, CloudSttConfig,
+    LocalTranscribeCppBackend, RichTranscriptionOutput, WorkerJsonResponse, WorkerJsonSegment,
+    WorkerJsonWord, WorkerSupervisorConfig, DEFAULT_CLOUD_MAX_CHUNK_BYTES,
+};
+pub use catalog::{
+    compute_file_sha256_hex, compute_sha256_hex, curated_speech_model_catalog,
+    discover_speech_models, download_speech_model, ensure_bundled_silero_vad_on_disk,
+    verify_gguf_bytes, verify_gguf_header, DiscoveredSpeechModel, GgufHeaderInfo,
+    ModelAvailability, ModelDownloadOptions, ModelDownloadProgress, ModelSearchDirs,
+    SpeechModelCatalogEntry, SpeechModelRole, BUNDLED_SILERO_VAD_FILENAME, BUNDLED_SILERO_VAD_GGUF,
+    BUNDLED_SILERO_VAD_ID, BUNDLED_SILERO_VAD_MANIFEST_JSON, DEFAULT_HF_BASE_URL,
+};
+pub use dsp::{
+    align_app_words_to_diarizer_turns, coalesce_single_prose_blocks, coalesce_you_words_into_blocks,
+    compute_merged_interval_union_ms, compute_rms, detect_speech_vad, encode_wav_16k_bytes,
+    estimate_acoustic_diarizer_turns, finalize_speakers_and_blocks, find_vad_silence_chunks,
+    gate_mic_acoustic_bleed, read_wav_16k_mono, AudioChunkSlice, BleedGateConfig, BleedGateResult,
+    BleedWindowMetric, DiarizerTurn, RichTranscribedBlock, TimedWord, VadOptions, VadSpan,
+};
+pub use hardware::{
+    probe_host_hardware, recommend_for_hardware, CloudSttProvider, HardwareProfile, HardwareTier,
+    HardwareTierRecommendation,
+};
+
+pub const TRANSCRIPTION_JOB_KIND: &str = "transcription";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TranscriptionBackendMode {
+    LocalGguf,
+    CloudStt,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalComputeTarget {
+    CpuOnly,
+    Vulkan,
+}
+
+impl LocalComputeTarget {
+    pub fn prefer_cpu_only(&self) -> bool {
+        matches!(self, Self::CpuOnly)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptionTargetSelection {
+    pub backend_mode: TranscriptionBackendMode,
+    pub local_model_id: String,
+    pub compute_target: LocalComputeTarget,
+    pub cloud_provider: CloudSttProvider,
+    pub cloud_model: String,
+    pub language_hint: Option<String>,
+}
+
+impl Default for TranscriptionTargetSelection {
+    fn default() -> Self {
+        Self {
+            backend_mode: TranscriptionBackendMode::LocalGguf,
+            local_model_id: "parakeet-ultra-Q8_0".into(),
+            compute_target: LocalComputeTarget::CpuOnly,
+            cloud_provider: CloudSttProvider::GroqWhisper,
+            cloud_model: CloudSttProvider::GroqWhisper.default_model().into(),
+            language_hint: None,
+        }
+    }
+}
+
+impl TranscriptionTargetSelection {
+    pub fn display_model_label(&self) -> String {
+        match self.backend_mode {
+            TranscriptionBackendMode::LocalGguf => {
+                let target = if self.compute_target.prefer_cpu_only() {
+                    "CPU"
+                } else {
+                    "Vulkan"
+                };
+                format!("{} · Q8_0 ({target})", self.local_model_id)
+            }
+            TranscriptionBackendMode::CloudStt => {
+                format!(
+                    "{} · {}",
+                    self.cloud_provider.display_label(),
+                    self.cloud_model
+                )
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudProviderKeyStatus {
+    pub provider: CloudSttProvider,
+    pub label: String,
+    pub secret_key_name: String,
+    pub has_api_key: bool,
+    pub default_model: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TranscriptionJobStatus {
+    Queued,
+    Running,
+    Succeeded,
+    Failed,
+    Cancelled,
+}
+
+impl TranscriptionJobStatus {
+    pub fn from_db_str(s: &str) -> Self {
+        match s {
+            "queued" => Self::Queued,
+            "running" => Self::Running,
+            "succeeded" => Self::Succeeded,
+            "failed" => Self::Failed,
+            "cancelled" => Self::Cancelled,
+            _ => Self::Queued,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptionJobSummary {
+    pub id: String,
+    pub workspace_id: Option<String>,
+    pub capture_id: String,
+    pub capture_title: String,
+    pub status: TranscriptionJobStatus,
+    pub backend_mode: TranscriptionBackendMode,
+    pub model_label: String,
+    pub prefer_cpu_only: bool,
+    pub rtf_x: Option<f32>,
+    pub peak_rss_mib: Option<u32>,
+    pub error_message: Option<String>,
+    pub attempts: i64,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnqueueTranscriptionInput {
+    pub capture_id: String,
+    pub mic_scratch_wav_path: Option<PathBuf>,
+    pub app_scratch_wav_path: Option<PathBuf>,
+    pub override_selection: Option<TranscriptionTargetSelection>,
+    #[serde(default)]
+    pub vocabulary_hints: Vec<String>,
+    #[serde(default)]
+    pub priority: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "camelCase")]
+pub enum JobProcessOutcome {
+    EmptyQueue,
+    YieldedToRecording,
+    Processed {
+        job: TranscriptionJobSummary,
+        capture: CaptureDetail,
+        telemetry: TelemetrySnapshot,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptionEngineSnapshot {
+    pub workspace_id: String,
+    pub capture_id: Option<String>,
+    pub hardware: HardwareTierRecommendation,
+    pub models: Vec<DiscoveredSpeechModel>,
+    pub workspace_default: TranscriptionTargetSelection,
+    pub capture_override: Option<TranscriptionTargetSelection>,
+    pub cloud_providers: Vec<CloudProviderKeyStatus>,
+    pub jobs: Vec<TranscriptionJobSummary>,
+    pub is_recording_active: bool,
+    pub active_running_jobs: usize,
+    pub telemetry: TelemetrySnapshot,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LastTranscriptionTelemetry {
+    pub active_model: String,
+    pub cpu_rtf_label: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedTranscriptionSettings {
+    #[serde(default)]
+    workspace_defaults: BTreeMap<String, TranscriptionTargetSelection>,
+    #[serde(default)]
+    capture_overrides: BTreeMap<String, TranscriptionTargetSelection>,
+    #[serde(default)]
+    last_telemetry: Option<LastTranscriptionTelemetry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredJobPayload {
+    selection: TranscriptionTargetSelection,
+    mic_scratch_wav_path: PathBuf,
+    app_scratch_wav_path: Option<PathBuf>,
+    #[serde(default)]
+    vocabulary_hints: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredJobResult {
+    model_label: String,
+    rtf_x: f32,
+    peak_rss_mib: u32,
+    block_count: usize,
+    chunk_count: usize,
+    suppressed_bleed_windows: usize,
+}
+
+pub(crate) struct TranscriptionRuntimeState {
+    pub(crate) serial_inference_lock: AsyncMutex<()>,
+    pub(crate) active_inference_count: AtomicUsize,
+    pub(crate) max_observed_concurrency: AtomicUsize,
+    pub(crate) recording_active: AtomicBool,
+    pub(crate) recording_notify: Notify,
+    pub(crate) worker_config: RwLock<WorkerSupervisorConfig>,
+    pub(crate) cloud_configs: RwLock<HashMap<CloudSttProvider, CloudSttConfig>>,
+    pub(crate) custom_backend: RwLock<Option<Arc<dyn TranscriptionBackend>>>,
+    pub(crate) hardware_override: RwLock<Option<HardwareProfile>>,
+    pub(crate) model_dirs_override: RwLock<Option<ModelSearchDirs>>,
+    pub(crate) download_options: RwLock<ModelDownloadOptions>,
+    pub(crate) last_telemetry: RwLock<Option<LastTranscriptionTelemetry>>,
+}
+
+impl Default for TranscriptionRuntimeState {
+    fn default() -> Self {
+        let mut cloud = HashMap::new();
+        for prov in CloudSttProvider::all() {
+            cloud.insert(prov, CloudSttConfig::for_provider(prov));
+        }
+        Self {
+            serial_inference_lock: AsyncMutex::new(()),
+            active_inference_count: AtomicUsize::new(0),
+            max_observed_concurrency: AtomicUsize::new(0),
+            recording_active: AtomicBool::new(false),
+            recording_notify: Notify::new(),
+            worker_config: RwLock::new(WorkerSupervisorConfig::default()),
+            cloud_configs: RwLock::new(cloud),
+            custom_backend: RwLock::new(None),
+            hardware_override: RwLock::new(None),
+            model_dirs_override: RwLock::new(None),
+            download_options: RwLock::new(ModelDownloadOptions::default()),
+            last_telemetry: RwLock::new(None),
+        }
+    }
+}
+
+struct ActiveJobConcurrencyGuard<'a> {
+    state: &'a TranscriptionRuntimeState,
+}
+
+impl<'a> ActiveJobConcurrencyGuard<'a> {
+    fn enter(state: &'a TranscriptionRuntimeState) -> Self {
+        let cur = state.active_inference_count.fetch_add(1, Ordering::SeqCst) + 1;
+        state
+            .max_observed_concurrency
+            .fetch_max(cur, Ordering::SeqCst);
+        Self { state }
+    }
+}
+
+impl Drop for ActiveJobConcurrencyGuard<'_> {
+    fn drop(&mut self) {
+        self.state
+            .active_inference_count
+            .fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn load_persisted_transcription_settings(
+    conn: &Connection,
+) -> VhResult<PersistedTranscriptionSettings> {
+    let raw: Option<String> = conn
+        .query_row("SELECT extra_json FROM app_settings WHERE id = 1", [], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    let Some(json_str) = raw else {
+        return Ok(PersistedTranscriptionSettings::default());
+    };
+    let root: serde_json::Value =
+        serde_json::from_str(&json_str).unwrap_or_else(|_| serde_json::json!({}));
+    if let Some(sub) = root.get("transcription") {
+        if let Ok(parsed) = serde_json::from_value::<PersistedTranscriptionSettings>(sub.clone()) {
+            return Ok(parsed);
+        }
+    }
+    Ok(PersistedTranscriptionSettings::default())
+}
+
+fn save_persisted_transcription_settings(
+    conn: &Connection,
+    settings: &PersistedTranscriptionSettings,
+) -> VhResult<()> {
+    let raw: Option<String> = conn
+        .query_row("SELECT extra_json FROM app_settings WHERE id = 1", [], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    let mut root_map = raw
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(s).ok())
+        .unwrap_or_default();
+    root_map.insert("transcription".into(), serde_json::to_value(settings)?);
+    let updated_json = serde_json::to_string(&serde_json::Value::Object(root_map))?;
+    conn.execute(
+        "UPDATE app_settings SET extra_json = ?1 WHERE id = 1",
+        params![updated_json],
+    )?;
+    Ok(())
+}
+
+impl VhService {
+    pub fn models_dir(&self) -> PathBuf {
+        self.media_dir()
+            .parent()
+            .unwrap_or_else(|| self.config_dir())
+            .join("models")
+    }
+
+    pub(crate) fn latest_transcription_telemetry(&self) -> Option<LastTranscriptionTelemetry> {
+        if let Ok(guard) = self.transcription_runtime.last_telemetry.read() {
+            if guard.is_some() {
+                return guard.clone();
+            }
+        }
+        if let Ok(conn) = self.lock_conn() {
+            if let Ok(persisted) = load_persisted_transcription_settings(&conn) {
+                return persisted.last_telemetry;
+            }
+        }
+        None
+    }
+
+    /// Signals whether live PipeWire audio recording is active.
+    /// While `active == true`, the serial transcription queue yields immediately so heavy CPU
+    /// GGUF inference never contends with real-time audio capture.
+    pub fn set_recording_active(&self, active: bool) {
+        self.transcription_runtime
+            .recording_active
+            .store(active, Ordering::SeqCst);
+        if !active {
+            self.transcription_runtime.recording_notify.notify_waiters();
+        }
+    }
+
+    pub fn is_recording_active(&self) -> bool {
+        self.transcription_runtime
+            .recording_active
+            .load(Ordering::SeqCst)
+    }
+
+    pub fn active_transcription_concurrency(&self) -> usize {
+        self.transcription_runtime
+            .active_inference_count
+            .load(Ordering::SeqCst)
+    }
+
+    pub fn max_observed_transcription_concurrency(&self) -> usize {
+        self.transcription_runtime
+            .max_observed_concurrency
+            .load(Ordering::SeqCst)
+    }
+
+    pub fn set_worker_supervisor_config(&self, config: WorkerSupervisorConfig) -> VhResult<()> {
+        let mut guard = self
+            .transcription_runtime
+            .worker_config
+            .write()
+            .map_err(|_| VhError::Concurrency("worker_config lock poisoned".into()))?;
+        *guard = config;
+        Ok(())
+    }
+
+    pub fn set_cloud_stt_config(&self, config: CloudSttConfig) -> VhResult<()> {
+        let mut guard = self
+            .transcription_runtime
+            .cloud_configs
+            .write()
+            .map_err(|_| VhError::Concurrency("cloud_configs lock poisoned".into()))?;
+        guard.insert(config.provider, config);
+        Ok(())
+    }
+
+    pub fn set_custom_transcription_backend(
+        &self,
+        backend: Option<Arc<dyn TranscriptionBackend>>,
+    ) -> VhResult<()> {
+        let mut guard = self
+            .transcription_runtime
+            .custom_backend
+            .write()
+            .map_err(|_| VhError::Concurrency("custom_backend lock poisoned".into()))?;
+        *guard = backend;
+        Ok(())
+    }
+
+    pub fn set_hardware_profile_override(&self, profile: Option<HardwareProfile>) -> VhResult<()> {
+        let mut guard = self
+            .transcription_runtime
+            .hardware_override
+            .write()
+            .map_err(|_| VhError::Concurrency("hardware_override lock poisoned".into()))?;
+        *guard = profile;
+        Ok(())
+    }
+
+    pub fn set_model_search_dirs_override(&self, dirs: Option<ModelSearchDirs>) -> VhResult<()> {
+        let mut guard = self
+            .transcription_runtime
+            .model_dirs_override
+            .write()
+            .map_err(|_| VhError::Concurrency("model_dirs_override lock poisoned".into()))?;
+        *guard = dirs;
+        Ok(())
+    }
+
+    pub fn set_model_download_options(&self, options: ModelDownloadOptions) -> VhResult<()> {
+        let mut guard = self
+            .transcription_runtime
+            .download_options
+            .write()
+            .map_err(|_| VhError::Concurrency("download_options lock poisoned".into()))?;
+        *guard = options;
+        Ok(())
+    }
+
+    fn effective_model_search_dirs(&self) -> VhResult<ModelSearchDirs> {
+        let guard = self
+            .transcription_runtime
+            .model_dirs_override
+            .read()
+            .map_err(|_| VhError::Concurrency("model_dirs_override lock poisoned".into()))?;
+        if let Some(ref custom) = *guard {
+            return Ok(custom.clone());
+        }
+        Ok(ModelSearchDirs::from_env_and_app_dir(self.models_dir()))
+    }
+
+    pub fn probe_hardware_tier(&self) -> VhResult<HardwareTierRecommendation> {
+        let guard = self
+            .transcription_runtime
+            .hardware_override
+            .read()
+            .map_err(|_| VhError::Concurrency("hardware_override lock poisoned".into()))?;
+        let profile = guard.clone().unwrap_or_else(probe_host_hardware);
+        Ok(recommend_for_hardware(&profile))
+    }
+
+    pub fn discover_models(&self) -> VhResult<Vec<DiscoveredSpeechModel>> {
+        let dirs = self.effective_model_search_dirs()?;
+        discover_speech_models(
+            dirs.handy_models_dir.as_deref(),
+            dirs.hf_cache_dir.as_deref(),
+            dirs.app_models_dir.as_deref(),
+        )
+    }
+
+    pub async fn download_model_with_progress<F>(
+        &self,
+        model_id: &str,
+        on_progress: F,
+    ) -> VhResult<DiscoveredSpeechModel>
+    where
+        F: FnMut(ModelDownloadProgress) + Send,
+    {
+        let dirs = self.effective_model_search_dirs()?;
+        let app_dir = dirs.app_models_dir.unwrap_or_else(|| self.models_dir());
+        let opts = self
+            .transcription_runtime
+            .download_options
+            .read()
+            .map_err(|_| VhError::Concurrency("download_options lock poisoned".into()))?
+            .clone();
+        download_speech_model(model_id, &app_dir, &opts, on_progress).await
+    }
+
+    pub fn set_cloud_stt_api_key(
+        &self,
+        provider: CloudSttProvider,
+        api_key: &str,
+    ) -> VhResult<bool> {
+        self.secret_store()
+            .set_secret(provider.secret_key_name(), api_key)?;
+        self.has_cloud_stt_api_key(provider)
+    }
+
+    pub fn clear_cloud_stt_api_key(&self, provider: CloudSttProvider) -> VhResult<bool> {
+        self.secret_store()
+            .delete_secret(provider.secret_key_name())?;
+        self.has_cloud_stt_api_key(provider)
+    }
+
+    pub fn has_cloud_stt_api_key(&self, provider: CloudSttProvider) -> VhResult<bool> {
+        Ok(self
+            .secret_store()
+            .get_secret(provider.secret_key_name())?
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false))
+    }
+
+    pub fn list_cloud_stt_providers(&self) -> VhResult<Vec<CloudProviderKeyStatus>> {
+        let mut out = Vec::with_capacity(3);
+        for prov in CloudSttProvider::all() {
+            out.push(CloudProviderKeyStatus {
+                provider: prov,
+                label: prov.display_label().to_string(),
+                secret_key_name: prov.secret_key_name().to_string(),
+                has_api_key: self.has_cloud_stt_api_key(prov)?,
+                default_model: prov.default_model().to_string(),
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn get_workspace_transcription_selection(
+        &self,
+        workspace_id: &str,
+    ) -> VhResult<TranscriptionTargetSelection> {
+        let conn = self.lock_conn()?;
+        let settings = load_persisted_transcription_settings(&conn)?;
+        Ok(settings
+            .workspace_defaults
+            .get(workspace_id)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    pub fn set_workspace_transcription_selection(
+        &self,
+        workspace_id: &str,
+        selection: TranscriptionTargetSelection,
+    ) -> VhResult<TranscriptionTargetSelection> {
+        let conn = self.lock_conn()?;
+        let exists: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM workspaces WHERE id = ?1",
+            params![workspace_id],
+            |r| r.get(0),
+        )?;
+        if exists == 0 {
+            return Err(VhError::NotFound(format!(
+                "Workspace '{workspace_id}' not found"
+            )));
+        }
+        let mut settings = load_persisted_transcription_settings(&conn)?;
+        settings
+            .workspace_defaults
+            .insert(workspace_id.to_string(), selection.clone());
+        save_persisted_transcription_settings(&conn, &settings)?;
+        Ok(selection)
+    }
+
+    pub fn get_capture_transcription_override(
+        &self,
+        capture_id: &str,
+    ) -> VhResult<Option<TranscriptionTargetSelection>> {
+        let conn = self.lock_conn()?;
+        let settings = load_persisted_transcription_settings(&conn)?;
+        Ok(settings.capture_overrides.get(capture_id).cloned())
+    }
+
+    pub fn set_capture_transcription_override(
+        &self,
+        capture_id: &str,
+        selection: Option<TranscriptionTargetSelection>,
+    ) -> VhResult<Option<TranscriptionTargetSelection>> {
+        let conn = self.lock_conn()?;
+        let exists: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM captures WHERE id = ?1",
+            params![capture_id],
+            |r| r.get(0),
+        )?;
+        if exists == 0 {
+            return Err(VhError::NotFound(format!(
+                "Capture '{capture_id}' not found"
+            )));
+        }
+        let mut settings = load_persisted_transcription_settings(&conn)?;
+        match selection {
+            Some(ref sel) => {
+                settings
+                    .capture_overrides
+                    .insert(capture_id.to_string(), sel.clone());
+            }
+            None => {
+                settings.capture_overrides.remove(capture_id);
+            }
+        }
+        save_persisted_transcription_settings(&conn, &settings)?;
+        Ok(selection)
+    }
+
+    pub fn resolve_effective_transcription_selection(
+        &self,
+        workspace_id: &str,
+        capture_id: &str,
+    ) -> VhResult<TranscriptionTargetSelection> {
+        let conn = self.lock_conn()?;
+        let settings = load_persisted_transcription_settings(&conn)?;
+        if let Some(cap_ovr) = settings.capture_overrides.get(capture_id) {
+            return Ok(cap_ovr.clone());
+        }
+        if let Some(ws_def) = settings.workspace_defaults.get(workspace_id) {
+            return Ok(ws_def.clone());
+        }
+        Ok(TranscriptionTargetSelection::default())
+    }
+
+    /// Enqueues a `Capture` into the SQLite `jobs` table for serial background transcription.
+    pub fn enqueue_transcription_job(
+        &self,
+        input: EnqueueTranscriptionInput,
+        now: DateTime<Utc>,
+    ) -> VhResult<TranscriptionJobSummary> {
+        let (workspace_id, capture_title, capture_kind_str, media_path): (
+            String,
+            String,
+            String,
+            Option<String>,
+        ) = {
+            let conn = self.lock_conn()?;
+            conn.query_row(
+                "SELECT workspace_id, title, capture_kind, media_path FROM captures WHERE id = ?1",
+                params![input.capture_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?
+            .ok_or_else(|| VhError::NotFound(format!("Capture '{}' not found", input.capture_id)))?
+        };
+
+        let capture_kind = capture_kind_str
+            .parse::<CaptureKind>()
+            .unwrap_or(CaptureKind::CaptureSingle);
+
+        let selection = match input.override_selection {
+            Some(sel) => sel,
+            None => self.resolve_effective_transcription_selection(&workspace_id, &input.capture_id)?,
+        };
+
+        let (mic_wav, app_wav) = self.resolve_or_prepare_scratch_wavs(
+            &input.capture_id,
+            capture_kind,
+            media_path.as_deref(),
+            input.mic_scratch_wav_path,
+            input.app_scratch_wav_path,
+        )?;
+
+        let payload = StoredJobPayload {
+            selection: selection.clone(),
+            mic_scratch_wav_path: mic_wav,
+            app_scratch_wav_path: app_wav,
+            vocabulary_hints: input.vocabulary_hints,
+        };
+        let payload_json = serde_json::to_string(&payload)?;
+
+        let job_id = format!("job-{}", Uuid::new_v4());
+        let ts = now.to_rfc3339();
+
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO jobs
+                (id, workspace_id, capture_id, job_kind, status, priority, payload_json, attempts, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, 'queued', ?5, ?6, 0, ?7, ?7)",
+            params![
+                job_id,
+                workspace_id,
+                input.capture_id,
+                TRANSCRIPTION_JOB_KIND,
+                input.priority,
+                payload_json,
+                ts,
+            ],
+        )?;
+
+        Ok(TranscriptionJobSummary {
+            id: job_id,
+            workspace_id: Some(workspace_id),
+            capture_id: input.capture_id,
+            capture_title,
+            status: TranscriptionJobStatus::Queued,
+            backend_mode: selection.backend_mode,
+            model_label: selection.display_model_label(),
+            prefer_cpu_only: selection.compute_target.prefer_cpu_only(),
+            rtf_x: None,
+            peak_rss_mib: None,
+            error_message: None,
+            attempts: 0,
+            created_at: ts.clone(),
+            updated_at: ts,
+        })
+    }
+
+    fn resolve_or_prepare_scratch_wavs(
+        &self,
+        capture_id: &str,
+        capture_kind: CaptureKind,
+        media_path: Option<&str>,
+        explicit_mic: Option<PathBuf>,
+        explicit_app: Option<PathBuf>,
+    ) -> VhResult<(PathBuf, Option<PathBuf>)> {
+        if let Some(mic_path) = explicit_mic {
+            return Ok((mic_path, explicit_app));
+        }
+
+        let default_mic = self.scratch_dir().join(format!("{capture_id}_mic_16k.wav"));
+        let default_app = self.scratch_dir().join(format!("{capture_id}_app_16k.wav"));
+        if default_mic.exists() {
+            let app_opt = explicit_app.or_else(|| default_app.exists().then_some(default_app));
+            return Ok((default_mic, app_opt));
+        }
+
+        if let Some(mp) = media_path {
+            let p = Path::new(mp);
+            if p.exists() {
+                if let Ok(probed) = probe_media_file(p) {
+                    let assigns: Vec<AudioTrackAssignment> = probed
+                        .audio_tracks
+                        .iter()
+                        .map(|t| AudioTrackAssignment {
+                            stream_index: t.stream_index,
+                            role: if probed.audio_tracks.len() >= 2 {
+                                t.suggested_role
+                            } else {
+                                AudioTrackRole::Mixed
+                            },
+                        })
+                        .collect();
+                    if let Ok(ext) = extract_scratch_and_waveform(
+                        p,
+                        self.scratch_dir(),
+                        capture_id,
+                        &probed.audio_tracks,
+                        &assigns,
+                    ) {
+                        return Ok((ext.mic_scratch_wav_path, ext.app_scratch_wav_path));
+                    }
+                }
+            }
+        }
+
+        // Deterministic starter/headless fallback WAV synthesis when media_path is absent
+        let sr = SCRATCH_SAMPLE_RATE_HZ as usize;
+        let mut mic_samples = vec![0.0_f32; sr * 2];
+        for (i, sample) in mic_samples[sr / 5..sr + (sr * 3 / 5)].iter_mut().enumerate() {
+            let t = i as f32 / (sr as f32);
+            *sample = 0.32 * (2.0 * PI * 220.0 * t).sin();
+        }
+        write_scratch_wav_16k(&default_mic, &mic_samples)?;
+
+        let app_opt = if capture_kind == CaptureKind::CaptureMeeting {
+            let mut app_samples = vec![0.0_f32; sr * 2];
+            for (i, sample) in app_samples[sr / 10..sr / 2].iter_mut().enumerate() {
+                let t = i as f32 / (sr as f32);
+                *sample = 0.30 * (2.0 * PI * 410.0 * t).sin();
+            }
+            write_scratch_wav_16k(&default_app, &app_samples)?;
+            Some(default_app)
+        } else {
+            None
+        };
+
+        Ok((default_mic, app_opt))
+    }
+
+    pub fn list_transcription_jobs(
+        &self,
+        workspace_id: Option<&str>,
+    ) -> VhResult<Vec<TranscriptionJobSummary>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT j.id,
+                    j.workspace_id,
+                    j.capture_id,
+                    COALESCE(c.title, 'Capture'),
+                    j.status,
+                    j.payload_json,
+                    j.result_json,
+                    j.error_message,
+                    j.attempts,
+                    j.created_at,
+                    j.updated_at
+             FROM jobs j
+             LEFT JOIN captures c ON c.id = j.capture_id
+             WHERE j.job_kind = ?1
+               AND (?2 IS NULL OR j.workspace_id = ?2)
+             ORDER BY j.created_at DESC, j.rowid DESC",
+        )?;
+
+        let rows = stmt.query_map(params![TRANSCRIPTION_JOB_KIND, workspace_id], |r| {
+            let status_str: String = r.get(4)?;
+            let payload_str: String = r.get(5)?;
+            let result_str: Option<String> = r.get(6)?;
+            let payload = serde_json::from_str::<StoredJobPayload>(&payload_str).ok();
+            let res = result_str
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<StoredJobResult>(s).ok());
+
+            let backend_mode = payload
+                .as_ref()
+                .map(|p| p.selection.backend_mode)
+                .unwrap_or(TranscriptionBackendMode::LocalGguf);
+            let prefer_cpu_only = payload
+                .as_ref()
+                .map(|p| p.selection.compute_target.prefer_cpu_only())
+                .unwrap_or(true);
+            let model_label = res
+                .as_ref()
+                .map(|x| x.model_label.clone())
+                .or_else(|| payload.as_ref().map(|p| p.selection.display_model_label()))
+                .unwrap_or_else(|| "parakeet-ultra-Q8_0 · Q8_0 (CPU)".into());
+
+            Ok(TranscriptionJobSummary {
+                id: r.get(0)?,
+                workspace_id: r.get(1)?,
+                capture_id: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                capture_title: r.get(3)?,
+                status: TranscriptionJobStatus::from_db_str(&status_str),
+                backend_mode,
+                model_label,
+                prefer_cpu_only,
+                rtf_x: res.as_ref().map(|x| x.rtf_x),
+                peak_rss_mib: res.as_ref().map(|x| x.peak_rss_mib),
+                error_message: r.get(7)?,
+                attempts: r.get(8)?,
+                created_at: r.get(9)?,
+                updated_at: r.get(10)?,
+            })
+        })?;
+
+        rows.collect::<Result<Vec<_>, _>>().map_err(VhError::from)
+    }
+
+    /// Processes at most ONE queued transcription job under a strict async mutex (`concurrency == 1`),
+    /// yielding immediately whenever `is_recording_active() == true`.
+    pub async fn process_next_transcription_job(
+        &self,
+        now: DateTime<Utc>,
+    ) -> VhResult<JobProcessOutcome> {
+        if self.is_recording_active() {
+            return Ok(JobProcessOutcome::YieldedToRecording);
+        }
+
+        let _serial_permit = self.transcription_runtime.serial_inference_lock.lock().await;
+
+        // Re-check recording state after acquiring the serial inference lock
+        if self.is_recording_active() {
+            return Ok(JobProcessOutcome::YieldedToRecording);
+        }
+
+        let _concurrency_guard = ActiveJobConcurrencyGuard::enter(&self.transcription_runtime);
+
+        // Claim the next queued job atomically in SQLite
+        let claimed: Option<(String, String, String, CaptureKind, StoredJobPayload)> = {
+            let mut conn = self.lock_conn()?;
+            let tx = conn.transaction()?;
+
+            let next_row: Option<(String, Option<String>, Option<String>, String)> = tx
+                .query_row(
+                    "SELECT id, workspace_id, capture_id, payload_json
+                     FROM jobs
+                     WHERE job_kind = ?1 AND status = 'queued'
+                     ORDER BY priority DESC, created_at ASC, rowid ASC
+                     LIMIT 1",
+                    params![TRANSCRIPTION_JOB_KIND],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()?;
+
+            let Some((job_id, ws_opt, cap_opt, payload_json)) = next_row else {
+                return Ok(JobProcessOutcome::EmptyQueue);
+            };
+
+            let capture_id = cap_opt.unwrap_or_default();
+            let (workspace_id, kind_str): (String, String) = tx
+                .query_row(
+                    "SELECT workspace_id, capture_kind FROM captures WHERE id = ?1",
+                    params![capture_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?
+                .ok_or_else(|| {
+                    VhError::NotFound(format!(
+                        "Capture '{capture_id}' referenced by job '{job_id}' not found"
+                    ))
+                })?;
+
+            let ws_id = ws_opt.unwrap_or(workspace_id);
+            let capture_kind = kind_str
+                .parse::<CaptureKind>()
+                .unwrap_or(CaptureKind::CaptureSingle);
+            let payload: StoredJobPayload = serde_json::from_str(&payload_json)?;
+
+            let ts = now.to_rfc3339();
+            tx.execute(
+                "UPDATE jobs
+                 SET status = 'running', attempts = attempts + 1, updated_at = ?1, error_message = NULL
+                 WHERE id = ?2",
+                params![ts, job_id],
+            )?;
+            tx.commit()?;
+            Some((job_id, ws_id, capture_id, capture_kind, payload))
+        };
+
+        let Some((job_id, workspace_id, capture_id, capture_kind, payload)) = claimed else {
+            return Ok(JobProcessOutcome::EmptyQueue);
+        };
+
+        // Gather active Harness Memory vocabulary hints for this Workspace (#15-ready)
+        let mut vocab_hints = payload.vocabulary_hints.clone();
+        {
+            let conn = self.lock_conn()?;
+            let mut vstmt = conn.prepare(
+                "SELECT DISTINCT canonical_term
+                 FROM harness_vocab
+                 WHERE workspace_id = ?1 AND status = 'active'
+                 ORDER BY confidence DESC, canonical_term ASC
+                 LIMIT 64",
+            )?;
+            let active_terms: Vec<String> = vstmt
+                .query_map(params![workspace_id], |r| r.get(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            for term in active_terms {
+                if !vocab_hints.iter().any(|h| h.eq_ignore_ascii_case(&term)) {
+                    vocab_hints.push(term);
+                }
+            }
+        }
+
+        let prefer_cpu_only = payload.selection.compute_target.prefer_cpu_only();
+        let req = TranscriptionRequest {
+            capture_id: capture_id.clone(),
+            capture_kind,
+            mic_scratch_wav_path: payload.mic_scratch_wav_path.clone(),
+            app_scratch_wav_path: payload.app_scratch_wav_path.clone(),
+            model_id: match payload.selection.backend_mode {
+                TranscriptionBackendMode::LocalGguf => payload.selection.local_model_id.clone(),
+                TranscriptionBackendMode::CloudStt => payload.selection.cloud_model.clone(),
+            },
+            language_hint: payload.selection.language_hint.clone(),
+            prefer_cpu_only,
+        };
+
+        let exec_res = self
+            .execute_selected_backend(&payload.selection, &req, &vocab_hints)
+            .await;
+
+        let finished_ts = Utc::now().to_rfc3339();
+        let rich = match exec_res {
+            Ok(r) => r,
+            Err(err) => {
+                if let Ok(conn) = self.lock_conn() {
+                    let _ = conn.execute(
+                        "UPDATE jobs SET status = 'failed', error_message = ?1, updated_at = ?2 WHERE id = ?3",
+                        params![err.to_string(), finished_ts, job_id],
+                    );
+                }
+                return Err(err);
+            }
+        };
+
+        // Persist speakers, transcript_blocks (`words_json`), FTS5 index, job status, and telemetry
+        let rtf_prefix = match payload.selection.backend_mode {
+            TranscriptionBackendMode::LocalGguf => {
+                if prefer_cpu_only {
+                    "CPU"
+                } else {
+                    "Vulkan"
+                }
+            }
+            TranscriptionBackendMode::CloudStt => "Cloud",
+        };
+        let cpu_rtf_label = format!(
+            "{rtf_prefix} {:.1}x RTF · {} MiB",
+            rich.output.rtf_x, rich.output.peak_rss_mib
+        );
+
+        let last_telem = LastTranscriptionTelemetry {
+            active_model: rich.output.model_label.clone(),
+            cpu_rtf_label,
+        };
+
+        {
+            let mut conn = self.lock_conn()?;
+            let tx = conn.transaction()?;
+
+            tx.execute(
+                "DELETE FROM transcript_blocks WHERE capture_id = ?1",
+                params![capture_id],
+            )?;
+            tx.execute(
+                "DELETE FROM speakers WHERE capture_id = ?1",
+                params![capture_id],
+            )?;
+
+            let mut slot_to_speaker_id: HashMap<String, String> = HashMap::new();
+            if capture_kind == CaptureKind::CaptureMeeting {
+                for spk in &rich.output.speakers {
+                    let spk_id = format!("spk-{}", Uuid::new_v4());
+                    let talk_ms = spk.talk_ms.unwrap_or_else(|| {
+                        rich.output
+                            .blocks
+                            .iter()
+                            .filter(|b| b.speaker_slot_id.as_deref() == Some(spk.slot_id.as_str()))
+                            .map(|b| (b.end_ms - b.start_ms).max(0))
+                            .sum()
+                    });
+                    tx.execute(
+                        "INSERT INTO speakers (id, capture_id, slot_id, name, is_self, color_var, talk_ms)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                        params![
+                            spk_id,
+                            capture_id,
+                            spk.slot_id,
+                            spk.name,
+                            i32::from(spk.is_self),
+                            spk.color_var,
+                            talk_ms,
+                        ],
+                    )?;
+                    slot_to_speaker_id.insert(spk.slot_id.clone(), spk_id);
+                }
+            }
+
+            for (idx, blk) in rich.output.blocks.iter().enumerate() {
+                let blk_id = format!("blk-{}", Uuid::new_v4());
+                let speaker_id = if capture_kind == CaptureKind::CaptureMeeting {
+                    blk.speaker_slot_id
+                        .as_ref()
+                        .and_then(|slot| slot_to_speaker_id.get(slot))
+                        .cloned()
+                } else {
+                    None
+                };
+                let words = rich
+                    .rich_blocks
+                    .get(idx)
+                    .map(|rb| rb.words.clone())
+                    .filter(|w| !w.is_empty())
+                    .unwrap_or_else(|| {
+                        interpolate_word_anchors(&blk.text, blk.start_ms, blk.end_ms)
+                    });
+                let words_json = serde_json::to_string(&words)?;
+
+                tx.execute(
+                    "INSERT INTO transcript_blocks
+                        (id, capture_id, seq, start_ms, end_ms, speaker_id, text, words_json)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![
+                        blk_id,
+                        capture_id,
+                        idx as i64,
+                        blk.start_ms,
+                        blk.end_ms,
+                        speaker_id,
+                        blk.text,
+                        words_json,
+                    ],
+                )?;
+            }
+
+            tx.execute(
+                "UPDATE captures SET asr_model = ?1 WHERE id = ?2",
+                params![rich.output.model_label, capture_id],
+            )?;
+
+            let job_result = StoredJobResult {
+                model_label: rich.output.model_label.clone(),
+                rtf_x: rich.output.rtf_x,
+                peak_rss_mib: rich.output.peak_rss_mib,
+                block_count: rich.output.blocks.len(),
+                chunk_count: rich.chunk_count,
+                suppressed_bleed_windows: rich.suppressed_bleed_windows,
+            };
+            let result_json = serde_json::to_string(&job_result)?;
+            tx.execute(
+                "UPDATE jobs SET status = 'succeeded', result_json = ?1, updated_at = ?2 WHERE id = ?3",
+                params![result_json, finished_ts, job_id],
+            )?;
+
+            let mut settings = load_persisted_transcription_settings(&tx)?;
+            settings.last_telemetry = Some(last_telem.clone());
+            save_persisted_transcription_settings(&tx, &settings)?;
+
+            rebuild_capture_fts(&tx, &capture_id)?;
+            tx.commit()?;
+        }
+
+        if let Ok(mut guard) = self.transcription_runtime.last_telemetry.write() {
+            *guard = Some(last_telem);
+        }
+
+        let capture = self.get_capture_detail(&capture_id, now)?;
+        let telemetry = self.get_telemetry(&workspace_id, Some(&capture.asr_model))?;
+        let jobs = self.list_transcription_jobs(Some(&workspace_id))?;
+        let job = jobs
+            .into_iter()
+            .find(|j| j.id == job_id)
+            .ok_or_else(|| VhError::NotFound(format!("Completed job '{job_id}' missing")))?;
+
+        Ok(JobProcessOutcome::Processed {
+            job,
+            capture,
+            telemetry,
+        })
+    }
+
+    async fn execute_selected_backend(
+        &self,
+        selection: &TranscriptionTargetSelection,
+        req: &TranscriptionRequest,
+        vocab_hints: &[String],
+    ) -> VhResult<RichTranscriptionOutput> {
+        let custom_opt = self
+            .transcription_runtime
+            .custom_backend
+            .read()
+            .map_err(|_| VhError::Concurrency("custom_backend lock poisoned".into()))?
+            .clone();
+
+        if let Some(custom) = custom_opt {
+            let out = custom.transcribe(req.clone()).await?;
+            let rich_blocks: Vec<RichTranscribedBlock> = out
+                .blocks
+                .iter()
+                .map(|b| RichTranscribedBlock {
+                    start_ms: b.start_ms,
+                    end_ms: b.end_ms,
+                    speaker_slot_id: b.speaker_slot_id.clone(),
+                    text: b.text.clone(),
+                    words: interpolate_word_anchors(&b.text, b.start_ms, b.end_ms),
+                })
+                .collect();
+            return Ok(RichTranscriptionOutput {
+                output: out,
+                rich_blocks,
+                chunk_count: 1,
+                suppressed_bleed_windows: 0,
+            });
+        }
+
+        match selection.backend_mode {
+            TranscriptionBackendMode::LocalGguf => {
+                let worker_cfg = self
+                    .transcription_runtime
+                    .worker_config
+                    .read()
+                    .map_err(|_| VhError::Concurrency("worker_config lock poisoned".into()))?
+                    .clone();
+                let dirs = self.effective_model_search_dirs()?;
+                let backend = LocalTranscribeCppBackend::new(worker_cfg, dirs);
+                backend.transcribe_rich(req, vocab_hints).await
+            }
+            TranscriptionBackendMode::CloudStt => {
+                let mut cloud_cfg = self
+                    .transcription_runtime
+                    .cloud_configs
+                    .read()
+                    .map_err(|_| VhError::Concurrency("cloud_configs lock poisoned".into()))?
+                    .get(&selection.cloud_provider)
+                    .cloned()
+                    .unwrap_or_else(|| CloudSttConfig::for_provider(selection.cloud_provider));
+                if !selection.cloud_model.trim().is_empty() {
+                    cloud_cfg.model = selection.cloud_model.trim().to_string();
+                }
+                let backend = CloudSttBackend::new(cloud_cfg, self.secret_store().clone());
+                backend.transcribe_rich(req, vocab_hints).await
+            }
+        }
+    }
+
+    /// Processes queued transcription jobs serially until the queue is empty or recording becomes active.
+    pub async fn drain_transcription_queue(
+        &self,
+        now: DateTime<Utc>,
+    ) -> VhResult<Vec<JobProcessOutcome>> {
+        let mut outcomes = Vec::new();
+        loop {
+            let step = self.process_next_transcription_job(now).await?;
+            match step {
+                JobProcessOutcome::EmptyQueue => break,
+                JobProcessOutcome::YieldedToRecording => {
+                    outcomes.push(JobProcessOutcome::YieldedToRecording);
+                    break;
+                }
+                processed @ JobProcessOutcome::Processed { .. } => {
+                    outcomes.push(processed);
+                }
+            }
+        }
+        Ok(outcomes)
+    }
+
+    /// Background queue runner that yields asynchronously while `is_recording_active() == true`,
+    /// waking automatically when `set_recording_active(false)` is signaled and draining all queued jobs.
+    pub async fn wait_until_recording_stops_and_drain(
+        &self,
+        now: DateTime<Utc>,
+    ) -> VhResult<Vec<JobProcessOutcome>> {
+        let mut outcomes = Vec::new();
+        loop {
+            while self.is_recording_active() {
+                let notified = self.transcription_runtime.recording_notify.notified();
+                if !self.is_recording_active() {
+                    break;
+                }
+                notified.await;
+            }
+
+            let step = self.process_next_transcription_job(now).await?;
+            match step {
+                JobProcessOutcome::EmptyQueue => break,
+                JobProcessOutcome::YieldedToRecording => continue,
+                processed @ JobProcessOutcome::Processed { .. } => {
+                    outcomes.push(processed);
+                }
+            }
+        }
+        Ok(outcomes)
+    }
+
+    pub fn get_transcription_engine_snapshot(
+        &self,
+        workspace_id: &str,
+        capture_id: Option<&str>,
+    ) -> VhResult<TranscriptionEngineSnapshot> {
+        let hardware = self.probe_hardware_tier()?;
+        let models = self.discover_models()?;
+        let workspace_default = self.get_workspace_transcription_selection(workspace_id)?;
+        let capture_override = match capture_id {
+            Some(cid) if !cid.trim().is_empty() => self.get_capture_transcription_override(cid)?,
+            _ => None,
+        };
+        let cloud_providers = self.list_cloud_stt_providers()?;
+        let jobs = self.list_transcription_jobs(Some(workspace_id))?;
+        let is_recording_active = self.is_recording_active();
+        let active_running_jobs = self.active_transcription_concurrency();
+        let telemetry = self.get_telemetry(workspace_id, None)?;
+
+        Ok(TranscriptionEngineSnapshot {
+            workspace_id: workspace_id.to_string(),
+            capture_id: capture_id.map(str::to_string),
+            hardware,
+            models,
+            workspace_default,
+            capture_override,
+            cloud_providers,
+            jobs,
+            is_recording_active,
+            active_running_jobs,
+            telemetry,
+        })
+    }
+}

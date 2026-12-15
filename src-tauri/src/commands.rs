@@ -512,3 +512,120 @@ pub fn manual_cleanup_capture(
         .manual_cleanup_capture(&capture_id, mode, Utc::now())
         .map_err(map_err)
 }
+
+pub const MODEL_DOWNLOAD_PROGRESS_EVENT: &str = "vh://model-download-progress";
+
+#[tauri::command]
+pub fn get_transcription_engine_snapshot(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    capture_id: Option<String>,
+) -> Result<vh_core::transcription::TranscriptionEngineSnapshot, String> {
+    state
+        .service
+        .get_transcription_engine_snapshot(&workspace_id, capture_id.as_deref())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn set_workspace_transcription_selection(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    selection: vh_core::transcription::TranscriptionTargetSelection,
+) -> Result<vh_core::transcription::TranscriptionTargetSelection, String> {
+    state
+        .service
+        .set_workspace_transcription_selection(&workspace_id, selection)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn set_capture_transcription_override(
+    state: State<'_, AppState>,
+    capture_id: String,
+    selection: Option<vh_core::transcription::TranscriptionTargetSelection>,
+) -> Result<Option<vh_core::transcription::TranscriptionTargetSelection>, String> {
+    state
+        .service
+        .set_capture_transcription_override(&capture_id, selection)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn set_cloud_stt_api_key(
+    state: State<'_, AppState>,
+    provider: vh_core::transcription::CloudSttProvider,
+    api_key: String,
+) -> Result<bool, String> {
+    state
+        .service
+        .set_cloud_stt_api_key(provider, &api_key)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn clear_cloud_stt_api_key(
+    state: State<'_, AppState>,
+    provider: vh_core::transcription::CloudSttProvider,
+) -> Result<bool, String> {
+    state
+        .service
+        .clear_cloud_stt_api_key(provider)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn download_speech_model(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    model_id: String,
+) -> Result<vh_core::transcription::DiscoveredSpeechModel, String> {
+    use tauri::Emitter;
+    state
+        .service
+        .download_model_with_progress(&model_id, move |progress| {
+            let _ = app.emit(MODEL_DOWNLOAD_PROGRESS_EVENT, progress);
+        })
+        .await
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn enqueue_transcription_job(
+    state: State<'_, AppState>,
+    input: vh_core::transcription::EnqueueTranscriptionInput,
+) -> Result<vh_core::transcription::TranscriptionJobSummary, String> {
+    state
+        .service
+        .enqueue_transcription_job(input, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn process_next_transcription_job(
+    state: State<'_, AppState>,
+) -> Result<vh_core::transcription::JobProcessOutcome, String> {
+    state
+        .service
+        .process_next_transcription_job(Utc::now())
+        .await
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn enqueue_and_run_transcription(
+    state: State<'_, AppState>,
+    input: vh_core::transcription::EnqueueTranscriptionInput,
+) -> Result<vh_core::transcription::JobProcessOutcome, String> {
+    let now = Utc::now();
+    state
+        .service
+        .enqueue_transcription_job(input, now)
+        .map_err(map_err)?;
+    state
+        .service
+        .process_next_transcription_job(now)
+        .await
+        .map_err(map_err)
+}
+

@@ -47,6 +47,7 @@ export interface CenterCapturePaneProps {
   onDeleteEditorNote: (blockId: string) => Promise<void> | void;
   onRunPolish: (profileId: string) => void;
   onManualCleanup?: (mode: ManualCleanupMode) => void;
+  onOpenEngine?: () => void;
 }
 
 export function CenterCapturePane({
@@ -71,6 +72,7 @@ export function CenterCapturePane({
   onDeleteEditorNote,
   onRunPolish,
   onManualCleanup,
+  onOpenEngine,
 }: CenterCapturePaneProps): React.ReactElement {
   const [activeLensId, setActiveLensId] = useState<string>("transcript");
   const [showPolishPicker, setShowPolishPicker] = useState(false);
@@ -342,6 +344,15 @@ export function CenterCapturePane({
           >
             {isPolishing ? "Polishing…" : "+ Polish"}
           </button>
+          {onOpenEngine && (
+            <button
+              type="button"
+              className="lens-tab"
+              onClick={onOpenEngine}
+            >
+              Transcribe
+            </button>
+          )}
         </div>
 
         {showPolishPicker && (

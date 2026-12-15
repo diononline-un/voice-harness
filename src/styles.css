@@ -1456,6 +1456,37 @@ textarea {
   white-space: pre-wrap;
 }
 
+.engine-modal-sheet {
+  max-width: 680px;
+  max-height: 86vh;
+}
+
+.engine-modal-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.engine-model-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.engine-model-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+}
+
 /* ==========================================================================
    Responsive Breakpoints: 1100 px & 760 px down to 390 px (DESIGN.md §5)
    ========================================================================== */

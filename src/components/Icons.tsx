@@ -7,7 +7,9 @@ export type IconName =
   | "pin"
   | "sliders"
   | "spark"
-  | "plus";
+  | "plus"
+  | "import"
+  | "clock";
 
 export function Icon({ name }: { name: IconName }): React.ReactElement {
   return (
@@ -58,6 +60,19 @@ export function Icon({ name }: { name: IconName }): React.ReactElement {
         <>
           <line x1="12" y1="5" x2="12" y2="19" />
           <line x1="5" y1="12" x2="19" y2="12" />
+        </>
+      )}
+      {name === "import" && (
+        <>
+          <path d="M12 3v12" />
+          <path d="M8 11l4 4 4-4" />
+          <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+        </>
+      )}
+      {name === "clock" && (
+        <>
+          <circle cx="12" cy="12" r="9" />
+          <polyline points="12 7 12 12 15 14" />
         </>
       )}
     </svg>

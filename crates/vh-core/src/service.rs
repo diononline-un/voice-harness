@@ -15,7 +15,7 @@ use crate::models::{
     SuggestedDestination, TaskItem, TelemetrySnapshot, ThemeKey, TimelineSegment, TranscriptBlock,
     UpdateAppearanceInput, WorkbenchBootstrap, WorkspaceSummary,
 };
-use crate::search::{ensure_fts_triggers, rebuild_capture_fts, search_capture_ids_fts_and_like};
+pub(crate) use crate::search::{ensure_fts_triggers, rebuild_capture_fts, search_capture_ids_fts_and_like};
 use crate::seed;
 use crate::theme::{
     ensure_theme_css_file, read_theme_css, theme_css_path, watch_theme_css, write_theme_css,
@@ -28,17 +28,26 @@ use crate::transcript::{interpolate_word_anchors, parse_or_interpolate_words};
 pub struct VhService {
     conn: Arc<Mutex<Connection>>,
     config_dir: PathBuf,
+    media_dir: PathBuf,
+    scratch_dir: PathBuf,
     secret_store: Arc<dyn SecretStore>,
 }
 
 impl VhService {
     pub fn open(db_path: impl AsRef<Path>, config_dir: impl AsRef<Path>) -> VhResult<Self> {
         let db_path = db_path.as_ref();
-        if let Some(parent) = db_path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
-            }
-        }
+        let data_root = db_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| config_dir.as_ref().to_path_buf());
+        std::fs::create_dir_all(&data_root)?;
+
+        let media_dir = data_root.join("media");
+        let scratch_dir = data_root.join("scratch");
+        std::fs::create_dir_all(&media_dir)?;
+        std::fs::create_dir_all(&scratch_dir)?;
+
         let config_dir = config_dir.as_ref().to_path_buf();
         ensure_theme_css_file(&config_dir)?;
 
@@ -55,6 +64,8 @@ impl VhService {
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             config_dir,
+            media_dir,
+            scratch_dir,
             secret_store: Arc::new(EnvOrMemorySecretStore::new()),
         })
     }
@@ -72,6 +83,13 @@ impl VhService {
         &self.config_dir
     }
 
+    pub fn media_dir(&self) -> &Path {
+        &self.media_dir
+    }
+
+    pub fn scratch_dir(&self) -> &Path {
+        &self.scratch_dir
+    }
     pub(crate) fn lock_conn(&self) -> VhResult<std::sync::MutexGuard<'_, Connection>> {
         self.conn
             .lock()
@@ -1416,7 +1434,7 @@ impl VhService {
     }
 }
 
-fn normalize_optional_str(input: Option<String>) -> Option<String> {
+pub(crate) fn normalize_optional_str(input: Option<String>) -> Option<String> {
     input.and_then(|s| {
         let trimmed = s.trim();
         if trimmed.is_empty() {
@@ -1436,7 +1454,7 @@ pub fn normalize_tag(raw: &str) -> Option<String> {
     }
 }
 
-fn attach_tag_in_conn(
+pub(crate) fn attach_tag_in_conn(
     conn: &Connection,
     workspace_id: &str,
     capture_id: &str,

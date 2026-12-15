@@ -1,28 +1,40 @@
-import type {
-  AppearanceState,
-  Area,
-  CalendarProviderKind,
-  CalendarSourceConfig,
-  CaptureDetail,
-  CaptureFilter,
-  CaptureSummary,
-  DateGroup,
-  ExportedCaptureFiles,
-  GroupedArchiveView,
-  PolishOutputSummary,
-  PolishProfileSummary,
-  SearchHit,
-  SplitTranscriptBlocks,
-  TaskItem,
-  TranscriptBlock,
-  UpcomingCalendarEvent,
-  UpcomingCalendarSnapshot,
-  UpdateAppearanceInput,
-  UpsertCalendarSourceInput,
-  WordAnchor,
-  WorkbenchBootstrap,
-  WorkspaceExportReport,
-  WorkspaceSummary,
+import {
+  LINK_IN_PLACE_THRESHOLD_BYTES,
+  type AppearanceState,
+  type Area,
+  type AreaRetentionPolicy,
+  type CalendarProviderKind,
+  type CalendarSourceConfig,
+  type CaptureDetail,
+  type CaptureFilter,
+  type CaptureKind,
+  type CaptureSummary,
+  type DateGroup,
+  type ExportedCaptureFiles,
+  type GroupedArchiveView,
+  type IngestMediaRequest,
+  type IngestMediaResult,
+  type ManualCleanupMode,
+  type ManualCleanupOutcome,
+  type MediaProbeResult,
+  type MediaStorageKind,
+  type MediaType,
+  type PolishOutputSummary,
+  type PolishProfileSummary,
+  type ProbedAudioTrack,
+  type RetentionSweepReport,
+  type SearchHit,
+  type SplitTranscriptBlocks,
+  type TaskItem,
+  type TranscriptBlock,
+  type UpcomingCalendarEvent,
+  type UpcomingCalendarSnapshot,
+  type UpdateAppearanceInput,
+  type UpsertCalendarSourceInput,
+  type WordAnchor,
+  type WorkbenchBootstrap,
+  type WorkspaceExportReport,
+  type WorkspaceSummary,
 } from "../types";
 
 export interface VhIpcClient {
@@ -100,6 +112,21 @@ export interface VhIpcClient {
     eventIdOrTitle: string,
     subArea?: string | null
   ): Promise<CaptureDetail>;
+  getMediaStreamUrl(captureId: string): Promise<string | null>;
+  probeMediaFile(path: string): Promise<MediaProbeResult>;
+  ingestMediaFile(request: IngestMediaRequest): Promise<IngestMediaResult>;
+  listRetentionPolicies(workspaceId: string): Promise<AreaRetentionPolicy[]>;
+  updateRetentionPolicy(
+    workspaceId: string,
+    area: Area,
+    retainDays: number | null,
+    enabled: boolean
+  ): Promise<AreaRetentionPolicy>;
+  runRetentionSweep(workspaceId: string): Promise<RetentionSweepReport>;
+  manualCleanupCapture(
+    captureId: string,
+    mode: ManualCleanupMode
+  ): Promise<ManualCleanupOutcome>;
 }
 
 function isTauriRuntime(): boolean {
@@ -141,6 +168,19 @@ export function formatRecordedLabel(isoString: string, dateGroup: DateGroup): st
     "Dec",
   ];
   return `${monthNames[d.getUTCMonth()]} ${d.getUTCDate()}, ${hh}:${mm}`;
+}
+
+export function formatBytesLabel(bytes: number): string {
+  if (bytes >= 1024 * 1024 * 1024) {
+    return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+  }
+  if (bytes >= 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  if (bytes >= 1024) {
+    return `${Math.round(bytes / 1024)} KB`;
+  }
+  return `${bytes} B`;
 }
 
 // ============================================================================
@@ -296,6 +336,24 @@ function createTauriIpcClient(): VhIpcClient {
         eventIdOrTitle,
         subArea: subArea ?? null,
       }),
+    getMediaStreamUrl: (captureId) =>
+      call<string>("get_media_stream_url", { captureId }),
+    probeMediaFile: (path) => call<MediaProbeResult>("probe_media_file", { path }),
+    ingestMediaFile: (request) =>
+      call<IngestMediaResult>("ingest_media_file", { request }),
+    listRetentionPolicies: (workspaceId) =>
+      call<AreaRetentionPolicy[]>("list_retention_policies", { workspaceId }),
+    updateRetentionPolicy: (workspaceId, area, retainDays, enabled) =>
+      call<AreaRetentionPolicy>("update_retention_policy", {
+        workspaceId,
+        area,
+        retainDays,
+        enabled,
+      }),
+    runRetentionSweep: (workspaceId) =>
+      call<RetentionSweepReport>("run_retention_sweep", { workspaceId }),
+    manualCleanupCapture: (captureId, mode) =>
+      call<ManualCleanupOutcome>("manual_cleanup_capture", { captureId, mode }),
   };
 }
 
@@ -311,6 +369,12 @@ export interface MockCalendarFixtureEvent {
   suggestedSubArea?: string | null;
 }
 
+export interface MockMediaFixtureConfig {
+  fileSizeBytes?: number;
+  durationMs?: number;
+  audioTracks?: ProbedAudioTrack[];
+}
+
 export interface InMemoryVhStore extends VhIpcClient {
   reset(): void;
   simulateExternalThemeCssWrite(newCss: string): void;
@@ -320,6 +384,7 @@ export interface InMemoryVhStore extends VhIpcClient {
     endpointOrPath: string,
     events: MockCalendarFixtureEvent[]
   ): void;
+  registerMockMediaFixture(path: string, config: MockMediaFixtureConfig): void;
 }
 
 const DEFAULT_MATON_ENDPOINT =
@@ -461,11 +526,24 @@ function renderCaptureMarkdownInMemory(
   return lines.join("\n");
 }
 
+function defaultPoliciesForWorkspace(workspaceId: string): AreaRetentionPolicy[] {
+  const ts = "2026-12-15T10:00:00Z";
+  return [
+    { workspaceId, area: "Meetings", retainDays: 90, enabled: true, updatedAt: ts },
+    { workspaceId, area: "Conversations", retainDays: 60, enabled: true, updatedAt: ts },
+    { workspaceId, area: "Recordings", retainDays: 30, enabled: true, updatedAt: ts },
+    { workspaceId, area: "Journal", retainDays: null, enabled: true, updatedAt: ts },
+  ];
+}
+
 export function createInMemoryIpcClient(): InMemoryVhStore {
   let workspaces: WorkspaceSummary[] = [];
   let activeWorkspaceId = "ws-engineering";
   let captures: CaptureDetail[] = [];
   let polishProfiles: PolishProfileSummary[] = [];
+  let retentionByWorkspace = new Map<string, AreaRetentionPolicy[]>();
+  const mockMediaFixtures = new Map<string, MockMediaFixtureConfig>();
+  const mockSessionToken = "a1b2c3d4".repeat(8);
   let appearance: AppearanceState = {
     theme: "carbon",
     accent: "copper",
@@ -691,6 +769,11 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
         createdAt: "2026-12-15T10:05:00Z",
       },
     ];
+    retentionByWorkspace = new Map([
+      ["ws-engineering", defaultPoliciesForWorkspace("ws-engineering")],
+      ["ws-studio", defaultPoliciesForWorkspace("ws-studio")],
+    ]);
+    mockMediaFixtures.clear();
 
     captures = [
       {
@@ -1355,6 +1438,7 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
         createdAt: new Date().toISOString(),
       };
       workspaces.push(ws);
+      retentionByWorkspace.set(ws.id, defaultPoliciesForWorkspace(ws.id));
       activeWorkspaceId = ws.id;
       return structuredClone(ws);
     },
@@ -2169,7 +2253,364 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       recomputeWorkspaceCounts();
       return structuredClone(created);
     },
+    registerMockMediaFixture(path: string, config: MockMediaFixtureConfig) {
+      mockMediaFixtures.set(path.trim(), config);
+    },
+    getMediaStreamUrl: async (captureId: string) => {
+      const found = captures.find((c) => c.id === captureId);
+      if (!found || found.mediaStorageKind === "removed") {
+        return null;
+      }
+      return `http://127.0.0.1:49206/media/${mockSessionToken}/${captureId}`;
+    },
+    probeMediaFile: async (rawPath: string) => {
+      const trimmed = rawPath.trim();
+      if (!trimmed) {
+        throw new Error("Media file path cannot be empty");
+      }
+      const segments = trimmed.split(/[/\\]/);
+      const fileName = segments[segments.length - 1] || "capture.opus";
+      const dotIdx = fileName.lastIndexOf(".");
+      const extension =
+        dotIdx >= 0 ? fileName.slice(dotIdx + 1).toLowerCase() : "opus";
+      const mediaType: MediaType = ["mp4", "mkv", "webm", "mov"].includes(extension)
+        ? "video"
+        : "audio";
+      const mimeMap: Record<string, string> = {
+        opus: "audio/opus",
+        ogg: "audio/ogg",
+        wav: "audio/wav",
+        flac: "audio/flac",
+        mp3: "audio/mpeg",
+        mp4: "video/mp4",
+        mkv: "video/x-matroska",
+        webm: "video/webm",
+      };
+      const mimeType = mimeMap[extension] ?? "application/octet-stream";
+
+      const registered = mockMediaFixtures.get(trimmed);
+      const isDualByConvention =
+        extension === "mkv" || /dual|multitrack|obs/i.test(fileName);
+      const isLargeByConvention = /large|1080p|obs|4k|200mb/i.test(fileName);
+
+      const fileSizeBytes =
+        registered?.fileSizeBytes ??
+        (isLargeByConvention ? 148 * 1024 * 1024 : 18 * 1024 * 1024);
+      const durationMs = registered?.durationMs ?? 185_000;
+      const exceedsCopyThreshold = fileSizeBytes > LINK_IN_PLACE_THRESHOLD_BYTES;
+      const defaultStorageKind: MediaStorageKind = exceedsCopyThreshold
+        ? "linked"
+        : "managed";
+
+      const audioTracks: ProbedAudioTrack[] =
+        registered?.audioTracks ??
+        (isDualByConvention
+          ? [
+              {
+                streamIndex: 0,
+                trackId: 1,
+                codec: extension === "mp4" ? "aac" : "opus",
+                channels: 1,
+                sampleRateHz: 48_000,
+                label: "Mic",
+                suggestedRole: "mic",
+              },
+              {
+                streamIndex: 1,
+                trackId: 2,
+                codec: extension === "mp4" ? "aac" : "opus",
+                channels: 2,
+                sampleRateHz: 48_000,
+                label: "Desktop",
+                suggestedRole: "app",
+              },
+            ]
+          : [
+              {
+                streamIndex: 0,
+                trackId: 0,
+                codec: extension === "wav" ? "pcm" : extension,
+                channels: 1,
+                sampleRateHz: 48_000,
+                label: null,
+                suggestedRole: "mixed",
+              },
+            ]);
+
+      return structuredClone({
+        path: trimmed,
+        fileName,
+        extension,
+        fileSizeBytes,
+        mediaType,
+        mimeType,
+        durationMs,
+        audioTracks,
+        defaultStorageKind,
+        exceedsCopyThreshold,
+      });
+    },
+    ingestMediaFile: async (request: IngestMediaRequest) => {
+      const probe = await defaultProbeHelper(request.sourcePath);
+      const storageKind: MediaStorageKind =
+        request.storageKind ?? probe.defaultStorageKind;
+      const area: Area = request.area ?? "Unsorted";
+      const hasDual =
+        request.trackAssignments.some((a) => a.role === "mic") &&
+        request.trackAssignments.some((a) => a.role === "app");
+      const defaultKindByArea: CaptureKind =
+        area === "Meetings" || area === "Conversations"
+          ? "Capture-Meeting"
+          : "Capture-Single";
+      const captureKind: CaptureKind =
+        request.captureKind ?? (hasDual ? "Capture-Meeting" : defaultKindByArea);
+
+      const id = nextId("cap");
+      const stem = probe.fileName.replace(/\.[^.]+$/, "") || "Imported Capture";
+      const title =
+        request.title && request.title.trim() ? request.title.trim() : stem;
+      const storedPath =
+        storageKind === "managed"
+          ? `~/.local/share/voice-harness/media/${id}.${probe.extension}`
+          : probe.path;
+      const prefix =
+        storageKind === "managed" ? "Copied to Archive" : "Linked in-place";
+
+      const speakers =
+        captureKind === "Capture-Meeting" && hasDual
+          ? [
+              {
+                id: `${id}-spk-you`,
+                slotId: "spk-you",
+                name: "You (Mic)",
+                isSelf: true,
+                colorVar: "--spk-1",
+                talkMs: Math.floor(probe.durationMs * 0.5),
+                sharePct: 50,
+              },
+              {
+                id: `${id}-spk-app`,
+                slotId: "spk-app",
+                name: "App / Speakers",
+                isSelf: false,
+                colorVar: "--spk-2",
+                talkMs: probe.durationMs - Math.floor(probe.durationMs * 0.5),
+                sharePct: 50,
+              },
+            ]
+          : [];
+
+      const timelineSegments =
+        speakers.length === 2
+          ? [
+              {
+                speakerId: speakers[0].id,
+                startMs: 0,
+                endMs: Math.floor(probe.durationMs * 0.5),
+                startPct: 0,
+                widthPct: 50,
+              },
+              {
+                speakerId: speakers[1].id,
+                startMs: Math.floor(probe.durationMs * 0.5),
+                endMs: probe.durationMs,
+                startPct: 50,
+                widthPct: 50,
+              },
+            ]
+          : [];
+
+      const created: CaptureDetail = {
+        id,
+        workspaceId: request.workspaceId,
+        title,
+        captureKind,
+        area,
+        subArea: area === "Unsorted" ? null : request.subArea ?? null,
+        folder: request.folder ?? null,
+        pinned: request.pinned,
+        mediaType: probe.mediaType,
+        mediaStorageKind: storageKind,
+        mediaPath: storedPath,
+        sourceLabel: hasDual
+          ? `${prefix} · ${probe.fileName} (Dual-track)`
+          : `${prefix} · ${probe.fileName}`,
+        asrModel: "parakeet-ultra · Q8_0 (CPU)",
+        durationMs: probe.durationMs,
+        waveformPeaks20hz: [
+          96, 142, 188, 214, 172, 128, 164, 208, 232, 180, 134, 158, 198, 174, 120, 148,
+        ],
+        waveformChannels: hasDual ? 2 : 1,
+        suggestedDestination: null,
+        tags: request.tags
+          .map(normalizeTag)
+          .filter((t): t is string => t !== null),
+        recordedAt: request.recordedAt ?? "2026-12-15T16:15:00Z",
+        dateGroup: "Today",
+        speakers,
+        timelineSegments,
+        blocks: [
+          {
+            id: nextId("blk"),
+            captureId: id,
+            seq: 0,
+            startMs: 0,
+            endMs: probe.durationMs,
+            speakerId: speakers[0]?.id ?? null,
+            text: `Imported ${probe.fileName} with 16 kHz scratch WAV and 20 Hz waveform peaks.`,
+            editorNote: null,
+          },
+        ],
+        polishOutputs: [],
+        tasks: [],
+      };
+
+      captures.unshift(created);
+      recomputeWorkspaceCounts();
+
+      return structuredClone({
+        capture: created,
+        micScratchWavPath: `/tmp/vh-scratch/${id}_mic_16k.wav`,
+        appScratchWavPath: hasDual ? `/tmp/vh-scratch/${id}_app_16k.wav` : null,
+        usedFfmpegFallback: false,
+      });
+    },
+    listRetentionPolicies: async (workspaceId: string) => {
+      const existing =
+        retentionByWorkspace.get(workspaceId) ??
+        defaultPoliciesForWorkspace(workspaceId);
+      retentionByWorkspace.set(workspaceId, existing);
+      return structuredClone(existing);
+    },
+    updateRetentionPolicy: async (
+      workspaceId: string,
+      area: Area,
+      retainDays: number | null,
+      enabled: boolean
+    ) => {
+      const list =
+        retentionByWorkspace.get(workspaceId) ??
+        defaultPoliciesForWorkspace(workspaceId);
+      const updatedAt = "2026-12-15T16:20:00Z";
+      const next = list.map((p) =>
+        p.area === area ? { ...p, retainDays, enabled, updatedAt } : p
+      );
+      retentionByWorkspace.set(workspaceId, next);
+      const found = next.find((p) => p.area === area)!;
+      return structuredClone(found);
+    },
+    runRetentionSweep: async (workspaceId: string) => {
+      const policies =
+        retentionByWorkspace.get(workspaceId) ??
+        defaultPoliciesForWorkspace(workspaceId);
+      const nowMs = Date.parse("2026-12-15T16:00:00Z");
+      const cleanedCaptureIds: string[] = [];
+      let bytesReclaimed = 0;
+
+      for (const cap of captures) {
+        // CRITICAL DATA-SAFETY INVARIANT: Managed & unpinned ONLY — Linked files are immune
+        if (
+          cap.workspaceId !== workspaceId ||
+          cap.mediaStorageKind !== "managed" ||
+          cap.pinned ||
+          cap.area === "Unsorted"
+        ) {
+          continue;
+        }
+        const pol = policies.find((p) => p.area === cap.area);
+        if (!pol || !pol.enabled || pol.retainDays === null) {
+          continue;
+        }
+        const recMs = Date.parse(cap.recordedAt);
+        if (Number.isNaN(recMs)) continue;
+        const ageDays = (nowMs - recMs) / (1000 * 60 * 60 * 24);
+        if (ageDays >= pol.retainDays) {
+          cap.mediaStorageKind = "removed";
+          cap.mediaPath = null;
+          cleanedCaptureIds.push(cap.id);
+          bytesReclaimed += 12 * 1024 * 1024;
+        }
+      }
+
+      return {
+        workspaceId,
+        cleanedCaptureIds,
+        bytesReclaimed,
+      };
+    },
+    manualCleanupCapture: async (captureId: string, mode: ManualCleanupMode) => {
+      const idx = captures.findIndex((c) => c.id === captureId);
+      if (idx < 0) {
+        throw new Error(`Capture '${captureId}' not found`);
+      }
+      const found = captures[idx];
+      const wasManaged = found.mediaStorageKind === "managed";
+
+      if (mode === "keep_transcript_and_polish_only") {
+        found.mediaStorageKind = "removed";
+        found.mediaPath = null;
+        return structuredClone({
+          captureId,
+          mode,
+          capture: found,
+          deletedManagedMediaFile: wasManaged,
+        });
+      }
+
+      if (mode === "keep_media_only") {
+        found.blocks = [];
+        found.polishOutputs = [];
+        found.tasks = [];
+        found.speakers = [];
+        found.timelineSegments = [];
+        return structuredClone({
+          captureId,
+          mode,
+          capture: found,
+          deletedManagedMediaFile: false,
+        });
+      }
+
+      captures.splice(idx, 1);
+      recomputeWorkspaceCounts();
+      return {
+        captureId,
+        mode,
+        capture: null,
+        deletedManagedMediaFile: wasManaged,
+      };
+    },
   };
+
+  async function defaultProbeHelper(path: string): Promise<MediaProbeResult> {
+    const trimmed = path.trim();
+    const segments = trimmed.split(/[/\\]/);
+    const fileName = segments[segments.length - 1] || "capture.opus";
+    const dotIdx = fileName.lastIndexOf(".");
+    const extension =
+      dotIdx >= 0 ? fileName.slice(dotIdx + 1).toLowerCase() : "opus";
+    const mediaType: MediaType = ["mp4", "mkv", "webm", "mov"].includes(extension)
+      ? "video"
+      : "audio";
+    const registered = mockMediaFixtures.get(trimmed);
+    const isLarge = /large|1080p|obs|4k|200mb/i.test(fileName);
+    const fileSizeBytes =
+      registered?.fileSizeBytes ?? (isLarge ? 148 * 1024 * 1024 : 18 * 1024 * 1024);
+    const durationMs = registered?.durationMs ?? 185_000;
+    const exceedsCopyThreshold = fileSizeBytes > LINK_IN_PLACE_THRESHOLD_BYTES;
+    return {
+      path: trimmed,
+      fileName,
+      extension,
+      fileSizeBytes,
+      mediaType,
+      mimeType: mediaType === "video" ? "video/mp4" : "audio/opus",
+      durationMs,
+      audioTracks: registered?.audioTracks ?? [],
+      defaultStorageKind: exceedsCopyThreshold ? "linked" : "managed",
+      exceedsCopyThreshold,
+    };
+  }
 }
 
 export const defaultInMemoryIpc = createInMemoryIpcClient();

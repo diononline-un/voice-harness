@@ -5,6 +5,7 @@ import {
   PRIMARY_AREAS,
   type Area,
   type CaptureDetail,
+  type ManualCleanupMode,
   type PolishProfileSummary,
 } from "../types";
 import { Icon } from "./Icons";
@@ -13,6 +14,7 @@ import { TranscriptSurface } from "./TranscriptSurface";
 
 export interface CenterCapturePaneProps {
   capture: CaptureDetail | null;
+  mediaStreamUrl?: string | null;
   currentTimeMs: number;
   isPlaying: boolean;
   isPolishing: boolean;
@@ -44,10 +46,12 @@ export interface CenterCapturePaneProps {
   onUpsertEditorNote: (blockId: string, text: string) => Promise<void> | void;
   onDeleteEditorNote: (blockId: string) => Promise<void> | void;
   onRunPolish: (profileId: string) => void;
+  onManualCleanup?: (mode: ManualCleanupMode) => void;
 }
 
 export function CenterCapturePane({
   capture,
+  mediaStreamUrl = null,
   currentTimeMs,
   isPlaying,
   isPolishing,
@@ -66,6 +70,7 @@ export function CenterCapturePane({
   onUpsertEditorNote,
   onDeleteEditorNote,
   onRunPolish,
+  onManualCleanup,
 }: CenterCapturePaneProps): React.ReactElement {
   const [activeLensId, setActiveLensId] = useState<string>("transcript");
   const [showPolishPicker, setShowPolishPicker] = useState(false);
@@ -290,6 +295,7 @@ export function CenterCapturePane({
 
         <PlayerWaveform
           capture={activeCapture}
+          mediaStreamUrl={mediaStreamUrl}
           currentTimeMs={currentTimeMs}
           isPlaying={isPlaying}
           onTogglePlay={onTogglePlay}
@@ -299,6 +305,7 @@ export function CenterCapturePane({
           onToggleSpeakerFilter={(spkId) =>
             setSpeakerFilterId((prev) => (prev === spkId ? null : spkId))
           }
+          onManualCleanup={onManualCleanup}
         />
 
         <div

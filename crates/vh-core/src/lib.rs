@@ -1,7 +1,10 @@
 pub mod calendar;
 pub mod error;
 pub mod export;
+pub mod http_range;
+pub mod media;
 pub mod models;
+pub mod retention;
 pub mod search;
 pub mod seed;
 pub mod service;

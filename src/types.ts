@@ -148,9 +148,92 @@ export interface PolishProfileSummary {
   name: string;
   description: string;
   modelFitTier: string;
+  modelFitBadge?: string;
+  systemPrompt?: string;
   defaultProvider: string;
   defaultModel: string;
   isBuiltin: boolean;
+}
+
+export type LlmWireProtocol =
+  | "anthropic_messages"
+  | "open_ai_compatible"
+  | "google_gemini";
+
+export interface LocalEndpointQuickPreset {
+  id: string;
+  label: string;
+  baseUrl: string;
+  defaultModel: string;
+}
+
+export interface LlmProviderStatus {
+  id: string;
+  label: string;
+  group: string;
+  protocol: LlmWireProtocol;
+  baseUrl: string;
+  defaultBaseUrl: string;
+  selectedModel: string;
+  defaultModel: string;
+  recommendedModels: string[];
+  requiresApiKey: boolean;
+  hasApiKey: boolean;
+  localQuickPresets: LocalEndpointQuickPreset[];
+}
+
+export interface ConfigureLlmProviderInput {
+  providerId: string;
+  baseUrl?: string | null;
+  selectedModel?: string | null;
+  setAsActive?: boolean | null;
+}
+
+export interface LlmSettingsSnapshot {
+  providers: LlmProviderStatus[];
+  activeProviderId: string | null;
+  activeModel: string | null;
+  keyringBackend: string;
+}
+
+export interface CreatePolishProfileInput {
+  workspaceId?: string | null;
+  name: string;
+  description: string;
+  systemPrompt: string;
+  modelFitTier: string;
+  defaultProvider: string;
+  defaultModel: string;
+}
+
+export interface UpdatePolishProfileInput {
+  id: string;
+  name?: string | null;
+  description?: string | null;
+  systemPrompt?: string | null;
+  modelFitTier?: string | null;
+  defaultProvider?: string | null;
+  defaultModel?: string | null;
+}
+
+export interface RunPolishRequest {
+  captureId: string;
+  profileId: string;
+  providerOverride?: string | null;
+  modelOverride?: string | null;
+}
+
+export interface ExtractedPolishTask {
+  text: string;
+  owner: string | null;
+  sourceMs: number;
+}
+
+export interface RunPolishResult {
+  output: PolishOutputSummary;
+  addedTasks: TaskItem[];
+  deduplicatedTaskCount: number;
+  sessionPolishTokens: number;
 }
 
 export interface PolishOutputSummary {

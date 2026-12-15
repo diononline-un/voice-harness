@@ -359,6 +359,10 @@ pub struct PolishProfileSummary {
     pub name: String,
     pub description: String,
     pub model_fit_tier: String,
+    #[serde(default)]
+    pub model_fit_badge: String,
+    #[serde(default)]
+    pub system_prompt: String,
     pub default_provider: String,
     pub default_model: String,
     pub is_builtin: bool,

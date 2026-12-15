@@ -8,11 +8,15 @@ use vh_core::calendar::{
 };
 use vh_core::export::{ExportedCaptureFiles, WorkspaceExportReport};
 use vh_core::http_range::BackgroundMediaServer;
+use vh_core::llm::{ConfigureLlmProviderInput, LlmProviderStatus, LlmSettingsSnapshot};
 use vh_core::media::{IngestMediaRequest, IngestMediaResult, MediaProbeResult};
 use vh_core::models::{
     AppearanceState, Area, CaptureDetail, CaptureFilter, GroupedArchiveView, NewCaptureInput,
-    PolishOutputSummary, TaskItem, TranscriptBlock, UpdateAppearanceInput, WorkbenchBootstrap,
-    WorkspaceSummary,
+    PolishOutputSummary, PolishProfileSummary, TaskItem, TranscriptBlock, UpdateAppearanceInput,
+    WorkbenchBootstrap, WorkspaceSummary,
+};
+use vh_core::polish::{
+    CreatePolishProfileInput, RunPolishRequest, RunPolishResult, UpdatePolishProfileInput,
 };
 use vh_core::retention::{
     AreaRetentionPolicy, ManualCleanupMode, ManualCleanupOutcome, RetentionSweepReport,
@@ -512,3 +516,96 @@ pub fn manual_cleanup_capture(
         .manual_cleanup_capture(&capture_id, mode, Utc::now())
         .map_err(map_err)
 }
+
+#[tauri::command]
+pub fn list_llm_providers(state: State<'_, AppState>) -> Result<LlmSettingsSnapshot, String> {
+    state.service.list_llm_providers().map_err(map_err)
+}
+
+#[tauri::command]
+pub fn configure_llm_provider(
+    state: State<'_, AppState>,
+    input: ConfigureLlmProviderInput,
+) -> Result<LlmProviderStatus, String> {
+    state
+        .service
+        .configure_llm_provider(input)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn set_llm_provider_api_key(
+    state: State<'_, AppState>,
+    provider_id: String,
+    api_key: String,
+) -> Result<bool, String> {
+    state
+        .service
+        .set_llm_provider_api_key(&provider_id, &api_key)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn clear_llm_provider_api_key(
+    state: State<'_, AppState>,
+    provider_id: String,
+) -> Result<bool, String> {
+    state
+        .service
+        .clear_llm_provider_api_key(&provider_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn list_polish_profiles(
+    state: State<'_, AppState>,
+    workspace_id: Option<String>,
+) -> Result<Vec<PolishProfileSummary>, String> {
+    state
+        .service
+        .list_polish_profiles(workspace_id.as_deref())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn create_polish_profile(
+    state: State<'_, AppState>,
+    input: CreatePolishProfileInput,
+) -> Result<PolishProfileSummary, String> {
+    state
+        .service
+        .create_polish_profile(input, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn update_polish_profile(
+    state: State<'_, AppState>,
+    input: UpdatePolishProfileInput,
+) -> Result<PolishProfileSummary, String> {
+    state.service.update_polish_profile(input).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn delete_polish_profile(
+    state: State<'_, AppState>,
+    profile_id: String,
+) -> Result<(), String> {
+    state
+        .service
+        .delete_polish_profile(&profile_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn run_polish_profile(
+    state: State<'_, AppState>,
+    request: RunPolishRequest,
+) -> Result<RunPolishResult, String> {
+    state
+        .service
+        .run_polish_profile(request, Utc::now())
+        .await
+        .map_err(map_err)
+}
+

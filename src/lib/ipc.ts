@@ -9,11 +9,16 @@ import {
   type CaptureFilter,
   type CaptureKind,
   type CaptureSummary,
+  type ConfigureLlmProviderInput,
+  type CreatePolishProfileInput,
   type DateGroup,
   type ExportedCaptureFiles,
+  type ExtractedPolishTask,
   type GroupedArchiveView,
   type IngestMediaRequest,
   type IngestMediaResult,
+  type LlmProviderStatus,
+  type LlmSettingsSnapshot,
   type ManualCleanupMode,
   type ManualCleanupOutcome,
   type MediaProbeResult,
@@ -23,6 +28,8 @@ import {
   type PolishProfileSummary,
   type ProbedAudioTrack,
   type RetentionSweepReport,
+  type RunPolishRequest,
+  type RunPolishResult,
   type SearchHit,
   type SplitTranscriptBlocks,
   type TaskItem,
@@ -30,6 +37,7 @@ import {
   type UpcomingCalendarEvent,
   type UpcomingCalendarSnapshot,
   type UpdateAppearanceInput,
+  type UpdatePolishProfileInput,
   type UpsertCalendarSourceInput,
   type WordAnchor,
   type WorkbenchBootstrap,
@@ -127,6 +135,21 @@ export interface VhIpcClient {
     captureId: string,
     mode: ManualCleanupMode
   ): Promise<ManualCleanupOutcome>;
+  listLlmProviders(): Promise<LlmSettingsSnapshot>;
+  configureLlmProvider(
+    input: ConfigureLlmProviderInput
+  ): Promise<LlmProviderStatus>;
+  setLlmProviderApiKey(providerId: string, apiKey: string): Promise<boolean>;
+  clearLlmProviderApiKey(providerId: string): Promise<boolean>;
+  listPolishProfiles(workspaceId?: string | null): Promise<PolishProfileSummary[]>;
+  createPolishProfile(
+    input: CreatePolishProfileInput
+  ): Promise<PolishProfileSummary>;
+  updatePolishProfile(
+    input: UpdatePolishProfileInput
+  ): Promise<PolishProfileSummary>;
+  deletePolishProfile(profileId: string): Promise<void>;
+  runPolishProfile(request: RunPolishRequest): Promise<RunPolishResult>;
 }
 
 function isTauriRuntime(): boolean {
@@ -354,6 +377,25 @@ function createTauriIpcClient(): VhIpcClient {
       call<RetentionSweepReport>("run_retention_sweep", { workspaceId }),
     manualCleanupCapture: (captureId, mode) =>
       call<ManualCleanupOutcome>("manual_cleanup_capture", { captureId, mode }),
+    listLlmProviders: () => call<LlmSettingsSnapshot>("list_llm_providers"),
+    configureLlmProvider: (input) =>
+      call<LlmProviderStatus>("configure_llm_provider", { input }),
+    setLlmProviderApiKey: (providerId, apiKey) =>
+      call<boolean>("set_llm_provider_api_key", { providerId, apiKey }),
+    clearLlmProviderApiKey: (providerId) =>
+      call<boolean>("clear_llm_provider_api_key", { providerId }),
+    listPolishProfiles: (workspaceId) =>
+      call<PolishProfileSummary[]>("list_polish_profiles", {
+        workspaceId: workspaceId ?? null,
+      }),
+    createPolishProfile: (input) =>
+      call<PolishProfileSummary>("create_polish_profile", { input }),
+    updatePolishProfile: (input) =>
+      call<PolishProfileSummary>("update_polish_profile", { input }),
+    deletePolishProfile: (profileId) =>
+      call<void>("delete_polish_profile", { profileId }),
+    runPolishProfile: (request) =>
+      call<RunPolishResult>("run_polish_profile", { request }),
   };
 }
 
@@ -375,6 +417,21 @@ export interface MockMediaFixtureConfig {
   audioTracks?: ProbedAudioTrack[];
 }
 
+export interface MockLlmResponseFixture {
+  summary: string;
+  contentMd: string;
+  tasks?: ExtractedPolishTask[];
+  tokensUsed?: number;
+}
+
+export interface RecordedPolishPromptCall {
+  captureId: string;
+  profileId: string;
+  providerId: string;
+  model: string;
+  userPrompt: string;
+}
+
 export interface InMemoryVhStore extends VhIpcClient {
   reset(): void;
   simulateExternalThemeCssWrite(newCss: string): void;
@@ -385,6 +442,8 @@ export interface InMemoryVhStore extends VhIpcClient {
     events: MockCalendarFixtureEvent[]
   ): void;
   registerMockMediaFixture(path: string, config: MockMediaFixtureConfig): void;
+  enqueueMockLlmResponse(fixture: MockLlmResponseFixture): void;
+  getRecordedPolishPrompts(): RecordedPolishPromptCall[];
 }
 
 const DEFAULT_MATON_ENDPOINT =
@@ -553,6 +612,12 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
     themeCssPath: "~/.config/voice-harness/theme.css",
   };
   let matonApiKeySecret: string | null = null;
+  let llmProviders: LlmProviderStatus[] = [];
+  const llmApiKeys = new Map<string, string>();
+  let activePolishProviderId: string | null = null;
+  let activePolishModel: string | null = null;
+  const mockLlmQueue: MockLlmResponseFixture[] = [];
+  const recordedPolishPrompts: RecordedPolishPromptCall[] = [];
   let calendarOffline = false;
   let calendarSources: CalendarSourceConfig[] = [];
   let calendarCacheByWorkspace = new Map<string, UpcomingCalendarEvent[]>();
@@ -714,13 +779,192 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       themeCssPath: "~/.config/voice-harness/theme.css",
     };
 
+    llmApiKeys.clear();
+    activePolishProviderId = null;
+    activePolishModel = null;
+    mockLlmQueue.length = 0;
+    recordedPolishPrompts.length = 0;
+    llmProviders = [
+      {
+        id: "anthropic",
+        label: "Anthropic",
+        group: "Big 3",
+        protocol: "anthropic_messages",
+        baseUrl: "https://api.anthropic.com",
+        defaultBaseUrl: "https://api.anthropic.com",
+        selectedModel: "claude-sonnet-4-5",
+        defaultModel: "claude-sonnet-4-5",
+        recommendedModels: ["claude-sonnet-4-5", "claude-haiku-4-5"],
+        requiresApiKey: true,
+        hasApiKey: false,
+        localQuickPresets: [],
+      },
+      {
+        id: "openai",
+        label: "OpenAI",
+        group: "Big 3",
+        protocol: "open_ai_compatible",
+        baseUrl: "https://api.openai.com/v1",
+        defaultBaseUrl: "https://api.openai.com/v1",
+        selectedModel: "gpt-4.1-mini",
+        defaultModel: "gpt-4.1-mini",
+        recommendedModels: ["gpt-4.1-mini", "gpt-4.1"],
+        requiresApiKey: true,
+        hasApiKey: false,
+        localQuickPresets: [],
+      },
+      {
+        id: "gemini",
+        label: "Google Gemini",
+        group: "Big 3",
+        protocol: "google_gemini",
+        baseUrl: "https://generativelanguage.googleapis.com",
+        defaultBaseUrl: "https://generativelanguage.googleapis.com",
+        selectedModel: "gemini-2.5-flash",
+        defaultModel: "gemini-2.5-flash",
+        recommendedModels: ["gemini-2.5-flash", "gemini-2.5-pro"],
+        requiresApiKey: true,
+        hasApiKey: false,
+        localQuickPresets: [],
+      },
+      {
+        id: "openrouter",
+        label: "OpenRouter",
+        group: "Aggregator",
+        protocol: "open_ai_compatible",
+        baseUrl: "https://openrouter.ai/api/v1",
+        defaultBaseUrl: "https://openrouter.ai/api/v1",
+        selectedModel: "deepseek/deepseek-chat-v3-0324",
+        defaultModel: "deepseek/deepseek-chat-v3-0324",
+        recommendedModels: [
+          "deepseek/deepseek-chat-v3-0324",
+          "anthropic/claude-sonnet-4.5",
+          "google/gemini-2.5-flash",
+        ],
+        requiresApiKey: true,
+        hasApiKey: false,
+        localQuickPresets: [],
+      },
+      {
+        id: "deepseek",
+        label: "DeepSeek",
+        group: "Chinese Models",
+        protocol: "open_ai_compatible",
+        baseUrl: "https://api.deepseek.com/v1",
+        defaultBaseUrl: "https://api.deepseek.com/v1",
+        selectedModel: "deepseek-chat",
+        defaultModel: "deepseek-chat",
+        recommendedModels: ["deepseek-chat", "deepseek-reasoner"],
+        requiresApiKey: true,
+        hasApiKey: false,
+        localQuickPresets: [],
+      },
+      {
+        id: "qwen",
+        label: "Qwen / DashScope",
+        group: "Chinese Models",
+        protocol: "open_ai_compatible",
+        baseUrl: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+        defaultBaseUrl: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+        selectedModel: "qwen-plus",
+        defaultModel: "qwen-plus",
+        recommendedModels: ["qwen-plus", "qwen3-8b"],
+        requiresApiKey: true,
+        hasApiKey: false,
+        localQuickPresets: [],
+      },
+      {
+        id: "kimi",
+        label: "Moonshot / Kimi",
+        group: "Chinese Models",
+        protocol: "open_ai_compatible",
+        baseUrl: "https://api.moonshot.ai/v1",
+        defaultBaseUrl: "https://api.moonshot.ai/v1",
+        selectedModel: "kimi-k2",
+        defaultModel: "kimi-k2",
+        recommendedModels: ["kimi-k2", "moonshot-v1-32k"],
+        requiresApiKey: true,
+        hasApiKey: false,
+        localQuickPresets: [],
+      },
+      {
+        id: "glm",
+        label: "Zhipu / GLM",
+        group: "Chinese Models",
+        protocol: "open_ai_compatible",
+        baseUrl: "https://open.bigmodel.cn/api/paas/v4",
+        defaultBaseUrl: "https://open.bigmodel.cn/api/paas/v4",
+        selectedModel: "glm-4.5",
+        defaultModel: "glm-4.5",
+        recommendedModels: ["glm-4.5", "glm-4-flash"],
+        requiresApiKey: true,
+        hasApiKey: false,
+        localQuickPresets: [],
+      },
+      {
+        id: "minimax",
+        label: "MiniMax",
+        group: "Chinese Models",
+        protocol: "open_ai_compatible",
+        baseUrl: "https://api.minimax.io/v1",
+        defaultBaseUrl: "https://api.minimax.io/v1",
+        selectedModel: "MiniMax-Text-01",
+        defaultModel: "MiniMax-Text-01",
+        recommendedModels: ["MiniMax-Text-01"],
+        requiresApiKey: true,
+        hasApiKey: false,
+        localQuickPresets: [],
+      },
+      {
+        id: "local_openai",
+        label: "Local OpenAI-compatible",
+        group: "Local",
+        protocol: "open_ai_compatible",
+        baseUrl: "http://127.0.0.1:11434/v1",
+        defaultBaseUrl: "http://127.0.0.1:11434/v1",
+        selectedModel: "qwen3:8b",
+        defaultModel: "qwen3:8b",
+        recommendedModels: [
+          "qwen3:8b",
+          "llama3.1:8b",
+          "local-gguf",
+          "Qwen/Qwen3-8B",
+        ],
+        requiresApiKey: false,
+        hasApiKey: false,
+        localQuickPresets: [
+          {
+            id: "ollama",
+            label: "Ollama",
+            baseUrl: "http://127.0.0.1:11434/v1",
+            defaultModel: "qwen3:8b",
+          },
+          {
+            id: "llama_server",
+            label: "llama-server",
+            baseUrl: "http://127.0.0.1:8080/v1",
+            defaultModel: "local-gguf",
+          },
+          {
+            id: "vllm",
+            label: "vLLM",
+            baseUrl: "http://127.0.0.1:8000/v1",
+            defaultModel: "Qwen/Qwen3-8B",
+          },
+        ],
+      },
+    ];
+
     polishProfiles = [
       {
         id: "prof-meeting-distill",
         name: "Meeting Distill & Tasks",
         description: "Structured decisions, concise summary, and timestamp-linked tasks",
         modelFitTier: "small_friendly",
-        defaultProvider: "openai_compat",
+        modelFitBadge: "Small-Model Friendly · DeepSeek V3 / Gemini Flash / Qwen 8B",
+        systemPrompt:
+          "Distill spoken blocks into structured decisions, concise summary, and timestamp-linked tasks while honoring Editor Notes.",
+        defaultProvider: "deepseek",
         defaultModel: "deepseek-chat",
         isBuiltin: true,
       },
@@ -729,7 +973,10 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
         name: "Clean Monologue",
         description: "Readable prose paragraphs preserving spoken intent and nuance",
         modelFitTier: "small_friendly",
-        defaultProvider: "openai_compat",
+        modelFitBadge: "Small-Model Friendly · DeepSeek V3 / Gemini Flash / Qwen 8B",
+        systemPrompt:
+          "Transform spoken monologue into clear prose paragraphs while preserving voice and honoring Editor Notes.",
+        defaultProvider: "qwen",
         defaultModel: "qwen3-8b",
         isBuiltin: true,
       },
@@ -738,6 +985,9 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
         name: "Technical ADR / Spec Draft",
         description: "Context, considered options, and architectural decision record",
         modelFitTier: "deep_reasoning",
+        modelFitBadge: "Deep Reasoning · Claude Sonnet / DeepSeek R1",
+        systemPrompt:
+          "Draft a structured Technical Architecture Decision Record grounded in the Transcript and Editor Notes.",
         defaultProvider: "anthropic",
         defaultModel: "claude-sonnet-4-5",
         isBuiltin: true,
@@ -747,7 +997,10 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
         name: "Journal Reflection",
         description: "Calm synthesis of recurring themes and open questions",
         modelFitTier: "small_friendly",
-        defaultProvider: "openai_compat",
+        modelFitBadge: "Small-Model Friendly · DeepSeek V3 / Gemini Flash / Local 8B",
+        systemPrompt:
+          "Synthesize recurring themes and open questions from a personal voice journal entry.",
+        defaultProvider: "gemini",
         defaultModel: "gemini-2.5-flash",
         isBuiltin: true,
       },
@@ -2579,6 +2832,347 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
         capture: null,
         deletedManagedMediaFile: wasManaged,
       };
+    },
+    enqueueMockLlmResponse(fixture: MockLlmResponseFixture) {
+      mockLlmQueue.push(structuredClone(fixture));
+    },
+    getRecordedPolishPrompts() {
+      return structuredClone(recordedPolishPrompts);
+    },
+    listLlmProviders: async () => {
+      const synced = llmProviders.map((p) => ({
+        ...p,
+        hasApiKey: llmApiKeys.has(p.id),
+      }));
+      return structuredClone({
+        providers: synced,
+        activeProviderId: activePolishProviderId,
+        activeModel: activePolishModel,
+        keyringBackend: "session_memory",
+      });
+    },
+    configureLlmProvider: async (input: ConfigureLlmProviderInput) => {
+      const target = llmProviders.find((p) => p.id === input.providerId);
+      if (!target) {
+        throw new Error(`Unsupported LLM provider '${input.providerId}'`);
+      }
+      if (input.baseUrl !== undefined) {
+        const trimmed = (input.baseUrl ?? "").trim();
+        target.baseUrl = trimmed || target.defaultBaseUrl;
+      }
+      if (input.selectedModel !== undefined) {
+        const trimmed = (input.selectedModel ?? "").trim();
+        target.selectedModel = trimmed || target.defaultModel;
+      }
+      if (input.setAsActive === true) {
+        activePolishProviderId = target.id;
+        activePolishModel = target.selectedModel;
+      } else if (
+        input.setAsActive === false &&
+        activePolishProviderId === target.id
+      ) {
+        activePolishProviderId = null;
+        activePolishModel = null;
+      } else if (activePolishProviderId === target.id) {
+        activePolishModel = target.selectedModel;
+      }
+      target.hasApiKey = llmApiKeys.has(target.id);
+      return structuredClone(target);
+    },
+    setLlmProviderApiKey: async (providerId: string, apiKey: string) => {
+      const trimmed = apiKey.trim();
+      if (!trimmed) {
+        throw new Error("Provider API key cannot be empty");
+      }
+      llmApiKeys.set(providerId, trimmed);
+      const target = llmProviders.find((p) => p.id === providerId);
+      if (target) target.hasApiKey = true;
+      return true;
+    },
+    clearLlmProviderApiKey: async (providerId: string) => {
+      llmApiKeys.delete(providerId);
+      const target = llmProviders.find((p) => p.id === providerId);
+      if (target) target.hasApiKey = false;
+      return false;
+    },
+    listPolishProfiles: async () => structuredClone(polishProfiles),
+    createPolishProfile: async (input: CreatePolishProfileInput) => {
+      const name = input.name.trim();
+      if (!name) {
+        throw new Error("Polish Profile name cannot be empty");
+      }
+      const tier =
+        input.modelFitTier === "deep_reasoning"
+          ? "deep_reasoning"
+          : "small_friendly";
+      const badge =
+        tier === "deep_reasoning"
+          ? "Deep Reasoning · Claude Sonnet / DeepSeek R1"
+          : "Small-Model Friendly · DeepSeek V3 / Gemini Flash / Qwen 8B";
+      const created: PolishProfileSummary = {
+        id: nextId("prof-custom"),
+        name,
+        description: input.description.trim(),
+        systemPrompt:
+          input.systemPrompt.trim() ||
+          `Apply ${name} while honoring block Editor Notes.`,
+        modelFitTier: tier,
+        modelFitBadge: badge,
+        defaultProvider: input.defaultProvider || "deepseek",
+        defaultModel: input.defaultModel.trim() || "deepseek-chat",
+        isBuiltin: false,
+      };
+      polishProfiles.push(created);
+      return structuredClone(created);
+    },
+    updatePolishProfile: async (input: UpdatePolishProfileInput) => {
+      const target = polishProfiles.find((p) => p.id === input.id);
+      if (!target) {
+        throw new Error(`Polish Profile '${input.id}' not found`);
+      }
+      if (input.name !== undefined && input.name !== null) {
+        const trimmed = input.name.trim();
+        if (!trimmed) throw new Error("Polish Profile name cannot be empty");
+        if (target.isBuiltin && trimmed !== target.name) {
+          throw new Error("Built-in Polish Profile names cannot be renamed");
+        }
+        target.name = trimmed;
+      }
+      if (input.description !== undefined && input.description !== null) {
+        target.description = input.description.trim();
+      }
+      if (input.systemPrompt !== undefined && input.systemPrompt !== null) {
+        const trimmed = input.systemPrompt.trim();
+        if (trimmed) target.systemPrompt = trimmed;
+      }
+      if (input.modelFitTier !== undefined && input.modelFitTier !== null) {
+        target.modelFitTier = input.modelFitTier;
+        target.modelFitBadge =
+          target.id === "prof-journal-reflection"
+            ? "Small-Model Friendly · DeepSeek V3 / Gemini Flash / Local 8B"
+            : input.modelFitTier === "deep_reasoning"
+              ? "Deep Reasoning · Claude Sonnet / DeepSeek R1"
+              : "Small-Model Friendly · DeepSeek V3 / Gemini Flash / Qwen 8B";
+      }
+      if (input.defaultProvider !== undefined && input.defaultProvider !== null) {
+        target.defaultProvider = input.defaultProvider;
+      }
+      if (input.defaultModel !== undefined && input.defaultModel !== null) {
+        const trimmed = input.defaultModel.trim();
+        if (trimmed) target.defaultModel = trimmed;
+      }
+      return structuredClone(target);
+    },
+    deletePolishProfile: async (profileId: string) => {
+      const target = polishProfiles.find((p) => p.id === profileId);
+      if (!target) {
+        throw new Error(`Polish Profile '${profileId}' not found`);
+      }
+      if (target.isBuiltin) {
+        throw new Error("Built-in Polish Profiles cannot be deleted");
+      }
+      polishProfiles = polishProfiles.filter((p) => p.id !== profileId);
+    },
+    runPolishProfile: async (request: RunPolishRequest) => {
+      const found = captures.find((c) => c.id === request.captureId);
+      if (!found) {
+        throw new Error(`Capture '${request.captureId}' not found`);
+      }
+      const profile =
+        polishProfiles.find((p) => p.id === request.profileId) ??
+        polishProfiles[0];
+
+      const explicitOverride = request.providerOverride?.trim() || null;
+      let resolvedProvider = "offline_local";
+      let resolvedModel = "offline-synthesizer";
+
+      if (explicitOverride) {
+        if (explicitOverride === "offline_local") {
+          resolvedProvider = "offline_local";
+          resolvedModel = "offline-synthesizer";
+        } else {
+          const prov = llmProviders.find((p) => p.id === explicitOverride);
+          if (!prov) {
+            throw new Error(`Unsupported LLM provider '${explicitOverride}'`);
+          }
+          if (prov.requiresApiKey && !llmApiKeys.has(prov.id)) {
+            throw new Error(
+              `No API key connected for ${prov.label}. Open Providers & keys to connect your key in the system keyring`
+            );
+          }
+          resolvedProvider = prov.id;
+          resolvedModel = request.modelOverride?.trim() || prov.selectedModel;
+        }
+      } else if (activePolishProviderId) {
+        if (activePolishProviderId === "offline_local") {
+          resolvedProvider = "offline_local";
+          resolvedModel = "offline-synthesizer";
+        } else {
+          const prov = llmProviders.find((p) => p.id === activePolishProviderId);
+          if (prov) {
+            if (prov.requiresApiKey && !llmApiKeys.has(prov.id)) {
+              throw new Error(
+                `No API key connected for ${prov.label}. Open Providers & keys to connect your key in the system keyring`
+              );
+            }
+            resolvedProvider = prov.id;
+            resolvedModel =
+              request.modelOverride?.trim() ||
+              activePolishModel ||
+              prov.selectedModel;
+          }
+        }
+      } else {
+        const profProv = llmProviders.find(
+          (p) => p.id === profile.defaultProvider
+        );
+        if (profProv && (!profProv.requiresApiKey || llmApiKeys.has(profProv.id))) {
+          resolvedProvider = profProv.id;
+          resolvedModel =
+            request.modelOverride?.trim() || profile.defaultModel;
+        }
+      }
+
+      const noteLines = found.blocks
+        .filter((b) => b.editorNote && b.editorNote.trim().length > 0)
+        .map(
+          (b) =>
+            `- [${formatDurationMs(b.startMs)} / start_ms=${b.startMs}]: ${b.editorNote!.trim()}`
+        );
+      const transcriptLines = found.blocks.map(
+        (b) => `[${formatDurationMs(b.startMs)} / start_ms=${b.startMs}] ${b.text}`
+      );
+      const userPrompt = [
+        `CAPTURE METADATA:\n- Title: ${found.title}`,
+        `AUTHORITATIVE USER EDITOR NOTES (HIGH PRIORITY INTENT):\n${
+          noteLines.length > 0 ? noteLines.join("\n") : "(None attached)"
+        }`,
+        `SPOKEN TRANSCRIPT (HISTORICAL SOURCE OF TRUTH):\n${transcriptLines.join("\n")}`,
+      ].join("\n\n");
+
+      recordedPolishPrompts.push({
+        captureId: found.id,
+        profileId: profile.id,
+        providerId: resolvedProvider,
+        model: resolvedModel,
+        userPrompt,
+      });
+
+      const nextVersion =
+        found.polishOutputs.reduce(
+          (maxV, p) => Math.max(maxV, p.versionNum),
+          0
+        ) + 1;
+
+      const queued = mockLlmQueue.shift();
+      let summary: string;
+      let contentMd: string;
+      let candidateTasks: ExtractedPolishTask[] = [];
+      let tokensUsed: number;
+
+      if (queued) {
+        summary = queued.summary;
+        contentMd = queued.contentMd;
+        candidateTasks = queued.tasks ?? [];
+        tokensUsed = queued.tokensUsed ?? 640;
+      } else {
+        const bullets: string[] = [
+          `- Evaluated ${found.blocks.length} source time blocks in ${found.title}.`,
+        ];
+        for (const blk of found.blocks) {
+          if (blk.editorNote && blk.editorNote.trim()) {
+            const cleanNote = blk.editorNote.trim();
+            bullets.push(
+              `- Incorporated Editor Note at ${formatDurationMs(blk.startMs)}: ${cleanNote}`
+            );
+            const actionMatch = cleanNote.match(/^(?:TODO|Task|Action):\s*(.+)$/i);
+            if (actionMatch && actionMatch[1].trim()) {
+              candidateTasks.push({
+                text: actionMatch[1].trim(),
+                owner: null,
+                sourceMs: blk.startMs,
+              });
+            }
+          }
+        }
+        bullets.push(
+          `- Stored as sibling tab ${profile.name} · v${nextVersion} alongside Transcript.`
+        );
+        summary = `Non-destructive ${profile.name} (v${nextVersion}) synthesized from ${found.blocks.length} time-aligned ${found.captureKind} blocks. The spoken Transcript remains untouched.`;
+        contentMd = bullets.join("\n");
+        tokensUsed = 520 + noteLines.length * 90;
+      }
+
+      const out: PolishOutputSummary = {
+        id: nextId("po"),
+        captureId: found.id,
+        profileId: profile.id,
+        profileName: profile.name,
+        versionNum: nextVersion,
+        provider: resolvedProvider,
+        model: resolvedModel,
+        tokensUsed,
+        summary,
+        contentMd,
+        createdAt: new Date().toISOString(),
+      };
+      found.polishOutputs.unshift(out);
+
+      const normalizeDedup = (raw: string): string =>
+        raw
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, " ")
+          .trim()
+          .replace(/\s+/g, " ");
+
+      const seenOpen = new Set<string>(
+        found.tasks
+          .filter((t) => !t.done)
+          .map((t) => normalizeDedup(t.text))
+          .filter(Boolean)
+      );
+
+      const addedTasks: TaskItem[] = [];
+      let deduplicatedTaskCount = 0;
+
+      for (const cand of candidateTasks) {
+        const cleanText = cand.text.trim();
+        if (!cleanText) continue;
+        const key = normalizeDedup(cleanText);
+        if (!key || seenOpen.has(key)) {
+          deduplicatedTaskCount += 1;
+          continue;
+        }
+        seenOpen.add(key);
+        const clampedMs =
+          found.durationMs > 0
+            ? Math.min(found.durationMs, Math.max(0, cand.sourceMs))
+            : Math.max(0, cand.sourceMs);
+        const createdTask: TaskItem = {
+          id: nextId("tsk"),
+          workspaceId: found.workspaceId,
+          captureId: found.id,
+          captureTitle: found.title,
+          sourceMs: clampedMs,
+          text: cleanText,
+          owner: cand.owner,
+          done: false,
+        };
+        found.tasks.push(createdTask);
+        addedTasks.push(createdTask);
+      }
+
+      const sessionPolishTokens = captures
+        .filter((c) => c.workspaceId === found.workspaceId)
+        .flatMap((c) => c.polishOutputs)
+        .reduce((acc, p) => acc + p.tokensUsed, 0);
+
+      return structuredClone({
+        output: out,
+        addedTasks,
+        deduplicatedTaskCount,
+        sessionPolishTokens,
+      });
     },
   };
 

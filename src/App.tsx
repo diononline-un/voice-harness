@@ -3,6 +3,10 @@ import { CenterCapturePane } from "./components/CenterCapturePane";
 import { ExportModal } from "./components/ExportModal";
 import { ImportMediaModal } from "./components/ImportMediaModal";
 import { LeftArchivePane } from "./components/LeftArchivePane";
+import {
+  PolishProvidersModal,
+  type PolishModalTab,
+} from "./components/PolishProvidersModal";
 import { RightHorizonPane } from "./components/RightHorizonPane";
 import { SearchModal } from "./components/SearchModal";
 import { TelemetryStatusBar } from "./components/TelemetryStatusBar";
@@ -13,8 +17,11 @@ import type {
   AreaRetentionPolicy,
   CaptureDetail,
   CompanionEngineState,
+  ConfigureLlmProviderInput,
+  CreatePolishProfileInput,
   GroupedArchiveView,
   IngestMediaRequest,
+  LlmSettingsSnapshot,
   ManualCleanupMode,
   PolishProfileSummary,
   PrimaryBucket,
@@ -25,6 +32,7 @@ import type {
   UpcomingCalendarEvent,
   UpcomingCalendarSnapshot,
   UpdateAppearanceInput,
+  UpdatePolishProfileInput,
   WorkspaceSummary,
 } from "./types";
 
@@ -116,6 +124,13 @@ export function App({
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [isRecording, setIsRecording] = useState<boolean>(false);
   const [isPolishing, setIsPolishing] = useState<boolean>(false);
+  const [polishError, setPolishError] = useState<string | null>(null);
+  const [llmSettings, setLlmSettings] = useState<LlmSettingsSnapshot | null>(
+    null
+  );
+  const [polishModalTab, setPolishModalTab] = useState<PolishModalTab | null>(
+    null
+  );
   const [isSearchModalOpen, setIsSearchModalOpen] = useState<boolean>(false);
   const [isExportModalOpen, setIsExportModalOpen] = useState<boolean>(false);
   const [showImportModal, setShowImportModal] = useState<boolean>(false);
@@ -157,6 +172,13 @@ export function App({
         .listRetentionPolicies(boot.activeWorkspaceId)
         .then((policies) => {
           if (!cancelled) setRetentionPolicies(policies);
+        })
+        .catch(() => {});
+
+      void client
+        .listLlmProviders()
+        .then((snap) => {
+          if (!cancelled) setLlmSettings(snap);
         })
         .catch(() => {});
     });
@@ -580,20 +602,87 @@ export function App({
     await handleJumpToCaptureMs(hit.captureId, hit.jumpMs);
   }
 
-  async function handleRunPolish(profileId: string): Promise<void> {
+  async function handleRunPolish(
+    profileId: string,
+    providerOverride?: string | null,
+    modelOverride?: string | null
+  ): Promise<void> {
     if (!activeCapture || isPolishing) return;
     setIsPolishing(true);
+    setPolishError(null);
     try {
-      const out = await client.runStarterPolish(activeCapture.id, profileId);
-      const reloaded = await client.getCaptureDetail(activeCapture.id);
+      const res = await client.runPolishProfile({
+        captureId: activeCapture.id,
+        profileId,
+        providerOverride: providerOverride ?? null,
+        modelOverride: modelOverride ?? null,
+      });
+      const [reloaded, nextOpenTasks] = await Promise.all([
+        client.getCaptureDetail(activeCapture.id),
+        activeWorkspaceId
+          ? client.listWorkspaceOpenTasks(activeWorkspaceId)
+          : Promise.resolve([]),
+      ]);
       setActiveCapture(reloaded);
+      setWorkspaceOpenTasks(nextOpenTasks);
       setTelemetry((prev) => ({
         ...prev,
-        sessionPolishTokens: prev.sessionPolishTokens + out.tokensUsed,
+        sessionPolishTokens: Math.max(
+          prev.sessionPolishTokens + res.output.tokensUsed,
+          res.sessionPolishTokens
+        ),
       }));
+    } catch (err) {
+      setPolishError(err instanceof Error ? err.message : String(err));
     } finally {
       setIsPolishing(false);
     }
+  }
+
+  async function handleSaveProviderApiKey(
+    providerId: string,
+    apiKey: string
+  ): Promise<void> {
+    await client.setLlmProviderApiKey(providerId, apiKey);
+    const snap = await client.listLlmProviders();
+    setLlmSettings(snap);
+    setPolishError(null);
+  }
+
+  async function handleClearProviderApiKey(providerId: string): Promise<void> {
+    await client.clearLlmProviderApiKey(providerId);
+    const snap = await client.listLlmProviders();
+    setLlmSettings(snap);
+  }
+
+  async function handleConfigureLlmProvider(
+    input: ConfigureLlmProviderInput
+  ): Promise<void> {
+    await client.configureLlmProvider(input);
+    const snap = await client.listLlmProviders();
+    setLlmSettings(snap);
+  }
+
+  async function handleCreatePolishProfile(
+    input: CreatePolishProfileInput
+  ): Promise<void> {
+    await client.createPolishProfile(input);
+    const next = await client.listPolishProfiles(activeWorkspaceId || null);
+    setPolishProfiles(next);
+  }
+
+  async function handleUpdatePolishProfile(
+    input: UpdatePolishProfileInput
+  ): Promise<void> {
+    await client.updatePolishProfile(input);
+    const next = await client.listPolishProfiles(activeWorkspaceId || null);
+    setPolishProfiles(next);
+  }
+
+  async function handleDeletePolishProfile(profileId: string): Promise<void> {
+    await client.deletePolishProfile(profileId);
+    const next = await client.listPolishProfiles(activeWorkspaceId || null);
+    setPolishProfiles(next);
   }
 
   async function handleToggleTask(taskId: string, done: boolean): Promise<void> {
@@ -878,7 +967,13 @@ export function App({
               handleUpsertEditorNote(blkId, txt)
             }
             onDeleteEditorNote={(blkId) => handleDeleteEditorNote(blkId)}
-            onRunPolish={(profId) => void handleRunPolish(profId)}
+            onRunPolish={(profId, provOverride, modOverride) =>
+              void handleRunPolish(profId, provOverride, modOverride)
+            }
+            llmSettings={llmSettings}
+            polishError={polishError}
+            onDismissPolishError={() => setPolishError(null)}
+            onOpenPolishModal={(tab) => setPolishModalTab(tab)}
             onManualCleanup={(mode) => void handleManualCleanup(mode)}
           />
 
@@ -928,6 +1023,21 @@ export function App({
         activeWorkspace={activeWorkspace}
         client={client}
         onClose={() => setIsExportModalOpen(false)}
+      />
+
+      <PolishProvidersModal
+        isOpen={polishModalTab !== null}
+        initialTab={polishModalTab ?? "providers"}
+        workspaceId={activeWorkspaceId}
+        llmSettings={llmSettings}
+        polishProfiles={polishProfiles}
+        onClose={() => setPolishModalTab(null)}
+        onSaveApiKey={handleSaveProviderApiKey}
+        onClearApiKey={handleClearProviderApiKey}
+        onConfigureProvider={handleConfigureLlmProvider}
+        onCreateProfile={handleCreatePolishProfile}
+        onUpdateProfile={handleUpdatePolishProfile}
+        onDeleteProfile={handleDeletePolishProfile}
       />
     </div>
   );

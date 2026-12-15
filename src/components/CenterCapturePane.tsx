@@ -5,11 +5,16 @@ import {
   PRIMARY_AREAS,
   type Area,
   type CaptureDetail,
+  type LlmSettingsSnapshot,
   type ManualCleanupMode,
   type PolishProfileSummary,
 } from "../types";
 import { Icon } from "./Icons";
 import { PlayerWaveform } from "./PlayerWaveform";
+import {
+  resolveModelFitBadge,
+  type PolishModalTab,
+} from "./PolishProvidersModal";
 import { TranscriptSurface } from "./TranscriptSurface";
 
 export interface CenterCapturePaneProps {
@@ -45,7 +50,15 @@ export interface CenterCapturePaneProps {
   ) => Promise<void> | void;
   onUpsertEditorNote: (blockId: string, text: string) => Promise<void> | void;
   onDeleteEditorNote: (blockId: string) => Promise<void> | void;
-  onRunPolish: (profileId: string) => void;
+  onRunPolish: (
+    profileId: string,
+    providerOverride?: string | null,
+    modelOverride?: string | null
+  ) => void;
+  llmSettings?: LlmSettingsSnapshot | null;
+  polishError?: string | null;
+  onDismissPolishError?: () => void;
+  onOpenPolishModal?: (tab: PolishModalTab) => void;
   onManualCleanup?: (mode: ManualCleanupMode) => void;
 }
 
@@ -70,10 +83,16 @@ export function CenterCapturePane({
   onUpsertEditorNote,
   onDeleteEditorNote,
   onRunPolish,
+  llmSettings = null,
+  polishError = null,
+  onDismissPolishError,
+  onOpenPolishModal,
   onManualCleanup,
 }: CenterCapturePaneProps): React.ReactElement {
   const [activeLensId, setActiveLensId] = useState<string>("transcript");
   const [showPolishPicker, setShowPolishPicker] = useState(false);
+  const [providerOverride, setProviderOverride] = useState<string>("");
+  const [modelOverride, setModelOverride] = useState<string>("");
   const [speakerFilterId, setSpeakerFilterId] = useState<string | null>(null);
   const [folderDraft, setFolderDraft] = useState<string>("");
   const [tagDraft, setTagDraft] = useState<string>("");
@@ -148,7 +167,23 @@ export function CenterCapturePane({
 
   function handlePolishRun(profileId: string): void {
     setShowPolishPicker(false);
-    onRunPolish(profileId);
+    onRunPolish(
+      profileId,
+      providerOverride.trim() || null,
+      modelOverride.trim() || null
+    );
+  }
+
+  function handleProviderOverrideChange(nextProvider: string): void {
+    setProviderOverride(nextProvider);
+    if (!nextProvider || nextProvider === "offline_local") {
+      setModelOverride("");
+      return;
+    }
+    const found = llmSettings?.providers.find((p) => p.id === nextProvider);
+    if (found) {
+      setModelOverride(found.selectedModel);
+    }
   }
 
   const bulletLines = selectedPolish
@@ -344,23 +379,127 @@ export function CenterCapturePane({
           </button>
         </div>
 
+        {polishError && (
+          <div className="quiet-header-row retention-notice" role="alert">
+            <span>{polishError}</span>
+            <div className="field-inline">
+              {onOpenPolishModal && (
+                <button
+                  type="button"
+                  className="quiet-tab"
+                  onClick={() => onOpenPolishModal("providers")}
+                >
+                  Providers & keys
+                </button>
+              )}
+              {onDismissPolishError && (
+                <button
+                  type="button"
+                  className="quiet-tab"
+                  onClick={onDismissPolishError}
+                >
+                  Dismiss
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         {showPolishPicker && (
           <div
-            className="chip-list"
+            className="polish-picker-panel"
             role="group"
             aria-label="Select Polish Profile"
           >
-            {polishProfiles.map((prof) => (
-              <button
-                key={prof.id}
-                type="button"
-                className="pill"
-                onClick={() => handlePolishRun(prof.id)}
-              >
-                <Icon name="spark" />
-                <span>{prof.name}</span>
-              </button>
-            ))}
+            <div className="quiet-header-row">
+              <div className="field-inline">
+                <label className="field-label" htmlFor="vh-inline-provider-sel">
+                  Provider
+                </label>
+                <select
+                  id="vh-inline-provider-sel"
+                  aria-label="Polish provider"
+                  className="select-control"
+                  value={providerOverride}
+                  onChange={(e) => handleProviderOverrideChange(e.target.value)}
+                >
+                  <option value="">
+                    {llmSettings?.activeProviderId
+                      ? `Active default (${llmSettings.activeProviderId})`
+                      : "Profile default"}
+                  </option>
+                  {(llmSettings?.providers ?? []).map((prov) => (
+                    <option key={prov.id} value={prov.id}>
+                      {prov.label}
+                      {prov.hasApiKey
+                        ? " (Key set)"
+                        : prov.requiresApiKey
+                          ? ""
+                          : " (Local)"}
+                    </option>
+                  ))}
+                  <option value="offline_local">Offline fallback</option>
+                </select>
+
+                {providerOverride && providerOverride !== "offline_local" && (
+                  <input
+                    aria-label="Polish model"
+                    className="text-input mono"
+                    type="text"
+                    placeholder="Model ID"
+                    value={modelOverride}
+                    onChange={(e) => setModelOverride(e.target.value)}
+                  />
+                )}
+              </div>
+
+              {onOpenPolishModal && (
+                <div className="field-inline">
+                  <button
+                    type="button"
+                    className="quiet-tab"
+                    onClick={() => {
+                      setShowPolishPicker(false);
+                      onOpenPolishModal("profiles");
+                    }}
+                  >
+                    + Custom Profile
+                  </button>
+                  <button
+                    type="button"
+                    className="quiet-tab"
+                    onClick={() => {
+                      setShowPolishPicker(false);
+                      onOpenPolishModal("providers");
+                    }}
+                  >
+                    Providers & keys
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="polish-profile-list">
+              {polishProfiles.map((prof) => (
+                <div key={prof.id} className="polish-profile-row">
+                  <div className="polish-profile-main">
+                    <button
+                      type="button"
+                      className="pill"
+                      disabled={isPolishing}
+                      onClick={() => handlePolishRun(prof.id)}
+                    >
+                      <Icon name="spark" />
+                      <span>{prof.name}</span>
+                    </button>
+                    <span className="polish-tier-badge">
+                      {resolveModelFitBadge(prof)}
+                    </span>
+                  </div>
+                  <span className="field-label">{prof.description}</span>
+                </div>
+              ))}
+            </div>
           </div>
         )}
 
@@ -371,7 +510,7 @@ export function CenterCapturePane({
           >
             <p className="field-label mono">
               {selectedPolish.profileName} · v{selectedPolish.versionNum} ·{" "}
-              {selectedPolish.model} ·{" "}
+              {selectedPolish.provider} · {selectedPolish.model} ·{" "}
               {selectedPolish.tokensUsed.toLocaleString("en-US")} tok
             </p>
             <p className="polish-summary">{selectedPolish.summary}</p>

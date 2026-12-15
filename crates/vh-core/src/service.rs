@@ -6,7 +6,6 @@ use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
-use crate::calendar::EnvOrMemorySecretStore;
 use crate::error::{VhError, VhResult};
 use crate::models::{
     AccentKey, AppearanceState, Area, CaptureDetail, CaptureFilter, CaptureKind, CaptureSummary,
@@ -66,7 +65,7 @@ impl VhService {
             config_dir,
             media_dir,
             scratch_dir,
-            secret_store: Arc::new(EnvOrMemorySecretStore::new()),
+            secret_store: Arc::new(crate::secrets::SystemSecretStore::new()),
         })
     }
 
@@ -871,79 +870,14 @@ impl VhService {
     // ========================================================================
 
     pub fn ensure_builtin_profiles(&self, now: DateTime<Utc>) -> VhResult<()> {
-        let conn = self.lock_conn()?;
-        let ts = now.to_rfc3339();
-        let builtins = [
-            (
-                "prof-meeting-distill",
-                "Meeting Distill & Tasks",
-                "Structured decisions, concise summary, and timestamp-linked tasks",
-                "small_friendly",
-                "openai_compat",
-                "deepseek-chat",
-            ),
-            (
-                "prof-clean-monologue",
-                "Clean Monologue",
-                "Readable prose paragraphs preserving spoken intent and nuance",
-                "small_friendly",
-                "openai_compat",
-                "qwen3-8b",
-            ),
-            (
-                "prof-adr-draft",
-                "Technical ADR / Spec Draft",
-                "Context, considered options, and architectural decision record",
-                "deep_reasoning",
-                "anthropic",
-                "claude-sonnet-4-5",
-            ),
-            (
-                "prof-journal-reflection",
-                "Journal Reflection",
-                "Calm synthesis of recurring themes and open questions",
-                "small_friendly",
-                "openai_compat",
-                "gemini-2.5-flash",
-            ),
-        ];
-
-        for (id, name, desc, tier, provider, model) in builtins {
-            conn.execute(
-                "INSERT OR IGNORE INTO polish_profiles
-                    (id, workspace_id, name, description, system_prompt, model_fit_tier, default_provider, default_model, is_builtin, created_at)
-                 VALUES (?1, NULL, ?2, ?3, '', ?4, ?5, ?6, 1, ?7)",
-                params![id, name, desc, tier, provider, model, ts],
-            )?;
-        }
-        Ok(())
+        self.ensure_builtin_profiles_impl(now)
     }
 
     pub fn list_polish_profiles(
         &self,
         workspace_id: Option<&str>,
     ) -> VhResult<Vec<PolishProfileSummary>> {
-        let conn = self.lock_conn()?;
-        let mut stmt = conn.prepare(
-            "SELECT id, name, description, model_fit_tier, default_provider, default_model, is_builtin
-             FROM polish_profiles
-             WHERE workspace_id IS NULL OR workspace_id = ?1
-             ORDER BY is_builtin DESC, created_at ASC",
-        )?;
-        let out = stmt
-            .query_map(params![workspace_id], |r| {
-                Ok(PolishProfileSummary {
-                    id: r.get(0)?,
-                    name: r.get(1)?,
-                    description: r.get(2)?,
-                    model_fit_tier: r.get(3)?,
-                    default_provider: r.get(4)?,
-                    default_model: r.get(5)?,
-                    is_builtin: r.get::<_, i64>(6)? != 0,
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(out)
+        self.list_polish_profiles_impl(workspace_id)
     }
 
     pub fn run_starter_polish(
@@ -1193,7 +1127,7 @@ impl VhService {
 
     pub fn get_telemetry(&self, workspace_id: &str, active_model: Option<&str>) -> VhResult<TelemetrySnapshot> {
         let conn = self.lock_conn()?;
-        let session_polish_tokens: i64 = conn.query_row(
+        let sql_polish_tokens: i64 = conn.query_row(
             "SELECT COALESCE(SUM(po.tokens_used), 0)
              FROM polish_outputs po
              INNER JOIN captures c ON c.id = po.capture_id
@@ -1201,6 +1135,11 @@ impl VhService {
             params![workspace_id],
             |r| r.get(0),
         )?;
+        let tracked_polish_tokens = Self::load_llm_app_config_in_conn(&conn)
+            .ok()
+            .and_then(|c| c.session_polish_tokens_by_workspace.get(workspace_id).copied())
+            .unwrap_or(0);
+        let session_polish_tokens = sql_polish_tokens.max(tracked_polish_tokens);
         let vocab_term_count: i64 = conn.query_row(
             "SELECT COUNT(*) FROM harness_vocab WHERE workspace_id = ?1 AND status = 'active'",
             params![workspace_id],

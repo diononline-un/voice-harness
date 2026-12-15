@@ -5,13 +5,18 @@ import type {
   CaptureFilter,
   CaptureSummary,
   DateGroup,
+  ExportedCaptureFiles,
   GroupedArchiveView,
   PolishOutputSummary,
   PolishProfileSummary,
+  SearchHit,
+  SplitTranscriptBlocks,
   TaskItem,
   TranscriptBlock,
   UpdateAppearanceInput,
+  WordAnchor,
   WorkbenchBootstrap,
+  WorkspaceExportReport,
   WorkspaceSummary,
 } from "../types";
 
@@ -34,6 +39,41 @@ export interface VhIpcClient {
   detachTag(captureId: string, tag: string): Promise<string[]>;
   listWorkspaceTags(workspaceId: string): Promise<string[]>;
   updateTranscriptBlockText(blockId: string, text: string): Promise<TranscriptBlock>;
+  splitTranscriptBlock(
+    blockId: string,
+    charOffset: number
+  ): Promise<SplitTranscriptBlocks>;
+  mergeTranscriptBlocks(
+    firstBlockId: string,
+    secondBlockId: string
+  ): Promise<TranscriptBlock>;
+  renameSpeaker(
+    captureId: string,
+    speakerId: string,
+    newName: string
+  ): Promise<CaptureDetail>;
+  mergeSpeakers(
+    captureId: string,
+    sourceSpeakerId: string,
+    targetSpeakerId: string
+  ): Promise<CaptureDetail>;
+  upsertEditorNote(blockId: string, text: string): Promise<TranscriptBlock>;
+  deleteEditorNote(blockId: string): Promise<TranscriptBlock>;
+  searchWorkspace(
+    workspaceId: string,
+    query: string,
+    limit?: number
+  ): Promise<SearchHit[]>;
+  exportCapture(
+    captureId: string,
+    destDir: string | null,
+    includeAudio: boolean
+  ): Promise<ExportedCaptureFiles>;
+  exportWorkspace(
+    workspaceId: string,
+    destDir: string | null,
+    includeAudio: boolean
+  ): Promise<WorkspaceExportReport>;
   runStarterPolish(captureId: string, profileId: string): Promise<PolishOutputSummary>;
   toggleTask(taskId: string, done: boolean): Promise<TaskItem>;
   listWorkspaceOpenTasks(workspaceId: string): Promise<TaskItem[]>;
@@ -158,6 +198,50 @@ function createTauriIpcClient(): VhIpcClient {
       call<string[]>("list_workspace_tags", { workspaceId }),
     updateTranscriptBlockText: (blockId, text) =>
       call<TranscriptBlock>("update_transcript_block_text", { blockId, text }),
+    splitTranscriptBlock: (blockId, charOffset) =>
+      call<SplitTranscriptBlocks>("split_transcript_block", {
+        blockId,
+        charOffset,
+      }),
+    mergeTranscriptBlocks: (firstBlockId, secondBlockId) =>
+      call<TranscriptBlock>("merge_transcript_blocks", {
+        firstBlockId,
+        secondBlockId,
+      }),
+    renameSpeaker: (captureId, speakerId, newName) =>
+      call<CaptureDetail>("rename_speaker", {
+        captureId,
+        speakerId,
+        newName,
+      }),
+    mergeSpeakers: (captureId, sourceSpeakerId, targetSpeakerId) =>
+      call<CaptureDetail>("merge_speakers", {
+        captureId,
+        sourceSpeakerId,
+        targetSpeakerId,
+      }),
+    upsertEditorNote: (blockId, text) =>
+      call<TranscriptBlock>("upsert_editor_note", { blockId, text }),
+    deleteEditorNote: (blockId) =>
+      call<TranscriptBlock>("delete_editor_note", { blockId }),
+    searchWorkspace: (workspaceId, query, limit) =>
+      call<SearchHit[]>("search_workspace", {
+        workspaceId,
+        query,
+        limit: limit ?? 24,
+      }),
+    exportCapture: (captureId, destDir, includeAudio) =>
+      call<ExportedCaptureFiles>("export_capture", {
+        captureId,
+        destDir,
+        includeAudio,
+      }),
+    exportWorkspace: (workspaceId, destDir, includeAudio) =>
+      call<WorkspaceExportReport>("export_workspace", {
+        workspaceId,
+        destDir,
+        includeAudio,
+      }),
     runStarterPolish: (captureId, profileId) =>
       call<PolishOutputSummary>("run_starter_polish", { captureId, profileId }),
     toggleTask: (taskId, done) => call<TaskItem>("toggle_task", { taskId, done }),
@@ -196,6 +280,124 @@ const DEFAULT_CUSTOM_CSS = `/* Voice Harness User CSS Canvas (~/.config/voice-ha
 function normalizeTag(raw: string): string | null {
   const cleaned = raw.trim().replace(/^#+/, "").trim().toLowerCase();
   return cleaned.length > 0 ? cleaned : null;
+}
+
+export function interpolateWordAnchors(
+  text: string,
+  startMs: number,
+  endMs: number
+): WordAnchor[] {
+  const tokens = text.trim().split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return [];
+  const safeEnd = Math.max(startMs, endMs);
+  const spanMs = safeEnd - startMs;
+  const weights = tokens.map((t) => Math.max(1, Array.from(t).length));
+  const totalWeight = Math.max(
+    1,
+    weights.reduce((acc, w) => acc + w, 0)
+  );
+
+  const out: WordAnchor[] = [];
+  let cumWeight = 0;
+  let prevEnd = startMs;
+  for (let i = 0; i < tokens.length; i += 1) {
+    const wStart = prevEnd;
+    cumWeight += weights[i];
+    const rawEnd =
+      i + 1 === tokens.length
+        ? safeEnd
+        : startMs + Math.round((spanMs * cumWeight) / totalWeight);
+    const wEnd = Math.min(safeEnd, Math.max(wStart, rawEnd));
+    prevEnd = wEnd;
+    out.push({ text: tokens[i], startMs: wStart, endMs: wEnd });
+  }
+  return out;
+}
+
+function slugifyTitle(title: string, fallbackId: string): string {
+  const slug = title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 56);
+  return slug || fallbackId;
+}
+
+function renderCaptureMarkdownInMemory(
+  cap: CaptureDetail,
+  audioFile: string | null
+): string {
+  const lines: string[] = [];
+  lines.push("---");
+  lines.push(`id: "${cap.id}"`);
+  lines.push(`title: "${cap.title}"`);
+  lines.push(`capture_kind: "${cap.captureKind}"`);
+  lines.push(`area: "${cap.area}"`);
+  if (cap.subArea) lines.push(`sub_area: "${cap.subArea}"`);
+  if (cap.folder) lines.push(`folder: "${cap.folder}"`);
+  lines.push(`pinned: ${cap.pinned}`);
+  lines.push(`duration_ms: ${cap.durationMs}`);
+  if (audioFile) lines.push(`bundled_audio: "${audioFile}"`);
+  lines.push("---", "");
+  lines.push(`# ${cap.title}`, "");
+  if (cap.tags.length > 0) {
+    lines.push(`- **Tags:** ${cap.tags.map((t) => `#${t}`).join(" ")}`);
+  }
+  if (audioFile) {
+    lines.push(`- **Audio File:** \`${audioFile}\``);
+  }
+  lines.push("");
+
+  if (cap.captureKind === "Capture-Meeting" && cap.speakers.length > 0) {
+    lines.push("## Speakers", "");
+    for (const spk of cap.speakers) {
+      lines.push(
+        `- **${spk.name}** — ${spk.sharePct}% (${formatDurationMs(spk.talkMs)})`
+      );
+    }
+    lines.push("");
+  }
+
+  lines.push("## Transcript", "");
+  for (const blk of cap.blocks) {
+    const range = `[${formatDurationMs(blk.startMs)} – ${formatDurationMs(blk.endMs)}]`;
+    if (cap.captureKind === "Capture-Meeting") {
+      const spkName =
+        cap.speakers.find((s) => s.id === blk.speakerId)?.name ?? "Speaker";
+      lines.push(`### ${range} ${spkName}`, "", blk.text, "");
+    } else {
+      lines.push(`**${range}** ${blk.text}`, "");
+    }
+    if (blk.editorNote) {
+      lines.push(`> **Editor Note:** ${blk.editorNote}`, "");
+    }
+  }
+
+  if (cap.polishOutputs.length > 0) {
+    lines.push("## Polish Outputs", "");
+    for (const po of cap.polishOutputs) {
+      lines.push(
+        `### ${po.profileName} (v${po.versionNum} · ${po.model} · ${po.tokensUsed} tok)`,
+        "",
+        po.summary,
+        "",
+        po.contentMd,
+        ""
+      );
+    }
+  }
+
+  if (cap.tasks.length > 0) {
+    lines.push("## Tasks", "");
+    for (const task of cap.tasks) {
+      lines.push(
+        `- [${task.done ? "x" : " "}] [${formatDurationMs(task.sourceMs)}] ${task.text}`
+      );
+    }
+    lines.push("");
+  }
+
+  return lines.join("\n");
 }
 
 export function createInMemoryIpcClient(): InMemoryVhStore {
@@ -271,13 +473,23 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
           const hitTitle = c.title.toLowerCase().includes(q);
           const hitTag = c.tags.some((t) => t.toLowerCase().includes(q.replace(/^#/, "")));
           const hitBlock = c.blocks.some((b) => b.text.toLowerCase().includes(q));
+          const hitNote = c.blocks.some(
+            (b) => b.editorNote && b.editorNote.toLowerCase().includes(q)
+          );
           const hitSpeaker = c.speakers.some((s) => s.name.toLowerCase().includes(q));
           const hitPolish = c.polishOutputs.some(
             (p) =>
               p.summary.toLowerCase().includes(q) ||
               p.contentMd.toLowerCase().includes(q)
           );
-          if (!hitTitle && !hitTag && !hitBlock && !hitSpeaker && !hitPolish) {
+          if (
+            !hitTitle &&
+            !hitTag &&
+            !hitBlock &&
+            !hitNote &&
+            !hitSpeaker &&
+            !hitPolish
+          ) {
             return false;
           }
         }
@@ -1111,10 +1323,384 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
         const blk = cap.blocks.find((b) => b.id === blockId);
         if (blk) {
           blk.text = text;
+          blk.words = interpolateWordAnchors(text, blk.startMs, blk.endMs);
           return structuredClone(blk);
         }
       }
       throw new Error(`Block '${blockId}' not found`);
+    },
+    splitTranscriptBlock: async (blockId, charOffset) => {
+      for (const cap of captures) {
+        const idx = cap.blocks.findIndex((b) => b.id === blockId);
+        if (idx === -1) continue;
+        const blk = cap.blocks[idx];
+        const beforeText = blk.text.slice(0, charOffset).trim();
+        const afterText = blk.text.slice(charOffset).trim();
+        if (!beforeText || !afterText) {
+          throw new Error("Split offset must leave non-empty text in both blocks");
+        }
+
+        const existingWords =
+          blk.words && blk.words.length > 0
+            ? blk.words
+            : interpolateWordAnchors(blk.text, blk.startMs, blk.endMs);
+        const origTokens = blk.text.trim().split(/\s+/).filter(Boolean);
+        const beforeTokens = beforeText.split(/\s+/).filter(Boolean);
+        const afterTokens = afterText.split(/\s+/).filter(Boolean);
+        const k = beforeTokens.length;
+
+        let midMs: number;
+        let firstWords: WordAnchor[];
+        let secondWords: WordAnchor[];
+        if (
+          k > 0 &&
+          k + afterTokens.length === origTokens.length &&
+          existingWords.length === origTokens.length &&
+          beforeTokens.every((t, i) => t === origTokens[i]) &&
+          afterTokens.every((t, i) => t === origTokens[k + i])
+        ) {
+          midMs = Math.min(
+            blk.endMs,
+            Math.max(blk.startMs, existingWords[k].startMs)
+          );
+          firstWords = existingWords.slice(0, k).map((w) => ({ ...w }));
+          secondWords = existingWords.slice(k).map((w) => ({ ...w }));
+        } else {
+          const bLen = Math.max(1, beforeText.replace(/\s+/g, "").length);
+          const aLen = Math.max(1, afterText.replace(/\s+/g, "").length);
+          midMs =
+            blk.startMs +
+            Math.round(((blk.endMs - blk.startMs) * bLen) / (bLen + aLen));
+          firstWords = interpolateWordAnchors(beforeText, blk.startMs, midMs);
+          secondWords = interpolateWordAnchors(afterText, midMs, blk.endMs);
+        }
+
+        const origEnd = blk.endMs;
+        blk.endMs = midMs;
+        blk.text = beforeText;
+        blk.words = firstWords;
+
+        const secondBlock: TranscriptBlock = {
+          id: nextId("blk"),
+          captureId: cap.id,
+          seq: blk.seq + 1,
+          startMs: midMs,
+          endMs: origEnd,
+          speakerId: blk.speakerId,
+          text: afterText,
+          editorNote: null,
+          words: secondWords,
+        };
+
+        cap.blocks.splice(idx + 1, 0, secondBlock);
+        cap.blocks.forEach((b, seqIdx) => {
+          b.seq = seqIdx;
+        });
+
+        return structuredClone({ first: blk, second: secondBlock });
+      }
+      throw new Error(`Block '${blockId}' not found`);
+    },
+    mergeTranscriptBlocks: async (firstBlockId, secondBlockId) => {
+      for (const cap of captures) {
+        const i1 = cap.blocks.findIndex((b) => b.id === firstBlockId);
+        const i2 = cap.blocks.findIndex((b) => b.id === secondBlockId);
+        if (i1 === -1 && i2 === -1) continue;
+        if (i1 === -1 || i2 === -1 || i1 + 1 !== i2) {
+          throw new Error("Only adjacent Transcript blocks can be merged");
+        }
+        const first = cap.blocks[i1];
+        const second = cap.blocks[i2];
+        first.startMs = Math.min(first.startMs, second.startMs);
+        first.endMs = Math.max(first.endMs, second.endMs);
+        first.text = `${first.text.trimEnd()} ${second.text.trimStart()}`.trim();
+        if (first.editorNote && second.editorNote) {
+          first.editorNote = `${first.editorNote}\n${second.editorNote}`;
+        } else if (!first.editorNote && second.editorNote) {
+          first.editorNote = second.editorNote;
+        }
+        first.words = interpolateWordAnchors(
+          first.text,
+          first.startMs,
+          first.endMs
+        );
+        cap.blocks.splice(i2, 1);
+        cap.blocks.forEach((b, seqIdx) => {
+          b.seq = seqIdx;
+        });
+        return structuredClone(first);
+      }
+      throw new Error(`Block '${firstBlockId}' not found`);
+    },
+    renameSpeaker: async (captureId, speakerId, newName) => {
+      const trimmed = newName.trim();
+      if (!trimmed) throw new Error("Speaker name cannot be empty");
+      const cap = captures.find((c) => c.id === captureId);
+      if (!cap) throw new Error(`Capture '${captureId}' not found`);
+      const spk = cap.speakers.find((s) => s.id === speakerId);
+      if (!spk) throw new Error(`Speaker '${speakerId}' not found`);
+      spk.name = trimmed;
+      return structuredClone(cap);
+    },
+    mergeSpeakers: async (captureId, sourceSpeakerId, targetSpeakerId) => {
+      if (sourceSpeakerId === targetSpeakerId) {
+        throw new Error("Source and target speakers must be distinct");
+      }
+      const cap = captures.find((c) => c.id === captureId);
+      if (!cap) throw new Error(`Capture '${captureId}' not found`);
+      const src = cap.speakers.find((s) => s.id === sourceSpeakerId);
+      const tgt = cap.speakers.find((s) => s.id === targetSpeakerId);
+      if (!src || !tgt) throw new Error("Speaker not found");
+
+      for (const blk of cap.blocks) {
+        if (blk.speakerId === sourceSpeakerId) {
+          blk.speakerId = targetSpeakerId;
+        }
+      }
+      tgt.talkMs += src.talkMs;
+      if (src.isSelf) tgt.isSelf = true;
+      cap.speakers = cap.speakers.filter((s) => s.id !== sourceSpeakerId);
+
+      const totalTalk = cap.speakers.reduce((acc, s) => acc + s.talkMs, 0);
+      if (totalTalk > 0 && cap.speakers.length > 0) {
+        let sumPct = 0;
+        let maxIdx = 0;
+        cap.speakers.forEach((s, idx) => {
+          s.sharePct = Math.round((s.talkMs / totalTalk) * 100);
+          sumPct += s.sharePct;
+          if (s.talkMs > cap.speakers[maxIdx].talkMs) {
+            maxIdx = idx;
+          }
+        });
+        const diff = 100 - sumPct;
+        if (diff !== 0) {
+          cap.speakers[maxIdx].sharePct = Math.min(
+            100,
+            Math.max(0, cap.speakers[maxIdx].sharePct + diff)
+          );
+        }
+      }
+
+      for (const seg of cap.timelineSegments) {
+        if (seg.speakerId === sourceSpeakerId) {
+          seg.speakerId = targetSpeakerId;
+        }
+      }
+
+      return structuredClone(cap);
+    },
+    upsertEditorNote: async (blockId, text) => {
+      for (const cap of captures) {
+        const blk = cap.blocks.find((b) => b.id === blockId);
+        if (blk) {
+          const trimmed = text.trim();
+          blk.editorNote = trimmed.length > 0 ? trimmed : null;
+          return structuredClone(blk);
+        }
+      }
+      throw new Error(`Block '${blockId}' not found`);
+    },
+    deleteEditorNote: async (blockId) => {
+      for (const cap of captures) {
+        const blk = cap.blocks.find((b) => b.id === blockId);
+        if (blk) {
+          blk.editorNote = null;
+          return structuredClone(blk);
+        }
+      }
+      throw new Error(`Block '${blockId}' not found`);
+    },
+    searchWorkspace: async (workspaceId, query, limit = 24) => {
+      const trimmed = query.trim();
+      if (!trimmed || limit <= 0) return [];
+      const preferTag = trimmed.startsWith("#");
+      const terms = trimmed
+        .replace(/^#+/, "")
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .filter(Boolean);
+      if (terms.length === 0) return [];
+
+      const matchesAll = (haystack: string): boolean => {
+        const lower = haystack.toLowerCase();
+        return terms.every((t) => lower.includes(t));
+      };
+
+      const hits: SearchHit[] = [];
+      for (const cap of captures) {
+        if (cap.workspaceId !== workspaceId) continue;
+
+        for (const tag of cap.tags) {
+          if (matchesAll(tag)) {
+            hits.push({
+              entityKind: "tag",
+              entityId: `${cap.id}:tag:${tag}`,
+              captureId: cap.id,
+              captureTitle: cap.title,
+              area: cap.area,
+              subArea: cap.subArea,
+              snippet: `#${tag}`,
+              startMs: 0,
+              jumpMs: 0,
+              rank: -4,
+            });
+          }
+        }
+        if (preferTag) continue;
+
+        if (matchesAll(cap.title)) {
+          hits.push({
+            entityKind: "capture",
+            entityId: cap.id,
+            captureId: cap.id,
+            captureTitle: cap.title,
+            area: cap.area,
+            subArea: cap.subArea,
+            snippet: cap.title,
+            startMs: 0,
+            jumpMs: 0,
+            rank: -5,
+          });
+        }
+
+        for (const spk of cap.speakers) {
+          if (matchesAll(spk.name)) {
+            const firstBlk = cap.blocks.find((b) => b.speakerId === spk.id);
+            const jumpMs = firstBlk?.startMs ?? 0;
+            hits.push({
+              entityKind: "speaker",
+              entityId: spk.id,
+              captureId: cap.id,
+              captureTitle: cap.title,
+              area: cap.area,
+              subArea: cap.subArea,
+              snippet: spk.name,
+              startMs: jumpMs,
+              jumpMs,
+              rank: -3,
+            });
+          }
+        }
+
+        for (const blk of cap.blocks) {
+          if (blk.editorNote && matchesAll(blk.editorNote)) {
+            hits.push({
+              entityKind: "editor_note",
+              entityId: blk.id,
+              captureId: cap.id,
+              captureTitle: cap.title,
+              area: cap.area,
+              subArea: cap.subArea,
+              snippet: blk.editorNote,
+              startMs: blk.startMs,
+              jumpMs: blk.startMs,
+              rank: -3.5,
+            });
+          }
+          if (matchesAll(blk.text)) {
+            hits.push({
+              entityKind: "block",
+              entityId: blk.id,
+              captureId: cap.id,
+              captureTitle: cap.title,
+              area: cap.area,
+              subArea: cap.subArea,
+              snippet: blk.text,
+              startMs: blk.startMs,
+              jumpMs: blk.startMs,
+              rank: -2,
+            });
+          }
+        }
+
+        for (const po of cap.polishOutputs) {
+          const combined = `${po.profileName} — ${po.summary} ${po.contentMd}`;
+          if (matchesAll(combined)) {
+            hits.push({
+              entityKind: "polish_output",
+              entityId: po.id,
+              captureId: cap.id,
+              captureTitle: cap.title,
+              area: cap.area,
+              subArea: cap.subArea,
+              snippet: `${po.profileName} — ${po.summary}`,
+              startMs: 0,
+              jumpMs: 0,
+              rank: -1.5,
+            });
+          }
+        }
+      }
+
+      hits.sort((a, b) => a.rank - b.rank || a.jumpMs - b.jumpMs);
+      return structuredClone(hits.slice(0, limit));
+    },
+    exportCapture: async (captureId, destDir, includeAudio) => {
+      const cap = captures.find((c) => c.id === captureId);
+      if (!cap) throw new Error(`Capture '${captureId}' not found`);
+      const dir = (destDir && destDir.trim()) || "~/Exports/voice-harness";
+      const slug = slugifyTitle(cap.title, cap.id);
+      const audioExt =
+        cap.mediaPath && cap.mediaPath.includes(".")
+          ? cap.mediaPath.split(".").pop() || "opus"
+          : "opus";
+      const audioFilename =
+        includeAudio && cap.mediaStorageKind !== "removed"
+          ? `${slug}.${audioExt}`
+          : null;
+      const md = renderCaptureMarkdownInMemory(cap, audioFilename);
+      return {
+        captureId: cap.id,
+        title: cap.title,
+        slug,
+        markdownPath: `${dir}/${slug}.md`,
+        metaJsonPath: `${dir}/${slug}.meta.json`,
+        audioPath: audioFilename ? `${dir}/${audioFilename}` : null,
+        markdownPreview: md,
+      };
+    },
+    exportWorkspace: async (workspaceId, destDir, includeAudio) => {
+      const ws = workspaces.find((w) => w.id === workspaceId);
+      if (!ws) throw new Error(`Workspace '${workspaceId}' not found`);
+      const dir = (destDir && destDir.trim()) || "~/Exports/voice-harness";
+      const wsCaps = captures.filter((c) => c.workspaceId === workspaceId);
+      const exported: ExportedCaptureFiles[] = [];
+      const usedSlugs = new Set<string>();
+      for (const cap of wsCaps) {
+        const base = slugifyTitle(cap.title, cap.id);
+        let slug = base;
+        let n = 2;
+        while (usedSlugs.has(slug)) {
+          slug = `${base}-${n}`;
+          n += 1;
+        }
+        usedSlugs.add(slug);
+        const audioExt =
+          cap.mediaPath && cap.mediaPath.includes(".")
+            ? cap.mediaPath.split(".").pop() || "opus"
+            : "opus";
+        const audioFilename =
+          includeAudio && cap.mediaStorageKind !== "removed"
+            ? `${slug}.${audioExt}`
+            : null;
+        const md = renderCaptureMarkdownInMemory(cap, audioFilename);
+        exported.push({
+          captureId: cap.id,
+          title: cap.title,
+          slug,
+          markdownPath: `${dir}/${slug}.md`,
+          metaJsonPath: `${dir}/${slug}.meta.json`,
+          audioPath: audioFilename ? `${dir}/${audioFilename}` : null,
+          markdownPreview: md,
+        });
+      }
+      return {
+        workspaceId: ws.id,
+        workspaceName: ws.name,
+        destDir: dir,
+        workspaceIndexPath: `${dir}/workspace.json`,
+        captures: exported,
+      };
     },
     runStarterPolish: async (captureId, profileId) => {
       const found = captures.find((c) => c.id === captureId);

@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { CenterCapturePane } from "./components/CenterCapturePane";
+import { ExportModal } from "./components/ExportModal";
 import { LeftArchivePane } from "./components/LeftArchivePane";
 import { RightHorizonPane } from "./components/RightHorizonPane";
+import { SearchModal } from "./components/SearchModal";
 import { TelemetryStatusBar } from "./components/TelemetryStatusBar";
 import { vhIpc, type VhIpcClient } from "./lib/ipc";
 import type {
@@ -13,6 +15,7 @@ import type {
   HorizonEvent,
   PolishProfileSummary,
   PrimaryBucket,
+  SearchHit,
   TaskItem,
   TelemetrySnapshot,
   UpdateAppearanceInput,
@@ -96,6 +99,8 @@ export function App({
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [isRecording, setIsRecording] = useState<boolean>(false);
   const [isPolishing, setIsPolishing] = useState<boolean>(false);
+  const [isSearchModalOpen, setIsSearchModalOpen] = useState<boolean>(false);
+  const [isExportModalOpen, setIsExportModalOpen] = useState<boolean>(false);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
 
@@ -396,13 +401,115 @@ export function App({
     nextText: string
   ): Promise<void> {
     if (!activeCapture) return;
-    setActiveCapture({
-      ...activeCapture,
-      blocks: activeCapture.blocks.map((b) =>
-        b.id === blockId ? { ...b, text: nextText } : b
-      ),
-    });
-    await client.updateTranscriptBlockText(blockId, nextText);
+    setActiveCapture((prev) =>
+      prev
+        ? {
+            ...prev,
+            blocks: prev.blocks.map((b) =>
+              b.id === blockId ? { ...b, text: nextText } : b
+            ),
+          }
+        : prev
+    );
+    const updatedBlk = await client.updateTranscriptBlockText(
+      blockId,
+      nextText
+    );
+    setActiveCapture((prev) =>
+      prev
+        ? {
+            ...prev,
+            blocks: prev.blocks.map((b) =>
+              b.id === blockId ? updatedBlk : b
+            ),
+          }
+        : prev
+    );
+  }
+
+  async function handleSplitBlock(
+    blockId: string,
+    charOffset: number
+  ): Promise<string | null> {
+    if (!activeCapture) return null;
+    const splitRes = await client.splitTranscriptBlock(blockId, charOffset);
+    const reloaded = await client.getCaptureDetail(activeCapture.id);
+    setActiveCapture(reloaded);
+    return splitRes.second.id;
+  }
+
+  async function handleMergeBlocks(
+    firstBlockId: string,
+    secondBlockId: string
+  ): Promise<void> {
+    if (!activeCapture) return;
+    await client.mergeTranscriptBlocks(firstBlockId, secondBlockId);
+    const reloaded = await client.getCaptureDetail(activeCapture.id);
+    setActiveCapture(reloaded);
+  }
+
+  async function handleRenameSpeaker(
+    speakerId: string,
+    newName: string
+  ): Promise<void> {
+    if (!activeCapture) return;
+    const updated = await client.renameSpeaker(
+      activeCapture.id,
+      speakerId,
+      newName
+    );
+    setActiveCapture(updated);
+  }
+
+  async function handleMergeSpeakers(
+    sourceSpeakerId: string,
+    targetSpeakerId: string
+  ): Promise<void> {
+    if (!activeCapture) return;
+    const updated = await client.mergeSpeakers(
+      activeCapture.id,
+      sourceSpeakerId,
+      targetSpeakerId
+    );
+    setActiveCapture(updated);
+  }
+
+  async function handleUpsertEditorNote(
+    blockId: string,
+    text: string
+  ): Promise<void> {
+    if (!activeCapture) return;
+    const updatedBlk = await client.upsertEditorNote(blockId, text);
+    setActiveCapture((prev) =>
+      prev
+        ? {
+            ...prev,
+            blocks: prev.blocks.map((b) =>
+              b.id === blockId ? updatedBlk : b
+            ),
+          }
+        : prev
+    );
+  }
+
+  async function handleDeleteEditorNote(blockId: string): Promise<void> {
+    if (!activeCapture) return;
+    const updatedBlk = await client.deleteEditorNote(blockId);
+    setActiveCapture((prev) =>
+      prev
+        ? {
+            ...prev,
+            blocks: prev.blocks.map((b) =>
+              b.id === blockId ? updatedBlk : b
+            ),
+          }
+        : prev
+    );
+  }
+
+  async function handleSelectSearchHit(hit: SearchHit): Promise<void> {
+    setIsSearchModalOpen(false);
+    await handleJumpToCaptureMs(hit.captureId, hit.jumpMs);
   }
 
   async function handleRunPolish(profileId: string): Promise<void> {
@@ -456,7 +563,7 @@ export function App({
 
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        searchInputRef.current?.focus();
+        setIsSearchModalOpen((prev) => !prev);
         return;
       }
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "r") {
@@ -482,6 +589,9 @@ export function App({
 
   const pendingCards =
     pendingMemoryCardsOverride ?? telemetry.pendingMemoryCards;
+
+  const activeWorkspace =
+    workspaces.find((w) => w.id === activeWorkspaceId) ?? null;
 
   return (
     <div className="vh-shell">
@@ -510,6 +620,8 @@ export function App({
             archive={archive}
             selectedCaptureId={activeCapture?.id ?? null}
             onSelectCapture={(id) => void handleSelectCapture(id)}
+            onOpenSearchModal={() => setIsSearchModalOpen(true)}
+            onOpenExport={() => setIsExportModalOpen(true)}
           />
 
           <CenterCapturePane
@@ -529,6 +641,18 @@ export function App({
             onUpdateBlockText={(blkId, txt) =>
               void handleUpdateBlockText(blkId, txt)
             }
+            onSplitBlock={(blkId, offset) => handleSplitBlock(blkId, offset)}
+            onMergeBlocks={(firstId, secondId) =>
+              handleMergeBlocks(firstId, secondId)
+            }
+            onRenameSpeaker={(spkId, name) => handleRenameSpeaker(spkId, name)}
+            onMergeSpeakers={(srcId, tgtId) =>
+              handleMergeSpeakers(srcId, tgtId)
+            }
+            onUpsertEditorNote={(blkId, txt) =>
+              handleUpsertEditorNote(blkId, txt)
+            }
+            onDeleteEditorNote={(blkId) => handleDeleteEditorNote(blkId)}
             onRunPolish={(profId) => void handleRunPolish(profId)}
           />
 
@@ -545,6 +669,23 @@ export function App({
       </div>
 
       <TelemetryStatusBar telemetry={telemetry} />
+
+      <SearchModal
+        isOpen={isSearchModalOpen}
+        workspaceId={activeWorkspaceId}
+        workspaceName={activeWorkspace?.name ?? "Workspace"}
+        client={client}
+        onClose={() => setIsSearchModalOpen(false)}
+        onSelectHit={(hit) => void handleSelectSearchHit(hit)}
+      />
+
+      <ExportModal
+        isOpen={isExportModalOpen}
+        activeCapture={activeCapture}
+        activeWorkspace={activeWorkspace}
+        client={client}
+        onClose={() => setIsExportModalOpen(false)}
+      />
     </div>
   );
 }

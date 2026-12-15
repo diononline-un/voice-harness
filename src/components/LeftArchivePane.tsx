@@ -38,6 +38,8 @@ export interface LeftArchivePaneProps {
   archive: GroupedArchiveView;
   selectedCaptureId: string | null;
   onSelectCapture: (captureId: string) => void;
+  onOpenSearchModal: () => void;
+  onOpenExport: () => void;
 }
 
 function ArchiveRow({
@@ -89,6 +91,8 @@ export function LeftArchivePane({
   archive,
   selectedCaptureId,
   onSelectCapture,
+  onOpenSearchModal,
+  onOpenExport,
 }: LeftArchivePaneProps): React.ReactElement {
   const [showAppearance, setShowAppearance] = useState(false);
   const [showNewWorkspace, setShowNewWorkspace] = useState(false);
@@ -158,6 +162,13 @@ export function LeftArchivePane({
         <div className="field-inline">
           <button
             type="button"
+            className="quiet-tab"
+            onClick={onOpenExport}
+          >
+            Export
+          </button>
+          <button
+            type="button"
             className="icon-btn"
             aria-pressed={showAppearance}
             aria-label="Appearance and custom CSS"
@@ -207,7 +218,7 @@ export function LeftArchivePane({
         />
       )}
 
-      <div role="search">
+      <div className="search-row" role="search">
         <label className="sr-only" htmlFor="vh-archive-search">
           Search archive
         </label>
@@ -220,6 +231,15 @@ export function LeftArchivePane({
           value={searchQuery}
           onChange={(e) => onSearchChange(e.target.value)}
         />
+        <button
+          type="button"
+          className="quiet-tab mono"
+          aria-label="Open full-text search"
+          title="Open full-text search (Ctrl+K)"
+          onClick={onOpenSearchModal}
+        >
+          Ctrl+K
+        </button>
       </div>
 
       <nav className="quiet-nav-strip" aria-label="Primary Areas">

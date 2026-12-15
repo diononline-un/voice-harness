@@ -28,6 +28,21 @@ export interface CenterCapturePaneProps {
   onAttachTag: (tag: string) => void;
   onDetachTag: (tag: string) => void;
   onUpdateBlockText: (blockId: string, nextText: string) => void;
+  onSplitBlock: (
+    blockId: string,
+    charOffset: number
+  ) => Promise<string | null> | void;
+  onMergeBlocks: (
+    firstBlockId: string,
+    secondBlockId: string
+  ) => Promise<void> | void;
+  onRenameSpeaker: (speakerId: string, newName: string) => Promise<void> | void;
+  onMergeSpeakers: (
+    sourceSpeakerId: string,
+    targetSpeakerId: string
+  ) => Promise<void> | void;
+  onUpsertEditorNote: (blockId: string, text: string) => Promise<void> | void;
+  onDeleteEditorNote: (blockId: string) => Promise<void> | void;
   onRunPolish: (profileId: string) => void;
 }
 
@@ -44,6 +59,12 @@ export function CenterCapturePane({
   onAttachTag,
   onDetachTag,
   onUpdateBlockText,
+  onSplitBlock,
+  onMergeBlocks,
+  onRenameSpeaker,
+  onMergeSpeakers,
+  onUpsertEditorNote,
+  onDeleteEditorNote,
   onRunPolish,
 }: CenterCapturePaneProps): React.ReactElement {
   const [activeLensId, setActiveLensId] = useState<string>("transcript");
@@ -362,6 +383,12 @@ export function CenterCapturePane({
             speakerFilterId={speakerFilterId}
             onSeekMs={onSeekMs}
             onUpdateBlockText={onUpdateBlockText}
+            onSplitBlock={onSplitBlock}
+            onMergeBlocks={onMergeBlocks}
+            onRenameSpeaker={onRenameSpeaker}
+            onMergeSpeakers={onMergeSpeakers}
+            onUpsertEditorNote={onUpsertEditorNote}
+            onDeleteEditorNote={onDeleteEditorNote}
           />
         )}
       </div>

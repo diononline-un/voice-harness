@@ -1,0 +1,21 @@
+# Rust / Cargo / Tauri codegen
+/target/
+/src-tauri/gen/
+**/*.rs.bk
+
+# Node / Vite
+/node_modules/
+/dist/
+/dist-ssr/
+*.local
+
+# Databases & temporary artifacts
+*.db
+*.db-wal
+*.db-shm
+
+# OS / Editor
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json

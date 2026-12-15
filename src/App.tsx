@@ -1,0 +1,550 @@
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { CenterCapturePane } from "./components/CenterCapturePane";
+import { LeftArchivePane } from "./components/LeftArchivePane";
+import { RightHorizonPane } from "./components/RightHorizonPane";
+import { TelemetryStatusBar } from "./components/TelemetryStatusBar";
+import { vhIpc, type VhIpcClient } from "./lib/ipc";
+import type {
+  AppearanceState,
+  Area,
+  CaptureDetail,
+  CompanionEngineState,
+  GroupedArchiveView,
+  HorizonEvent,
+  PolishProfileSummary,
+  PrimaryBucket,
+  TaskItem,
+  TelemetrySnapshot,
+  UpdateAppearanceInput,
+  WorkspaceSummary,
+} from "./types";
+
+export interface AppProps {
+  client?: VhIpcClient;
+  pendingMemoryCardsOverride?: number;
+}
+
+function applyAppearanceToDom(appearance: AppearanceState): void {
+  const root = document.documentElement;
+  root.dataset.theme = appearance.theme;
+  root.dataset.accent = appearance.accent;
+  root.style.setProperty("--tile-opacity", String(appearance.tileOpacity));
+  root.style.setProperty("--glass-blur", `${appearance.glassBlur}px`);
+
+  let styleEl = document.getElementById(
+    "vh-user-theme-css"
+  ) as HTMLStyleElement | null;
+  if (!styleEl) {
+    styleEl = document.createElement("style");
+    styleEl.id = "vh-user-theme-css";
+    document.head.appendChild(styleEl);
+  } else if (document.head.lastElementChild !== styleEl) {
+    document.head.appendChild(styleEl);
+  }
+  styleEl.textContent = appearance.customCss;
+}
+
+const DEFAULT_APPEARANCE: AppearanceState = {
+  theme: "carbon",
+  accent: "copper",
+  tileOpacity: 0.76,
+  glassBlur: 16,
+  customCss: "",
+  themeCssPath: "~/.config/voice-harness/theme.css",
+};
+
+const DEFAULT_TELEMETRY: TelemetrySnapshot = {
+  activeModel: "cohere-transcribe-2.0 · Q8_0 (CPU)",
+  cpuRtfLabel: "CPU 38x RTF · 612 MiB",
+  sessionPolishTokens: 0,
+  vocabTermCount: 0,
+  contextSourceCount: 0,
+  pendingMemoryCards: 0,
+};
+
+export function App({
+  client = vhIpc,
+  pendingMemoryCardsOverride,
+}: AppProps): React.ReactElement {
+  const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
+  const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>("");
+  const [appearance, setAppearance] =
+    useState<AppearanceState>(DEFAULT_APPEARANCE);
+  const [archive, setArchive] = useState<GroupedArchiveView>({
+    pinned: [],
+    folders: [],
+    historyGroups: [],
+  });
+  const [workspaceTags, setWorkspaceTags] = useState<string[]>([]);
+  const [activeCapture, setActiveCapture] = useState<CaptureDetail | null>(
+    null
+  );
+  const [polishProfiles, setPolishProfiles] = useState<PolishProfileSummary[]>(
+    []
+  );
+  const [workspaceOpenTasks, setWorkspaceOpenTasks] = useState<TaskItem[]>([]);
+  const [horizonEvents, setHorizonEvents] = useState<HorizonEvent[]>([]);
+  const [telemetry, setTelemetry] =
+    useState<TelemetrySnapshot>(DEFAULT_TELEMETRY);
+
+  const [activeBucket, setActiveBucket] = useState<PrimaryBucket>("All");
+  const [activeSubArea, setActiveSubArea] = useState<string>("All");
+  const [activeTag, setActiveTag] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState<string>("");
+
+  const [currentTimeMs, setCurrentTimeMs] = useState<number>(94_000);
+  const [isPlaying, setIsPlaying] = useState<boolean>(false);
+  const [isRecording, setIsRecording] = useState<boolean>(false);
+  const [isPolishing, setIsPolishing] = useState<boolean>(false);
+
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    client.bootstrapWorkbench().then((boot) => {
+      if (cancelled) return;
+      setWorkspaces(boot.workspaces);
+      setActiveWorkspaceId(boot.activeWorkspaceId);
+      setAppearance(boot.appearance);
+      applyAppearanceToDom(boot.appearance);
+      setArchive(boot.archive);
+      setWorkspaceTags(boot.workspaceTags);
+      setActiveCapture(boot.activeCapture);
+      setPolishProfiles(boot.polishProfiles);
+      setWorkspaceOpenTasks(boot.workspaceOpenTasks);
+      setHorizonEvents(boot.horizonEvents);
+      setTelemetry(boot.telemetry);
+      setCurrentTimeMs(boot.activeCapture?.blocks[0]?.startMs ?? 0);
+    });
+
+    let unlisten: (() => void) | null = null;
+    client.subscribeThemeCss((newCss) => {
+      if (cancelled) return;
+      setAppearance((prev) => {
+        const next = { ...prev, customCss: newCss };
+        applyAppearanceToDom(next);
+        return next;
+      });
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlisten = fn;
+    });
+
+    return () => {
+      cancelled = true;
+      if (unlisten) unlisten();
+    };
+  }, [client]);
+
+  const refreshArchive = useCallback(
+    async (
+      wsId: string,
+      bucket: PrimaryBucket,
+      subArea: string,
+      tag: string | null,
+      query: string,
+      preferredCaptureId?: string | null
+    ) => {
+      if (!wsId) return;
+      const [nextArchive, nextWorkspaces, nextTags, nextOpenTasks] =
+        await Promise.all([
+          client.listGroupedArchive({
+            workspaceId: wsId,
+            bucket,
+            subArea: bucket === "Meetings" ? subArea : null,
+            tag,
+            searchQuery: query || null,
+          }),
+          client.listWorkspaces(),
+          client.listWorkspaceTags(wsId),
+          client.listWorkspaceOpenTasks(wsId),
+        ]);
+      setArchive(nextArchive);
+      setWorkspaces(nextWorkspaces);
+      setWorkspaceTags(nextTags);
+      setWorkspaceOpenTasks(nextOpenTasks);
+
+      const allVisibleIds = [
+        ...nextArchive.pinned.map((c) => c.id),
+        ...nextArchive.historyGroups.flatMap((g) =>
+          g.captures.map((c) => c.id)
+        ),
+      ];
+
+      const targetId =
+        preferredCaptureId && allVisibleIds.includes(preferredCaptureId)
+          ? preferredCaptureId
+          : allVisibleIds[0] ?? null;
+
+      if (targetId) {
+        const detail = await client.getCaptureDetail(targetId);
+        setActiveCapture(detail);
+        setTelemetry((prev) => ({ ...prev, activeModel: detail.asrModel }));
+      } else {
+        setActiveCapture(null);
+      }
+    },
+    [client]
+  );
+
+  useEffect(() => {
+    if (!isPlaying || !activeCapture) return;
+    const timer = window.setInterval(() => {
+      setCurrentTimeMs((prev) => {
+        if (prev + 1_000 >= activeCapture.durationMs) {
+          setIsPlaying(false);
+          return 0;
+        }
+        return prev + 1_000;
+      });
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [isPlaying, activeCapture]);
+
+  async function handleSelectWorkspace(workspaceId: string): Promise<void> {
+    setActiveBucket("All");
+    setActiveSubArea("All");
+    setActiveTag(null);
+    setSearchQuery("");
+    const boot = await client.setActiveWorkspace(workspaceId);
+    setWorkspaces(boot.workspaces);
+    setActiveWorkspaceId(boot.activeWorkspaceId);
+    setArchive(boot.archive);
+    setWorkspaceTags(boot.workspaceTags);
+    setActiveCapture(boot.activeCapture);
+    setWorkspaceOpenTasks(boot.workspaceOpenTasks);
+    setTelemetry(boot.telemetry);
+    setCurrentTimeMs(boot.activeCapture?.blocks[0]?.startMs ?? 0);
+  }
+
+  async function handleCreateWorkspace(name: string): Promise<void> {
+    const created = await client.createWorkspace(name);
+    await handleSelectWorkspace(created.id);
+  }
+
+  async function handleUpdateAppearance(
+    update: UpdateAppearanceInput
+  ): Promise<void> {
+    setAppearance((prev) => {
+      const optimistic: AppearanceState = {
+        ...prev,
+        ...(update.theme !== undefined ? { theme: update.theme } : {}),
+        ...(update.accent !== undefined ? { accent: update.accent } : {}),
+        ...(update.tileOpacity !== undefined
+          ? { tileOpacity: update.tileOpacity }
+          : {}),
+        ...(update.glassBlur !== undefined
+          ? { glassBlur: update.glassBlur }
+          : {}),
+        ...(update.customCss !== undefined
+          ? { customCss: update.customCss }
+          : {}),
+      };
+      applyAppearanceToDom(optimistic);
+      return optimistic;
+    });
+    const next = await client.updateAppearance(update);
+    setAppearance(next);
+    applyAppearanceToDom(next);
+  }
+
+  async function handleSelectBucket(bucket: PrimaryBucket): Promise<void> {
+    const nextSub = "All";
+    setActiveBucket(bucket);
+    setActiveSubArea(nextSub);
+    await refreshArchive(
+      activeWorkspaceId,
+      bucket,
+      nextSub,
+      activeTag,
+      searchQuery,
+      activeCapture?.id
+    );
+  }
+
+  async function handleSelectSubArea(subArea: string): Promise<void> {
+    setActiveSubArea(subArea);
+    await refreshArchive(
+      activeWorkspaceId,
+      activeBucket,
+      subArea,
+      activeTag,
+      searchQuery,
+      activeCapture?.id
+    );
+  }
+
+  async function handleToggleTagFilter(tag: string): Promise<void> {
+    const nextTag = activeTag === tag ? null : tag;
+    setActiveTag(nextTag);
+    await refreshArchive(
+      activeWorkspaceId,
+      activeBucket,
+      activeSubArea,
+      nextTag,
+      searchQuery,
+      activeCapture?.id
+    );
+  }
+
+  async function handleSearchChange(q: string): Promise<void> {
+    setSearchQuery(q);
+    await refreshArchive(
+      activeWorkspaceId,
+      activeBucket,
+      activeSubArea,
+      activeTag,
+      q,
+      activeCapture?.id
+    );
+  }
+
+  async function handleSelectCapture(captureId: string): Promise<void> {
+    const detail = await client.getCaptureDetail(captureId);
+    setActiveCapture(detail);
+    setIsPlaying(false);
+    setCurrentTimeMs(detail.blocks[0]?.startMs ?? 0);
+    setTelemetry((prev) => ({ ...prev, activeModel: detail.asrModel }));
+  }
+
+  const handleRecordQuickCapture = useCallback(async () => {
+    if (!activeWorkspaceId) return;
+    setIsRecording(true);
+    try {
+      const created = await client.createQuickUnsortedNote(activeWorkspaceId);
+      setActiveBucket("Unsorted");
+      setActiveSubArea("All");
+      setActiveTag(null);
+      await refreshArchive(
+        activeWorkspaceId,
+        "Unsorted",
+        "All",
+        null,
+        "",
+        created.id
+      );
+      setCurrentTimeMs(0);
+    } finally {
+      setIsRecording(false);
+    }
+  }, [activeWorkspaceId, client, refreshArchive]);
+
+  async function handleTogglePin(): Promise<void> {
+    if (!activeCapture) return;
+    await client.setCapturePinned(activeCapture.id, !activeCapture.pinned);
+    await refreshArchive(
+      activeWorkspaceId,
+      activeBucket,
+      activeSubArea,
+      activeTag,
+      searchQuery,
+      activeCapture.id
+    );
+  }
+
+  async function handleUpdateOrganization(
+    area: Area,
+    subArea: string | null,
+    folder: string | null
+  ): Promise<void> {
+    if (!activeCapture) return;
+    const updated = await client.updateCaptureOrganization(
+      activeCapture.id,
+      area,
+      subArea,
+      folder
+    );
+    setActiveCapture(updated);
+    await refreshArchive(
+      activeWorkspaceId,
+      activeBucket,
+      activeSubArea,
+      activeTag,
+      searchQuery,
+      updated.id
+    );
+  }
+
+  async function handleAttachTag(tag: string): Promise<void> {
+    if (!activeCapture) return;
+    await client.attachTag(activeCapture.id, tag);
+    await refreshArchive(
+      activeWorkspaceId,
+      activeBucket,
+      activeSubArea,
+      activeTag,
+      searchQuery,
+      activeCapture.id
+    );
+  }
+
+  async function handleDetachTag(tag: string): Promise<void> {
+    if (!activeCapture) return;
+    await client.detachTag(activeCapture.id, tag);
+    await refreshArchive(
+      activeWorkspaceId,
+      activeBucket,
+      activeSubArea,
+      activeTag,
+      searchQuery,
+      activeCapture.id
+    );
+  }
+
+  async function handleUpdateBlockText(
+    blockId: string,
+    nextText: string
+  ): Promise<void> {
+    if (!activeCapture) return;
+    setActiveCapture({
+      ...activeCapture,
+      blocks: activeCapture.blocks.map((b) =>
+        b.id === blockId ? { ...b, text: nextText } : b
+      ),
+    });
+    await client.updateTranscriptBlockText(blockId, nextText);
+  }
+
+  async function handleRunPolish(profileId: string): Promise<void> {
+    if (!activeCapture || isPolishing) return;
+    setIsPolishing(true);
+    try {
+      const out = await client.runStarterPolish(activeCapture.id, profileId);
+      const reloaded = await client.getCaptureDetail(activeCapture.id);
+      setActiveCapture(reloaded);
+      setTelemetry((prev) => ({
+        ...prev,
+        sessionPolishTokens: prev.sessionPolishTokens + out.tokensUsed,
+      }));
+    } finally {
+      setIsPolishing(false);
+    }
+  }
+
+  async function handleToggleTask(taskId: string, done: boolean): Promise<void> {
+    await client.toggleTask(taskId, done);
+    if (activeCapture) {
+      const reloaded = await client.getCaptureDetail(activeCapture.id);
+      setActiveCapture(reloaded);
+    }
+    if (activeWorkspaceId) {
+      const nextOpen = await client.listWorkspaceOpenTasks(activeWorkspaceId);
+      setWorkspaceOpenTasks(nextOpen);
+    }
+  }
+
+  async function handleJumpToCaptureMs(
+    captureId: string,
+    targetMs: number
+  ): Promise<void> {
+    const detail = await client.getCaptureDetail(captureId);
+    setActiveCapture(detail);
+    setCurrentTimeMs(targetMs);
+    setIsPlaying(false);
+    setTelemetry((prev) => ({ ...prev, activeModel: detail.asrModel }));
+  }
+
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent): void {
+      const target = e.target as HTMLElement | null;
+      const isEditable =
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable);
+
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "r") {
+        e.preventDefault();
+        void handleRecordQuickCapture();
+        return;
+      }
+      if (!isEditable && e.code === "Space") {
+        e.preventDefault();
+        setIsPlaying((prev) => !prev);
+      }
+    }
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleRecordQuickCapture]);
+
+  const engineState: CompanionEngineState = isRecording
+    ? "recording"
+    : isPolishing
+      ? "polishing"
+      : "idle";
+
+  const pendingCards =
+    pendingMemoryCardsOverride ?? telemetry.pendingMemoryCards;
+
+  return (
+    <div className="vh-shell">
+      <div className="vh-scroll-stage">
+        <div className="vh-workbench">
+          <LeftArchivePane
+            workspaces={workspaces}
+            activeWorkspaceId={activeWorkspaceId}
+            onSelectWorkspace={(wsId) => void handleSelectWorkspace(wsId)}
+            onCreateWorkspace={(name) => void handleCreateWorkspace(name)}
+            appearance={appearance}
+            onUpdateAppearance={(upd) => void handleUpdateAppearance(upd)}
+            engineState={engineState}
+            pendingMemoryCards={pendingCards}
+            onRecordClick={() => void handleRecordQuickCapture()}
+            searchQuery={searchQuery}
+            onSearchChange={(q) => void handleSearchChange(q)}
+            searchInputRef={searchInputRef}
+            activeBucket={activeBucket}
+            onSelectBucket={(b) => void handleSelectBucket(b)}
+            activeSubArea={activeSubArea}
+            onSelectSubArea={(s) => void handleSelectSubArea(s)}
+            workspaceTags={workspaceTags}
+            activeTag={activeTag}
+            onToggleTagFilter={(t) => void handleToggleTagFilter(t)}
+            archive={archive}
+            selectedCaptureId={activeCapture?.id ?? null}
+            onSelectCapture={(id) => void handleSelectCapture(id)}
+          />
+
+          <CenterCapturePane
+            capture={activeCapture}
+            currentTimeMs={currentTimeMs}
+            isPlaying={isPlaying}
+            isPolishing={isPolishing}
+            polishProfiles={polishProfiles}
+            onTogglePlay={() => setIsPlaying((prev) => !prev)}
+            onSeekMs={(ms) => setCurrentTimeMs(ms)}
+            onTogglePin={() => void handleTogglePin()}
+            onUpdateOrganization={(area, sub, folder) =>
+              void handleUpdateOrganization(area, sub, folder)
+            }
+            onAttachTag={(tag) => void handleAttachTag(tag)}
+            onDetachTag={(tag) => void handleDetachTag(tag)}
+            onUpdateBlockText={(blkId, txt) =>
+              void handleUpdateBlockText(blkId, txt)
+            }
+            onRunPolish={(profId) => void handleRunPolish(profId)}
+          />
+
+          <RightHorizonPane
+            horizonEvents={horizonEvents}
+            activeCapture={activeCapture}
+            workspaceOpenTasks={workspaceOpenTasks}
+            onRecordLiveEvent={() => void handleRecordQuickCapture()}
+            onToggleTask={(tid, done) => void handleToggleTask(tid, done)}
+            onSeekCurrentCaptureMs={(ms) => setCurrentTimeMs(ms)}
+            onJumpToCaptureMs={(cid, ms) => void handleJumpToCaptureMs(cid, ms)}
+          />
+        </div>
+      </div>
+
+      <TelemetryStatusBar telemetry={telemetry} />
+    </div>
+  );
+}

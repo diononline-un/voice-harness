@@ -54,6 +54,16 @@ pub fn run() {
             let service = VhService::open(&db_path, &config_dir)
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)?;
 
+            if let Ok(exe) = env::current_exe() {
+                let _ = service.set_worker_supervisor_config(
+                    vh_core::transcription::WorkerSupervisorConfig {
+                        executable: Some(exe),
+                        leading_args: Vec::new(),
+                        bleed_gate: Default::default(),
+                    },
+                );
+            }
+
             let app_handle = app.handle().clone();
             let watcher = service
                 .watch_theme_css(move |updated_css| {

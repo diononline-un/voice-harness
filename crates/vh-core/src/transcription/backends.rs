@@ -109,6 +109,8 @@ pub struct WorkerJsonSegment {
 #[serde(rename_all = "camelCase")]
 pub struct WorkerJsonResponse {
     #[serde(default)]
+    pub native_inference: bool,
+    #[serde(default)]
     pub model_label: Option<String>,
     #[serde(default)]
     pub rtf_x: Option<f32>,
@@ -134,13 +136,33 @@ impl LocalTranscribeCppBackend {
         Self { config, model_dirs }
     }
 
-    fn resolve_model_arg_and_rss(&self, model_id: &str) -> (String, String, u32) {
+    fn resolve_model_arg_and_rss(&self, model_id: &str) -> (String, String, u32, Option<PathBuf>) {
+        if Path::new(model_id).is_file() {
+            let stem = Path::new(model_id)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or(model_id);
+            return (
+                model_id.to_string(),
+                format!("{stem} · GGUF"),
+                684,
+                None,
+            );
+        }
+
         let discovered = discover_speech_models(
             self.model_dirs.handy_models_dir.as_deref(),
             self.model_dirs.hf_cache_dir.as_deref(),
             self.model_dirs.app_models_dir.as_deref(),
         )
         .unwrap_or_default();
+
+        let diarize_path = discovered
+            .iter()
+            .find(|m| m.id.eq_ignore_ascii_case("Nemotron-3-Diarization"))
+            .and_then(|m| m.local_path.as_deref())
+            .map(PathBuf::from)
+            .filter(|p| p.is_file());
 
         if let Some(found) = discovered.into_iter().find(|m| {
             m.id.eq_ignore_ascii_case(model_id)
@@ -149,7 +171,7 @@ impl LocalTranscribeCppBackend {
             let arg = found.local_path.unwrap_or_else(|| found.id.clone());
             let est_rss = ((found.size_mib * 1.12).round() as u32).max(160);
             let label = format!("{} · {}", found.id, found.quantization);
-            return (arg, label, est_rss);
+            return (arg, label, est_rss, diarize_path);
         }
 
         let est_rss = if model_id.contains("cohere-transcribe-2.0-nano") {
@@ -159,7 +181,12 @@ impl LocalTranscribeCppBackend {
         } else {
             684
         };
-        (model_id.to_string(), format!("{model_id} · Q8_0"), est_rss)
+        (
+            model_id.to_string(),
+            format!("{model_id} · Q8_0"),
+            est_rss,
+            diarize_path,
+        )
     }
 
     pub async fn transcribe_rich(
@@ -267,7 +294,15 @@ impl LocalTranscribeCppBackend {
             .or_else(|| effective_mic_wav_path.parent().map(Path::to_path_buf))
             .unwrap_or_else(std::env::temp_dir);
         let vad_model_path = ensure_bundled_silero_vad_on_disk(&app_models_dir)?;
-        let (model_arg, base_label, est_rss) = self.resolve_model_arg_and_rss(&request.model_id);
+        let (model_arg, base_label, est_rss, diarize_model_path) =
+            self.resolve_model_arg_and_rss(&request.model_id);
+
+        if self.config.leading_args.is_empty() && !Path::new(&model_arg).is_file() {
+            return Err(VhError::Validation(format!(
+                "Local GGUF speech model '{}' is not downloaded yet. Open Engine -> Download & use, or switch to Cloud STT API.",
+                request.model_id
+            )));
+        }
 
         let first_attempt = self
             .spawn_worker_once(
@@ -275,6 +310,7 @@ impl LocalTranscribeCppBackend {
                 request,
                 effective_mic_wav_path,
                 &vad_model_path,
+                diarize_model_path.as_deref(),
                 &model_arg,
                 request.prefer_cpu_only,
                 vocabulary_hints,
@@ -292,6 +328,7 @@ impl LocalTranscribeCppBackend {
                         request,
                         effective_mic_wav_path,
                         &vad_model_path,
+                        diarize_model_path.as_deref(),
                         &model_arg,
                         true,
                         vocabulary_hints,
@@ -355,6 +392,8 @@ impl LocalTranscribeCppBackend {
                         end_ms: w.end_ms,
                     })
                     .collect()
+            } else if parsed.native_inference {
+                Vec::new()
             } else {
                 synthesize_words_for_spans(
                     &detect_speech_vad(mic_pcm, &VadOptions::default()),
@@ -375,6 +414,8 @@ impl LocalTranscribeCppBackend {
                         end_ms: w.end_ms,
                     })
                     .collect()
+            } else if parsed.native_inference {
+                Vec::new()
             } else if let Some(spans) = surviving_you_spans {
                 synthesize_words_for_spans(spans, "You", vocabulary_hints)
             } else {
@@ -398,6 +439,8 @@ impl LocalTranscribeCppBackend {
                             end_ms: w.end_ms,
                         })
                         .collect()
+                } else if parsed.native_inference {
+                    Vec::new()
                 } else {
                     let app_spans = detect_speech_vad(app_pcm, &VadOptions::default());
                     synthesize_words_for_spans(&app_spans, "Remote", vocabulary_hints)
@@ -440,6 +483,7 @@ impl LocalTranscribeCppBackend {
         request: &TranscriptionRequest,
         effective_mic_wav_path: &Path,
         vad_model_path: &Path,
+        diarize_model_path: Option<&Path>,
         model_arg: &str,
         prefer_cpu_only: bool,
         vocabulary_hints: &[String],
@@ -465,6 +509,9 @@ impl LocalTranscribeCppBackend {
             .arg("--mic-wav")
             .arg(effective_mic_wav_path);
 
+        if let Some(diar_path) = diarize_model_path {
+            cmd.arg("--diarize-model").arg(diar_path);
+        }
         if let Some(ref app_wav) = request.app_scratch_wav_path {
             if request.capture_kind == CaptureKind::CaptureMeeting && app_wav.exists() {
                 cmd.arg("--app-wav").arg(app_wav);
@@ -522,7 +569,7 @@ impl LocalTranscribeCppBackend {
         suppressed_bleed_windows: usize,
         _started: Instant,
     ) -> VhResult<RichTranscriptionOutput> {
-        let (_, base_label, est_rss) = self.resolve_model_arg_and_rss(&request.model_id);
+        let (_, base_label, est_rss, _) = self.resolve_model_arg_and_rss(&request.model_id);
         let mode_suffix = if request.prefer_cpu_only {
             "CPU"
         } else {

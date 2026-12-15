@@ -29,4 +29,5 @@ symphonia-adapter-libopus = { version = "0.2.9", default-features = false }
 tempfile = "3.13"
 thiserror = "2.0"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "net", "process"] }
+transcribe-cpp = { version = "0.6.0", default-features = false, features = ["serde"] }
 uuid = { version = "1", features = ["v4", "serde"] }

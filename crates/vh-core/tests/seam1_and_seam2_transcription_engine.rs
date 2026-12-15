@@ -1221,3 +1221,47 @@ fn handy_models_catalog_pins_revisions_and_recommends_by_hardware_and_spoken_lan
     );
 }
 
+#[test]
+fn native_transcribe_cpp_loads_bundled_silero_vad_gguf_and_runs_vad_session() {
+    use vh_core::transcription::{verify_native_silero_vad_inference, WorkerCliArgs};
+
+    let tmp = TempDir::new().unwrap();
+    let frame_count = verify_native_silero_vad_inference(tmp.path()).unwrap();
+    assert!(
+        frame_count >= 25,
+        "Expected native transcribe-cpp Silero VAD v6.2 to score 1s of audio frames, got {frame_count}"
+    );
+
+    let parsed = WorkerCliArgs::parse([
+        "--worker",
+        "--cpu-only",
+        "--model",
+        "/tmp/parakeet-ultra-Q8_0.gguf",
+        "--vad-model",
+        "/tmp/silero-vad-v6.2.gguf",
+        "--diarize-model",
+        "/tmp/Nemotron-3-Diarization-Q8_0.gguf",
+        "--capture-kind",
+        "Capture-Meeting",
+        "--capture-id",
+        "cap-123",
+        "--mic-wav",
+        "/tmp/mic.wav",
+        "--app-wav",
+        "/tmp/app.wav",
+        "--language",
+        "de",
+        "--vocab-hints",
+        "PipeWire,Hyprland",
+    ])
+    .unwrap();
+    assert!(parsed.cpu_only);
+    assert_eq!(parsed.capture_kind, CaptureKind::CaptureMeeting);
+    assert_eq!(parsed.language.as_deref(), Some("de"));
+    assert_eq!(
+        parsed.vocabulary_hints,
+        vec!["PipeWire".to_string(), "Hyprland".to_string()]
+    );
+}
+
+

@@ -7,8 +7,10 @@ rust-version.workspace = true
 description = "Core SQLite archive, domain models, theme canvas watcher, and boundary traits for Voice Harness"
 
 [features]
-default = ["pipewire-linux"]
+default = ["pipewire-linux", "native-stt"]
 pipewire-linux = ["dep:pipewire"]
+native-stt = ["dep:transcribe-cpp"]
+vulkan = ["native-stt", "transcribe-cpp/vulkan"]
 
 [dependencies]
 async-trait.workspace = true
@@ -28,6 +30,7 @@ symphonia.workspace = true
 symphonia-adapter-libopus.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+transcribe-cpp = { workspace = true, optional = true }
 uuid.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]

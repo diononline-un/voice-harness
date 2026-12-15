@@ -12,6 +12,7 @@ pub mod backends;
 pub mod catalog;
 pub mod dsp;
 pub mod hardware;
+pub mod native_worker;
 
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -61,6 +62,10 @@ pub use hardware::{
     detect_host_spoken_languages, detect_spoken_languages_from_locale, probe_host_hardware,
     recommend_for_hardware, recommend_for_hardware_and_languages, CloudSttProvider,
     HardwareProfile, HardwareTier, HardwareTierRecommendation,
+};
+pub use native_worker::{
+    run_cli_worker_from_args, run_cli_worker_from_env, verify_native_silero_vad_inference,
+    WorkerCliArgs,
 };
 
 pub const TRANSCRIPTION_JOB_KIND: &str = "transcription";

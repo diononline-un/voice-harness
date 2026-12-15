@@ -1100,3 +1100,124 @@ print(json.dumps(out))
     assert_eq!(telem.active_model, "parakeet-ultra-Q8_0 · Q8_0 (CPU)");
     assert_eq!(telem.cpu_rtf_label, "CPU 34.2x RTF · 684 MiB");
 }
+
+#[test]
+fn handy_models_catalog_pins_revisions_and_recommends_by_hardware_and_spoken_languages() {
+    use vh_core::transcription::{
+        curated_speech_model_catalog, detect_spoken_languages_from_locale,
+        recommend_for_hardware_and_languages, SpeechModelRole,
+    };
+
+    // 1. Real 1.2 MiB Silero VAD v6.2 asset matches upstream SHA-256 and pinned HF commit
+    assert_eq!(BUNDLED_SILERO_VAD_GGUF.len(), 1_241_056);
+    assert_eq!(
+        compute_sha256_hex(BUNDLED_SILERO_VAD_GGUF),
+        "0d871a800c420fdd5d1b17a3aea4296d1c39608f0ff4a9295eb76457eb1c88e6"
+    );
+
+    let catalog = curated_speech_model_catalog();
+    assert!(
+        catalog.len() >= 28,
+        "Expected full handy-models 0.5.0 curated catalog, got {}",
+        catalog.len()
+    );
+    for entry in &catalog {
+        assert_eq!(
+            entry.hf_revision.len(),
+            40,
+            "Model {} must use 40-char pinned git commit revision",
+            entry.id
+        );
+        assert_eq!(
+            entry.expected_sha256.as_deref().map(str::len),
+            Some(64),
+            "Model {} must carry 64-char SHA-256 digest",
+            entry.id
+        );
+    }
+
+    // 2. Locale detection maps German desktop locale (`de_DE.UTF-8`) -> `["de", "en"]`
+    assert_eq!(
+        detect_spoken_languages_from_locale(Some("de_DE.UTF-8")),
+        vec!["de".to_string(), "en".to_string()]
+    );
+    assert_eq!(
+        detect_spoken_languages_from_locale(Some("en_US.UTF-8")),
+        vec!["en".to_string()]
+    );
+
+    let class_b_rig = HardwareProfile {
+        cpu_model: "AMD Ryzen 7 6800U".into(),
+        logical_cores: 16,
+        available_ram_mib: 12_288,
+        total_ram_mib: 16_384,
+        has_avx2: true,
+        has_avx512: false,
+        has_vulkan: false,
+        vulkan_device_name: None,
+    };
+    let class_c_rig = HardwareProfile {
+        cpu_model: "AMD Ryzen 7 7800X3D".into(),
+        logical_cores: 16,
+        available_ram_mib: 32_768,
+        total_ram_mib: 65_536,
+        has_avx2: true,
+        has_avx512: true,
+        has_vulkan: true,
+        vulkan_device_name: Some("AMD Radeon (Vulkan)".into()),
+    };
+
+    // English-only on Class B picks English-specialized Parakeet Unified
+    let rec_en = recommend_for_hardware_and_languages(&class_b_rig, &["en".into()]);
+    assert_eq!(rec_en.best_for_language_model_id, "parakeet-unified-en-0.6b");
+
+    // German + English on Class B/C NEVER recommends an English-only model
+    let rec_de_en_b =
+        recommend_for_hardware_and_languages(&class_b_rig, &["de".into(), "en".into()]);
+    assert_ne!(
+        rec_de_en_b.recommended_asr_model_id,
+        "parakeet-unified-en-0.6b"
+    );
+    let picked_b = catalog
+        .iter()
+        .find(|m| m.id == rec_de_en_b.recommended_asr_model_id && m.role == SpeechModelRole::Asr)
+        .unwrap();
+    assert!(picked_b.languages.contains(&"de".to_string()));
+    assert!(picked_b.languages.contains(&"en".to_string()));
+    assert_eq!(rec_de_en_b.fast_for_language_model_id, "cohere-transcribe-2.0-nano");
+
+    // German-only on Class C recommends 2B Cohere Transcribe 2.0 (`cohere-transcribe-2.0`)
+    let rec_de_c = recommend_for_hardware_and_languages(&class_c_rig, &["de".into()]);
+    assert_eq!(rec_de_c.best_for_language_model_id, "cohere-transcribe-2.0");
+    assert_eq!(rec_de_c.accurate_for_language_model_id, "cohere-transcribe-2.0");
+    assert_eq!(rec_de_c.fast_for_language_model_id, "cohere-transcribe-2.0-nano");
+
+    // Chinese + Japanese picks multilingual Qwen3-ASR / SenseVoice / Whisper (covering zh + ja)
+    let rec_zh_ja =
+        recommend_for_hardware_and_languages(&class_b_rig, &["zh".into(), "ja".into()]);
+    let picked_cjk = catalog
+        .iter()
+        .find(|m| m.id == rec_zh_ja.recommended_asr_model_id)
+        .unwrap();
+    assert!(picked_cjk.languages.contains(&"zh".to_string()));
+    assert!(picked_cjk.languages.contains(&"ja".to_string()));
+
+    // Persists per-Workspace spoken languages in SQLite and updates snapshot
+    let tmp = TempDir::new().unwrap();
+    let svc = VhService::open(tmp.path().join("archive.db"), tmp.path().join("cfg")).unwrap();
+    svc.set_hardware_profile_override(Some(class_c_rig)).unwrap();
+    let ws = svc.create_workspace("Engineering", Utc::now()).unwrap();
+
+    let saved = svc
+        .set_workspace_spoken_languages(&ws.id, vec!["de-DE".into(), "en".into()])
+        .unwrap();
+    assert_eq!(saved, vec!["de".to_string(), "en".to_string()]);
+
+    let snap = svc.get_transcription_engine_snapshot(&ws.id, None).unwrap();
+    assert_eq!(snap.spoken_languages, vec!["de".to_string(), "en".to_string()]);
+    assert_eq!(
+        snap.hardware.accurate_for_language_model_id,
+        "cohere-transcribe-2.0"
+    );
+}
+

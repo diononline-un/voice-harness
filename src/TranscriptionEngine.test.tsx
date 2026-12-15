@@ -185,4 +185,66 @@ describe("Voice Harness E1 — Unified Transcription Engine & Serial Job Queue (
       within(recentJobs).getAllByText("succeeded").length
     ).toBeGreaterThanOrEqual(2);
   });
+
+  it("tailors Best / Fast / Accurate model recommendations and FLEURS grades to spoken languages and hardware tier", async () => {
+    const user = userEvent.setup();
+    const client = createInMemoryIpcClient();
+    render(<App client={client} />);
+
+    await screen.findByRole("heading", {
+      name: "PipeWire Audio Routing and Wayland Scrubbing Sync",
+    });
+
+    const footer = screen.getByRole("contentinfo", {
+      name: "Engine telemetry and keyboard shortcuts",
+    });
+    await user.click(within(footer).getByRole("button", { name: "Engine" }));
+
+    const dialog = await screen.findByRole("dialog", {
+      name: "Transcription engine and model queue",
+    });
+
+    // Add German (de) to Spoken languages
+    const langGroup = within(dialog).getByRole("group", {
+      name: "Spoken language selection",
+    });
+    await user.click(
+      within(langGroup).getByRole("button", { name: "German (de)" })
+    );
+
+    const recList = within(dialog).getByLabelText(
+      "Recommended models for system and languages"
+    );
+    // English-only Parakeet Unified must NOT be recommended when German is selected
+    expect(
+      within(recList).queryByText("Parakeet Unified English 0.6B")
+    ).not.toBeInTheDocument();
+    // Multilingual German+English picks and FLEURS grades appear
+    expect(
+      within(recList).getAllByText(/de: A/i).length
+    ).toBeGreaterThanOrEqual(1);
+
+    // Expand full 30+ handy-models catalog and filter to compatible languages
+    const catalogSection = within(dialog).getByRole("region", {
+      name: "Discovered local GGUF speech models",
+    });
+    await user.click(
+      within(catalogSection).getByRole("button", {
+        name: /All catalog models/i,
+      })
+    );
+    expect(
+      within(catalogSection).getByText("Canary 180M Flash")
+    ).toBeInTheDocument();
+
+    await user.click(
+      within(catalogSection).getByRole("button", {
+        name: "Compatible languages only",
+      })
+    );
+    expect(
+      within(catalogSection).queryByText("Parakeet Unified English 0.6B")
+    ).not.toBeInTheDocument();
+  });
 });
+

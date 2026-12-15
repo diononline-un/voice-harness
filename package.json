@@ -11,6 +11,7 @@
     "check:design": "python3 check-design.py --root ."
   },
   "dependencies": {
+    "@handy-computer/models": "0.5.0",
     "@tauri-apps/api": "^2.2.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"

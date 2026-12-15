@@ -29,6 +29,7 @@ pub enum SpeechModelRole {
     Asr,
     Diarize,
     Vad,
+    LangId,
 }
 
 impl SpeechModelRole {
@@ -37,6 +38,7 @@ impl SpeechModelRole {
             Self::Asr => "asr",
             Self::Diarize => "diarize",
             Self::Vad => "vad",
+            Self::LangId => "lang_id",
         }
     }
 }
@@ -78,7 +80,11 @@ pub struct GgufHeaderInfo {
 #[serde(rename_all = "camelCase")]
 pub struct SpeechModelCatalogEntry {
     pub id: String,
+    pub catalog_id: String,
     pub display_name: String,
+    pub description: String,
+    pub parameters: Option<String>,
+    pub languages: Vec<String>,
     pub role: SpeechModelRole,
     pub quantization: String,
     pub filename: String,
@@ -86,6 +92,7 @@ pub struct SpeechModelCatalogEntry {
     pub size_mib: f32,
     pub license: String,
     pub supports_word_timestamps: bool,
+    pub supports_segment_timestamps: bool,
     pub hf_repo: String,
     pub hf_revision: String,
     pub expected_sha256: Option<String>,
@@ -100,19 +107,33 @@ impl SpeechModelCatalogEntry {
             self.hf_repo, self.hf_revision, self.filename
         )
     }
+
+    pub fn matches_id(&self, query_id: &str) -> bool {
+        self.id.eq_ignore_ascii_case(query_id) || self.catalog_id.eq_ignore_ascii_case(query_id)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiscoveredSpeechModel {
     pub id: String,
+    #[serde(default)]
+    pub catalog_id: String,
     pub display_name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub parameters: Option<String>,
+    #[serde(default)]
+    pub languages: Vec<String>,
     pub role: SpeechModelRole,
     pub quantization: String,
     pub filename: String,
     pub size_mib: f32,
     pub license: String,
     pub supports_word_timestamps: bool,
+    #[serde(default)]
+    pub supports_segment_timestamps: bool,
     pub hf_repo: String,
     pub hf_revision: String,
     pub download_url: String,
@@ -192,6 +213,101 @@ impl ModelSearchDirs {
     }
 }
 
+/// Normalizes a BCP-47 or POSIX locale language tag (`"de-DE"`, `"de_DE.UTF-8"`, `"zh-CN"`)
+/// into its canonical lowercase primary subtag (`"de"`, `"en"`, `"zh"`).
+pub fn normalize_language_code(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let before_dot = trimmed.split('.').next().unwrap_or(trimmed);
+    let before_at = before_dot.split('@').next().unwrap_or(before_dot);
+    let primary = before_at
+        .split(|c: char| c == '-' || c == '_')
+        .next()
+        .unwrap_or(before_at)
+        .trim()
+        .to_ascii_lowercase();
+    if primary.is_empty() || primary == "c" || primary == "posix" {
+        return None;
+    }
+    Some(primary)
+}
+
+fn normalize_language_list(raw_langs: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in raw_langs {
+        if let Some(code) = normalize_language_code(raw) {
+            if !out.contains(&code) {
+                out.push(code);
+            }
+        }
+    }
+    out
+}
+
+fn format_spdx_license(raw: &str, model_id: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "mit" => "MIT".into(),
+        "apache-2.0" => "Apache-2.0".into(),
+        "cc-by-4.0" => "CC-BY-4.0".into(),
+        "bsd-2-clause" => "BSD-2-Clause".into(),
+        "bsd-3-clause" => "BSD-3-Clause".into(),
+        _ => {
+            if model_id.eq_ignore_ascii_case("Nemotron-3-Diarization") {
+                "OpenMDW-1.1".into()
+            } else if model_id.to_ascii_lowercase().contains("parakeet")
+                || model_id.to_ascii_lowercase().contains("nemotron")
+                || model_id.to_ascii_lowercase().contains("sortformer")
+            {
+                "NVIDIA-Open".into()
+            } else {
+                "Upstream".into()
+            }
+        }
+    }
+}
+
+fn entry_from_handy_model(model: &handy_models::Model, role: SpeechModelRole) -> Option<SpeechModelCatalogEntry> {
+    let file = model.default_file()?;
+    let id = if model.id == "parakeet-ultra" {
+        "parakeet-ultra-Q8_0".to_string()
+    } else {
+        model.id.clone()
+    };
+    let mut aliases = vec![format!("{}.gguf", model.id)];
+    if id != model.id {
+        aliases.push(format!("{id}.gguf"));
+    }
+    let size_mib = (((file.size as f64) / (1024.0 * 1024.0)) * 10.0).round() as f32 / 10.0;
+    let supports_word_timestamps = model
+        .timestamp_granularities
+        .iter()
+        .any(|g| g == "word" || g == "token");
+    let supports_segment_timestamps = model.capabilities.timestamps;
+
+    Some(SpeechModelCatalogEntry {
+        id,
+        catalog_id: model.id.clone(),
+        display_name: model.name.clone(),
+        description: model.description.clone(),
+        parameters: model.parameters.clone(),
+        languages: normalize_language_list(&model.languages),
+        role,
+        quantization: model.quant.clone(),
+        filename: file.filename.clone(),
+        aliases,
+        size_mib: size_mib.max(0.1),
+        license: format_spdx_license(&model.license, &model.id),
+        supports_word_timestamps,
+        supports_segment_timestamps,
+        hf_repo: model.repository.clone(),
+        hf_revision: model.revision.clone(),
+        expected_sha256: Some(file.sha256.clone()),
+        bundled: false,
+    })
+}
+
 /// Verifies a GGUF v2/v3 header in-memory (`"GGUF"` magic bytes + version + counts).
 pub fn verify_gguf_bytes(bytes: &[u8]) -> VhResult<GgufHeaderInfo> {
     if bytes.len() < 24 {
@@ -245,103 +361,74 @@ pub fn ensure_bundled_silero_vad_on_disk(app_models_dir: &Path) -> VhResult<Path
     Ok(dest)
 }
 
-/// Curated E1 speech model catalog aligned with `handy-models` `0.5.0` and `transcribe-cpp` `0.6.0`.
-/// Uses direct Hugging Face resolve URLs (`huggingface.co/handy-computer/*-gguf`) exclusively —
-/// never `blob.handy.computer`.
+/// Curated speech model catalog backed directly by `handy-models` `0.5.0` (`transcribe.cpp` `0.6.0`).
+/// Uses pinned Hugging Face commit resolve URLs (`huggingface.co/handy-computer/*-gguf`) with
+/// SHA-256 verification exclusively — never `blob.handy.computer`.
 pub fn curated_speech_model_catalog() -> Vec<SpeechModelCatalogEntry> {
+    let upstream = handy_models::catalog();
     let bundled_sha = compute_sha256_hex(BUNDLED_SILERO_VAD_GGUF);
-    vec![
-        SpeechModelCatalogEntry {
-            id: BUNDLED_SILERO_VAD_ID.into(),
-            display_name: "Silero VAD v6.2".into(),
-            role: SpeechModelRole::Vad,
-            quantization: "F32".into(),
-            filename: "silero-vad-v6.2-F32.gguf".into(),
-            aliases: vec![BUNDLED_SILERO_VAD_FILENAME.into()],
-            size_mib: 1.2,
-            license: "MIT".into(),
-            supports_word_timestamps: false,
-            hf_repo: "handy-computer/silero-vad-v6.2-gguf".into(),
-            hf_revision: "main".into(),
-            expected_sha256: Some(bundled_sha),
-            bundled: true,
-        },
-        SpeechModelCatalogEntry {
-            id: "parakeet-ultra-Q8_0".into(),
-            display_name: "Parakeet Ultra".into(),
-            role: SpeechModelRole::Asr,
-            quantization: "Q8_0".into(),
-            filename: "parakeet-ultra-Q8_0.gguf".into(),
-            aliases: vec!["parakeet-ultra.gguf".into()],
-            size_mib: 706.1,
-            license: "CC-BY-4.0".into(),
-            supports_word_timestamps: true,
-            hf_repo: "handy-computer/parakeet-ultra-gguf".into(),
-            hf_revision: "main".into(),
-            expected_sha256: None,
-            bundled: false,
-        },
-        SpeechModelCatalogEntry {
-            id: "cohere-transcribe-2.0-nano".into(),
-            display_name: "Cohere Transcribe 2.0 Nano".into(),
-            role: SpeechModelRole::Asr,
-            quantization: "Q8_0".into(),
-            filename: "cohere-transcribe-2.0-nano-Q8_0.gguf".into(),
-            aliases: vec!["cohere-transcribe-2.0-nano.gguf".into()],
-            size_mib: 503.3,
-            license: "Apache-2.0".into(),
-            supports_word_timestamps: true,
-            hf_repo: "handy-computer/cohere-transcribe-2.0-nano-gguf".into(),
-            hf_revision: "main".into(),
-            expected_sha256: None,
-            bundled: false,
-        },
-        SpeechModelCatalogEntry {
-            id: "cohere-transcribe-2.0".into(),
-            display_name: "Cohere Transcribe 2.0".into(),
-            role: SpeechModelRole::Asr,
-            quantization: "Q8_0".into(),
-            filename: "cohere-transcribe-2.0-Q8_0.gguf".into(),
-            aliases: vec!["cohere-transcribe-2.0.gguf".into()],
-            size_mib: 2243.4,
-            license: "Apache-2.0".into(),
-            supports_word_timestamps: true,
-            hf_repo: "handy-computer/cohere-transcribe-2.0-gguf".into(),
-            hf_revision: "main".into(),
-            expected_sha256: None,
-            bundled: false,
-        },
-        SpeechModelCatalogEntry {
-            id: "Nemotron-3-Diarization".into(),
-            display_name: "Nemotron 3 Diarization".into(),
-            role: SpeechModelRole::Diarize,
-            quantization: "Q8_0".into(),
-            filename: "Nemotron-3-Diarization-Q8_0.gguf".into(),
-            aliases: vec!["Nemotron-3-Diarization.gguf".into()],
-            size_mib: 104.0,
-            license: "OpenMDW-1.1".into(),
-            supports_word_timestamps: false,
-            hf_repo: "handy-computer/Nemotron-3-Diarization-gguf".into(),
-            hf_revision: "main".into(),
-            expected_sha256: None,
-            bundled: false,
-        },
-        SpeechModelCatalogEntry {
-            id: "whisper-large-v3-turbo".into(),
-            display_name: "Whisper Large v3 Turbo".into(),
-            role: SpeechModelRole::Asr,
-            quantization: "Q8_0".into(),
-            filename: "whisper-large-v3-turbo-Q8_0.gguf".into(),
-            aliases: vec!["whisper-large-v3-turbo.gguf".into()],
-            size_mib: 845.3,
-            license: "MIT".into(),
-            supports_word_timestamps: false,
-            hf_repo: "handy-computer/whisper-large-v3-turbo-gguf".into(),
-            hf_revision: "main".into(),
-            expected_sha256: None,
-            bundled: false,
-        },
-    ]
+    let silero_rev = upstream
+        .model(BUNDLED_SILERO_VAD_ID)
+        .map(|m| m.revision.clone())
+        .unwrap_or_else(|| "97bbd75179f535e4708bccdf61e9278b8b60dfc7".into());
+
+    let mut entries = Vec::with_capacity(36);
+    entries.push(SpeechModelCatalogEntry {
+        id: BUNDLED_SILERO_VAD_ID.into(),
+        catalog_id: BUNDLED_SILERO_VAD_ID.into(),
+        display_name: "Silero VAD v6.2".into(),
+        description: "Bundled offline voice-activity detector for speech segmentation and silence chunking.".into(),
+        parameters: Some("2M".into()),
+        languages: Vec::new(),
+        role: SpeechModelRole::Vad,
+        quantization: "F32".into(),
+        filename: "silero-vad-v6.2-F32.gguf".into(),
+        aliases: vec![BUNDLED_SILERO_VAD_FILENAME.into()],
+        size_mib: 1.2,
+        license: "MIT".into(),
+        supports_word_timestamps: false,
+        supports_segment_timestamps: true,
+        hf_repo: "handy-computer/silero-vad-v6.2-gguf".into(),
+        hf_revision: silero_rev,
+        expected_sha256: Some(bundled_sha),
+        bundled: true,
+    });
+
+    for model in upstream.curated() {
+        // Skip non-commercial legacy weights superseded by Cohere Transcribe 2.0 / Canary v2
+        if model.id == "cohere-transcribe-03-2026"
+            || model.id == "canary-1b"
+            || model.id.ends_with("-nc")
+        {
+            continue;
+        }
+        if let Some(entry) = entry_from_handy_model(model, SpeechModelRole::Asr) {
+            entries.push(entry);
+        }
+    }
+
+    if let Some(nemotron) = upstream.model("Nemotron-3-Diarization") {
+        if let Some(mut entry) = entry_from_handy_model(nemotron, SpeechModelRole::Diarize) {
+            if entry.description.is_empty() {
+                entry.description =
+                    "Arrival-order multi-speaker diarizer (up to 8 speakers) for Capture-Meeting App tracks."
+                        .into();
+            }
+            entries.push(entry);
+        }
+    }
+
+    if let Some(lang_det) = upstream.language_detector() {
+        if let Some(mut entry) = entry_from_handy_model(lang_det, SpeechModelRole::LangId) {
+            if entry.description.is_empty() {
+                entry.description =
+                    "VoxLingua107 spoken-language detector for automatic language switching.".into();
+            }
+            entries.push(entry);
+        }
+    }
+
+    entries
 }
 
 fn find_valid_gguf_in_flat_dir(
@@ -368,6 +455,7 @@ fn find_valid_gguf_in_flat_dir(
 fn find_valid_gguf_in_hf_cache(
     hf_cache_dir: &Path,
     hf_repo: &str,
+    hf_revision: &str,
     primary_filename: &str,
     aliases: &[String],
 ) -> Option<(PathBuf, GgufHeaderInfo)> {
@@ -381,7 +469,15 @@ fn find_valid_gguf_in_hf_cache(
         return None;
     }
 
-    // 1. Check pinned `refs/main` snapshot commit first if present
+    // 1. Check exact pinned catalog revision first
+    if !hf_revision.trim().is_empty() && hf_revision != "main" {
+        let pinned_dir = snapshots_dir.join(hf_revision.trim());
+        if let Some(found) = find_valid_gguf_in_flat_dir(&pinned_dir, primary_filename, aliases) {
+            return Some(found);
+        }
+    }
+
+    // 2. Check `refs/main` snapshot commit if present
     let refs_main = repo_root.join("refs").join("main");
     if let Ok(rev) = fs::read_to_string(&refs_main) {
         let rev_trimmed = rev.trim();
@@ -393,7 +489,7 @@ fn find_valid_gguf_in_hf_cache(
         }
     }
 
-    // 2. Scan any existing snapshot directory in deterministic sorted order
+    // 3. Scan any existing snapshot directory in deterministic sorted order
     let mut snap_entries: Vec<PathBuf> = fs::read_dir(&snapshots_dir)
         .ok()?
         .filter_map(|e| e.ok().map(|entry| entry.path()))
@@ -408,6 +504,38 @@ fn find_valid_gguf_in_hf_cache(
     }
 
     None
+}
+
+fn build_discovered_from_entry(
+    entry: SpeechModelCatalogEntry,
+    download_url: String,
+    availability: ModelAvailability,
+    local_path: Option<String>,
+    gguf_version: Option<u32>,
+) -> DiscoveredSpeechModel {
+    DiscoveredSpeechModel {
+        id: entry.id,
+        catalog_id: entry.catalog_id,
+        display_name: entry.display_name,
+        description: entry.description,
+        parameters: entry.parameters,
+        languages: entry.languages,
+        role: entry.role,
+        quantization: entry.quantization,
+        filename: entry.filename,
+        size_mib: entry.size_mib,
+        license: entry.license,
+        supports_word_timestamps: entry.supports_word_timestamps,
+        supports_segment_timestamps: entry.supports_segment_timestamps,
+        hf_repo: entry.hf_repo,
+        hf_revision: entry.hf_revision,
+        download_url,
+        expected_sha256: entry.expected_sha256,
+        availability,
+        availability_label: availability.ui_label().to_string(),
+        local_path,
+        gguf_version,
+    }
 }
 
 /// Scans `~/.local/share/com.pais.handy/models/` (strictly read-only!),
@@ -437,25 +565,13 @@ pub fn discover_speech_models(
             if let Some(ref lp) = local_path {
                 matched_paths.insert(PathBuf::from(lp));
             }
-            let availability = ModelAvailability::Bundled;
-            out.push(DiscoveredSpeechModel {
-                id: entry.id,
-                display_name: entry.display_name,
-                role: entry.role,
-                quantization: entry.quantization,
-                filename: entry.filename,
-                size_mib: entry.size_mib,
-                license: entry.license,
-                supports_word_timestamps: entry.supports_word_timestamps,
-                hf_repo: entry.hf_repo,
-                hf_revision: entry.hf_revision,
+            out.push(build_discovered_from_entry(
+                entry,
                 download_url,
-                expected_sha256: entry.expected_sha256,
-                availability,
-                availability_label: availability.ui_label().to_string(),
+                ModelAvailability::Bundled,
                 local_path,
-                gguf_version: Some(bundled_hdr.version),
-            });
+                Some(bundled_hdr.version),
+            ));
             continue;
         }
 
@@ -464,29 +580,18 @@ pub fn discover_speech_models(
             if let Some((path, hdr)) = find_valid_gguf_in_hf_cache(
                 hf_dir,
                 &entry.hf_repo,
+                &entry.hf_revision,
                 &entry.filename,
                 &entry.aliases,
             ) {
                 matched_paths.insert(path.clone());
-                let availability = ModelAvailability::ReadySharedHf;
-                out.push(DiscoveredSpeechModel {
-                    id: entry.id,
-                    display_name: entry.display_name,
-                    role: entry.role,
-                    quantization: entry.quantization,
-                    filename: entry.filename,
-                    size_mib: entry.size_mib,
-                    license: entry.license,
-                    supports_word_timestamps: entry.supports_word_timestamps,
-                    hf_repo: entry.hf_repo,
-                    hf_revision: entry.hf_revision,
+                out.push(build_discovered_from_entry(
+                    entry,
                     download_url,
-                    expected_sha256: entry.expected_sha256,
-                    availability,
-                    availability_label: availability.ui_label().to_string(),
-                    local_path: Some(path.to_string_lossy().into_owned()),
-                    gguf_version: Some(hdr.version),
-                });
+                    ModelAvailability::ReadySharedHf,
+                    Some(path.to_string_lossy().into_owned()),
+                    Some(hdr.version),
+                ));
                 continue;
             }
         }
@@ -497,25 +602,13 @@ pub fn discover_speech_models(
                 find_valid_gguf_in_flat_dir(handy_dir, &entry.filename, &entry.aliases)
             {
                 matched_paths.insert(path.clone());
-                let availability = ModelAvailability::ReadySharedHandy;
-                out.push(DiscoveredSpeechModel {
-                    id: entry.id,
-                    display_name: entry.display_name,
-                    role: entry.role,
-                    quantization: entry.quantization,
-                    filename: entry.filename,
-                    size_mib: entry.size_mib,
-                    license: entry.license,
-                    supports_word_timestamps: entry.supports_word_timestamps,
-                    hf_repo: entry.hf_repo,
-                    hf_revision: entry.hf_revision,
+                out.push(build_discovered_from_entry(
+                    entry,
                     download_url,
-                    expected_sha256: entry.expected_sha256,
-                    availability,
-                    availability_label: availability.ui_label().to_string(),
-                    local_path: Some(path.to_string_lossy().into_owned()),
-                    gguf_version: Some(hdr.version),
-                });
+                    ModelAvailability::ReadySharedHandy,
+                    Some(path.to_string_lossy().into_owned()),
+                    Some(hdr.version),
+                ));
                 continue;
             }
         }
@@ -526,48 +619,24 @@ pub fn discover_speech_models(
                 find_valid_gguf_in_flat_dir(app_dir, &entry.filename, &entry.aliases)
             {
                 matched_paths.insert(path.clone());
-                let availability = ModelAvailability::ReadyDownloaded;
-                out.push(DiscoveredSpeechModel {
-                    id: entry.id,
-                    display_name: entry.display_name,
-                    role: entry.role,
-                    quantization: entry.quantization,
-                    filename: entry.filename,
-                    size_mib: entry.size_mib,
-                    license: entry.license,
-                    supports_word_timestamps: entry.supports_word_timestamps,
-                    hf_repo: entry.hf_repo,
-                    hf_revision: entry.hf_revision,
+                out.push(build_discovered_from_entry(
+                    entry,
                     download_url,
-                    expected_sha256: entry.expected_sha256,
-                    availability,
-                    availability_label: availability.ui_label().to_string(),
-                    local_path: Some(path.to_string_lossy().into_owned()),
-                    gguf_version: Some(hdr.version),
-                });
+                    ModelAvailability::ReadyDownloaded,
+                    Some(path.to_string_lossy().into_owned()),
+                    Some(hdr.version),
+                ));
                 continue;
             }
         }
 
-        let availability = ModelAvailability::Downloadable;
-        out.push(DiscoveredSpeechModel {
-            id: entry.id,
-            display_name: entry.display_name,
-            role: entry.role,
-            quantization: entry.quantization,
-            filename: entry.filename,
-            size_mib: entry.size_mib,
-            license: entry.license,
-            supports_word_timestamps: entry.supports_word_timestamps,
-            hf_repo: entry.hf_repo,
-            hf_revision: entry.hf_revision,
+        out.push(build_discovered_from_entry(
+            entry,
             download_url,
-            expected_sha256: entry.expected_sha256,
-            availability,
-            availability_label: availability.ui_label().to_string(),
-            local_path: None,
-            gguf_version: None,
-        });
+            ModelAvailability::Downloadable,
+            None,
+            None,
+        ));
     }
 
     // Also discover any custom user-dropped `.gguf` files in Handy's dir (read-only)
@@ -603,7 +672,11 @@ pub fn discover_speech_models(
                         let availability = ModelAvailability::ReadySharedHandy;
                         out.push(DiscoveredSpeechModel {
                             id: stem.clone(),
+                            catalog_id: stem.clone(),
                             display_name: stem,
+                            description: "Custom GGUF model discovered in shared Handy directory.".into(),
+                            parameters: None,
+                            languages: Vec::new(),
                             role: SpeechModelRole::Asr,
                             quantization: if fname.contains("Q8_0") {
                                 "Q8_0".into()
@@ -614,6 +687,7 @@ pub fn discover_speech_models(
                             size_mib,
                             license: "Custom".into(),
                             supports_word_timestamps: true,
+                            supports_segment_timestamps: true,
                             hf_repo: "custom/local".into(),
                             hf_revision: "local".into(),
                             download_url: String::new(),
@@ -696,9 +770,9 @@ where
     }
 
     let catalog = curated_speech_model_catalog();
-    let entry = catalog
+    let mut entry = catalog
         .into_iter()
-        .find(|m| m.id == model_id)
+        .find(|m| m.matches_id(model_id))
         .ok_or_else(|| VhError::NotFound(format!("Speech model '{model_id}' is not in catalog")))?;
 
     tokio::fs::create_dir_all(app_models_dir).await?;
@@ -712,25 +786,14 @@ where
             total_bytes: Some(total),
             percent: 100,
         });
-        let availability = ModelAvailability::Bundled;
-        return Ok(DiscoveredSpeechModel {
-            id: entry.id.clone(),
-            display_name: entry.display_name.clone(),
-            role: entry.role,
-            quantization: entry.quantization.clone(),
-            filename: entry.filename.clone(),
-            size_mib: entry.size_mib,
-            license: entry.license.clone(),
-            supports_word_timestamps: entry.supports_word_timestamps,
-            hf_repo: entry.hf_repo.clone(),
-            hf_revision: entry.hf_revision.clone(),
-            download_url: entry.resolve_url(&options.base_url),
-            expected_sha256: entry.expected_sha256,
-            availability,
-            availability_label: availability.ui_label().to_string(),
-            local_path: Some(path.to_string_lossy().into_owned()),
-            gguf_version: Some(3),
-        });
+        let dl_url = entry.resolve_url(&options.base_url);
+        return Ok(build_discovered_from_entry(
+            entry,
+            dl_url,
+            ModelAvailability::Bundled,
+            Some(path.to_string_lossy().into_owned()),
+            Some(3),
+        ));
     }
 
     let url = entry.resolve_url(&options.base_url);
@@ -847,23 +910,12 @@ where
         percent: 100,
     });
 
-    let availability = ModelAvailability::ReadyDownloaded;
-    Ok(DiscoveredSpeechModel {
-        id: entry.id,
-        display_name: entry.display_name,
-        role: entry.role,
-        quantization: entry.quantization,
-        filename: entry.filename,
-        size_mib: entry.size_mib,
-        license: entry.license,
-        supports_word_timestamps: entry.supports_word_timestamps,
-        hf_repo: entry.hf_repo,
-        hf_revision: entry.hf_revision,
-        download_url: url,
-        expected_sha256: expected_sha,
-        availability,
-        availability_label: availability.ui_label().to_string(),
-        local_path: Some(final_path.to_string_lossy().into_owned()),
-        gguf_version: Some(hdr.version),
-    })
+    entry.expected_sha256 = expected_sha;
+    Ok(build_discovered_from_entry(
+        entry,
+        url,
+        ModelAvailability::ReadyDownloaded,
+        Some(final_path.to_string_lossy().into_owned()),
+        Some(hdr.version),
+    ))
 }

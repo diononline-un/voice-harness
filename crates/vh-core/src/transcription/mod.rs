@@ -43,10 +43,11 @@ pub use backends::{
 pub use catalog::{
     compute_file_sha256_hex, compute_sha256_hex, curated_speech_model_catalog,
     discover_speech_models, download_speech_model, ensure_bundled_silero_vad_on_disk,
-    verify_gguf_bytes, verify_gguf_header, DiscoveredSpeechModel, GgufHeaderInfo,
-    ModelAvailability, ModelDownloadOptions, ModelDownloadProgress, ModelSearchDirs,
-    SpeechModelCatalogEntry, SpeechModelRole, BUNDLED_SILERO_VAD_FILENAME, BUNDLED_SILERO_VAD_GGUF,
-    BUNDLED_SILERO_VAD_ID, BUNDLED_SILERO_VAD_MANIFEST_JSON, DEFAULT_HF_BASE_URL,
+    normalize_language_code, verify_gguf_bytes, verify_gguf_header, DiscoveredSpeechModel,
+    GgufHeaderInfo, ModelAvailability, ModelDownloadOptions, ModelDownloadProgress,
+    ModelSearchDirs, SpeechModelCatalogEntry, SpeechModelRole, BUNDLED_SILERO_VAD_FILENAME,
+    BUNDLED_SILERO_VAD_GGUF, BUNDLED_SILERO_VAD_ID, BUNDLED_SILERO_VAD_MANIFEST_JSON,
+    DEFAULT_HF_BASE_URL,
 };
 pub use dsp::{
     align_app_words_to_diarizer_turns, coalesce_single_prose_blocks, coalesce_you_words_into_blocks,
@@ -57,8 +58,9 @@ pub use dsp::{
 };
 pub use crate::traits::TranscriptionJobRequest;
 pub use hardware::{
-    probe_host_hardware, recommend_for_hardware, CloudSttProvider, HardwareProfile, HardwareTier,
-    HardwareTierRecommendation,
+    detect_host_spoken_languages, detect_spoken_languages_from_locale, probe_host_hardware,
+    recommend_for_hardware, recommend_for_hardware_and_languages, CloudSttProvider,
+    HardwareProfile, HardwareTier, HardwareTierRecommendation,
 };
 
 pub const TRANSCRIPTION_JOB_KIND: &str = "transcription";
@@ -211,6 +213,8 @@ pub enum JobProcessOutcome {
 pub struct TranscriptionEngineSnapshot {
     pub workspace_id: String,
     pub capture_id: Option<String>,
+    #[serde(default)]
+    pub spoken_languages: Vec<String>,
     pub hardware: HardwareTierRecommendation,
     pub models: Vec<DiscoveredSpeechModel>,
     pub workspace_default: TranscriptionTargetSelection,
@@ -234,6 +238,8 @@ pub(crate) struct LastTranscriptionTelemetry {
 struct PersistedTranscriptionSettings {
     #[serde(default)]
     workspace_defaults: BTreeMap<String, TranscriptionTargetSelection>,
+    #[serde(default)]
+    workspace_spoken_languages: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     capture_overrides: BTreeMap<String, TranscriptionTargetSelection>,
     #[serde(default)]
@@ -500,6 +506,68 @@ impl VhService {
             .map_err(|_| VhError::Concurrency("hardware_override lock poisoned".into()))?;
         let profile = guard.clone().unwrap_or_else(probe_host_hardware);
         Ok(recommend_for_hardware(&profile))
+    }
+
+    pub fn probe_hardware_tier_for_languages(
+        &self,
+        spoken_languages: &[String],
+    ) -> VhResult<HardwareTierRecommendation> {
+        let guard = self
+            .transcription_runtime
+            .hardware_override
+            .read()
+            .map_err(|_| VhError::Concurrency("hardware_override lock poisoned".into()))?;
+        let profile = guard.clone().unwrap_or_else(probe_host_hardware);
+        Ok(recommend_for_hardware_and_languages(
+            &profile,
+            spoken_languages,
+        ))
+    }
+
+    pub fn get_workspace_spoken_languages(&self, workspace_id: &str) -> VhResult<Vec<String>> {
+        let conn = self.lock_conn()?;
+        let settings = load_persisted_transcription_settings(&conn)?;
+        if let Some(saved) = settings.workspace_spoken_languages.get(workspace_id) {
+            if !saved.is_empty() {
+                return Ok(saved.clone());
+            }
+        }
+        Ok(detect_host_spoken_languages())
+    }
+
+    pub fn set_workspace_spoken_languages(
+        &self,
+        workspace_id: &str,
+        languages: Vec<String>,
+    ) -> VhResult<Vec<String>> {
+        let conn = self.lock_conn()?;
+        let exists: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM workspaces WHERE id = ?1",
+            params![workspace_id],
+            |r| r.get(0),
+        )?;
+        if exists == 0 {
+            return Err(VhError::NotFound(format!(
+                "Workspace '{workspace_id}' not found"
+            )));
+        }
+        let mut normalized = Vec::new();
+        for raw in languages {
+            if let Some(code) = normalize_language_code(&raw) {
+                if !normalized.contains(&code) {
+                    normalized.push(code);
+                }
+            }
+        }
+        if normalized.is_empty() {
+            normalized = detect_host_spoken_languages();
+        }
+        let mut settings = load_persisted_transcription_settings(&conn)?;
+        settings
+            .workspace_spoken_languages
+            .insert(workspace_id.to_string(), normalized.clone());
+        save_persisted_transcription_settings(&conn, &settings)?;
+        Ok(normalized)
     }
 
     pub fn discover_models(&self) -> VhResult<Vec<DiscoveredSpeechModel>> {
@@ -979,6 +1047,20 @@ impl VhService {
             merge_vocab_hints_preferring_canonical(&payload.vocabulary_hints, &active_terms)
         };
 
+        let saved_ws_langs = {
+            let conn = self.lock_conn()?;
+            load_persisted_transcription_settings(&conn)?
+                .workspace_spoken_languages
+                .get(&workspace_id)
+                .cloned()
+        };
+        let resolved_language_hint = effective_selection.language_hint.clone().or_else(|| {
+            saved_ws_langs
+                .as_ref()
+                .filter(|langs| langs.len() == 1)
+                .map(|langs| langs[0].clone())
+        });
+
         let prefer_cpu_only = effective_selection.compute_target.prefer_cpu_only();
         let req = TranscriptionRequest {
             capture_id: capture_id.clone(),
@@ -989,7 +1071,7 @@ impl VhService {
                 TranscriptionBackendMode::LocalGguf => effective_selection.local_model_id.clone(),
                 TranscriptionBackendMode::CloudStt => effective_selection.cloud_model.clone(),
             },
-            language_hint: effective_selection.language_hint.clone(),
+            language_hint: resolved_language_hint,
             prefer_cpu_only,
             vocabulary_hints: vocab_hints.clone(),
         };
@@ -1277,7 +1359,8 @@ impl VhService {
         workspace_id: &str,
         capture_id: Option<&str>,
     ) -> VhResult<TranscriptionEngineSnapshot> {
-        let hardware = self.probe_hardware_tier()?;
+        let spoken_languages = self.get_workspace_spoken_languages(workspace_id)?;
+        let hardware = self.probe_hardware_tier_for_languages(&spoken_languages)?;
         let models = self.discover_models()?;
         let workspace_default = self.get_workspace_transcription_selection(workspace_id)?;
         let capture_override = match capture_id {
@@ -1293,6 +1376,7 @@ impl VhService {
         Ok(TranscriptionEngineSnapshot {
             workspace_id: workspace_id.to_string(),
             capture_id: capture_id.map(str::to_string),
+            spoken_languages,
             hardware,
             models,
             workspace_default,

@@ -142,7 +142,10 @@ impl LocalTranscribeCppBackend {
         )
         .unwrap_or_default();
 
-        if let Some(found) = discovered.into_iter().find(|m| m.id == model_id) {
+        if let Some(found) = discovered.into_iter().find(|m| {
+            m.id.eq_ignore_ascii_case(model_id)
+                || (!m.catalog_id.is_empty() && m.catalog_id.eq_ignore_ascii_case(model_id))
+        }) {
             let arg = found.local_path.unwrap_or_else(|| found.id.clone());
             let est_rss = ((found.size_mib * 1.12).round() as u32).max(160);
             let label = format!("{} · {}", found.id, found.quantization);

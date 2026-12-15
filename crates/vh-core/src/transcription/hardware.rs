@@ -128,7 +128,45 @@ pub struct HardwareTierRecommendation {
     pub alternative_asr_model_ids: Vec<String>,
     pub recommended_diarizer_model_id: Option<String>,
     pub recommended_cloud_providers: Vec<CloudSttProvider>,
+    #[serde(default)]
+    pub spoken_languages: Vec<String>,
+    #[serde(default)]
+    pub best_for_language_model_id: String,
+    #[serde(default)]
+    pub fast_for_language_model_id: String,
+    #[serde(default)]
+    pub accurate_for_language_model_id: String,
     pub profile: HardwareProfile,
+}
+
+/// Detects the user's preferred spoken languages from POSIX locale environment variables
+/// (`LC_ALL`, `LC_MESSAGES`, `LANG`), e.g. `de_DE.UTF-8` -> `["de", "en"]`, `en_US.UTF-8` -> `["en"]`.
+pub fn detect_host_spoken_languages() -> Vec<String> {
+    let raw_locale = std::env::var("LC_ALL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            std::env::var("LC_MESSAGES")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        })
+        .or_else(|| std::env::var("LANG").ok().filter(|s| !s.trim().is_empty()));
+
+    detect_spoken_languages_from_locale(raw_locale.as_deref())
+}
+
+pub fn detect_spoken_languages_from_locale(locale: Option<&str>) -> Vec<String> {
+    let Some(raw) = locale else {
+        return vec!["en".to_string()];
+    };
+    let Some(primary) = super::catalog::normalize_language_code(raw) else {
+        return vec!["en".to_string()];
+    };
+    if primary == "en" {
+        vec!["en".to_string()]
+    } else {
+        vec![primary, "en".to_string()]
+    }
 }
 
 /// Probes Linux `/proc/cpuinfo`, `/proc/meminfo`, and `/sys/class/drm` without blocking or
@@ -265,93 +303,348 @@ fn probe_drm_vulkan_gpu() -> (bool, Option<String>) {
     (false, None)
 }
 
-/// Grades a `HardwareProfile` deterministically into Spec #8 / Issue #12 Class A, B, or C:
-/// - **Class A** (`available_ram_mib < 8192` or `!has_avx2`): recommends Cloud STT API
-///   (`groq_whisper`, `openai_audio`, `deepgram`) or `cohere-transcribe-2.0-nano` (`Q8_0`, 503 MiB).
-/// - **Class B** (`8192 <= available_ram_mib < 16384` and `has_avx2`, or `>= 16384` with AVX2 only):
-///   recommends `parakeet-ultra-Q8_0` (`706 MiB`) + `Nemotron-3-Diarization` (`Q8_0`, `104 MiB`)
-///   with `cohere-transcribe-2.0-nano` alternative.
-/// - **Class C** (`available_ram_mib >= 16384` and `has_avx2` and (`has_avx512` or `has_vulkan`)):
-///   recommends `parakeet-ultra-Q8_0` + `cohere-transcribe-2.0` (`Q8_0`, `2243 MiB`) +
-///   `Nemotron-3-Diarization`.
-pub fn recommend_for_hardware(profile: &HardwareProfile) -> HardwareTierRecommendation {
+fn classify_tier(profile: &HardwareProfile) -> HardwareTier {
     let has_vector_isa = profile.has_avx2 || profile.has_avx512;
-
     if profile.available_ram_mib < 8_192 || !has_vector_isa {
-        let reason = if !has_vector_isa {
-            format!(
-                "CPU lacks AVX2 vector instructions ({} MiB free RAM) · Cloud STT or compact Q8_0 nano recommended",
-                profile.available_ram_mib
-            )
-        } else {
-            format!(
-                "{} MiB free RAM (< 8,192 MiB) · Cloud STT or cohere-transcribe-2.0-nano Q8_0 (503 MiB) recommended",
-                profile.available_ram_mib
-            )
-        };
-        return HardwareTierRecommendation {
-            tier: HardwareTier::ClassA,
-            headline: "Class A · Cloud STT or compact Nano Q8_0".into(),
-            rationale: reason,
-            prefers_cloud_stt: true,
-            recommended_asr_model_id: "cohere-transcribe-2.0-nano".into(),
-            alternative_asr_model_ids: vec![],
-            recommended_diarizer_model_id: None,
-            recommended_cloud_providers: vec![
-                CloudSttProvider::GroqWhisper,
-                CloudSttProvider::OpenAiAudio,
-                CloudSttProvider::Deepgram,
-            ],
-            profile: profile.clone(),
-        };
-    }
-
-    if profile.available_ram_mib >= 16_384 && (profile.has_avx512 || profile.has_vulkan) {
-        let accel = match (profile.has_avx512, profile.has_vulkan) {
-            (true, true) => "AVX-512 + Vulkan",
-            (true, false) => "AVX-512 CPU",
-            (false, true) => "AVX2 + Vulkan",
-            (false, false) => "CPU",
-        };
-        return HardwareTierRecommendation {
-            tier: HardwareTier::ClassC,
-            headline: "Class C · High-headroom CPU/RAM & 2B offline Q8_0".into(),
-            rationale: format!(
-                "{} MiB free RAM with {accel} · parakeet-ultra-Q8_0 + cohere-transcribe-2.0 (2,243 MiB) + Nemotron-3-Diarization",
-                profile.available_ram_mib
-            ),
-            prefers_cloud_stt: false,
-            recommended_asr_model_id: "parakeet-ultra-Q8_0".into(),
-            alternative_asr_model_ids: vec![
-                "cohere-transcribe-2.0".into(),
-                "cohere-transcribe-2.0-nano".into(),
-            ],
-            recommended_diarizer_model_id: Some("Nemotron-3-Diarization".into()),
-            recommended_cloud_providers: vec![
-                CloudSttProvider::GroqWhisper,
-                CloudSttProvider::OpenAiAudio,
-                CloudSttProvider::Deepgram,
-            ],
-            profile: profile.clone(),
-        };
-    }
-
-    HardwareTierRecommendation {
-        tier: HardwareTier::ClassB,
-        headline: "Class B · Balanced AVX2 CPU/RAM local Q8_0".into(),
-        rationale: format!(
-            "{} MiB free RAM with AVX2 · parakeet-ultra-Q8_0 (706 MiB) + Nemotron-3-Diarization (104 MiB)",
-            profile.available_ram_mib
-        ),
-        prefers_cloud_stt: false,
-        recommended_asr_model_id: "parakeet-ultra-Q8_0".into(),
-        alternative_asr_model_ids: vec!["cohere-transcribe-2.0-nano".into()],
-        recommended_diarizer_model_id: Some("Nemotron-3-Diarization".into()),
-        recommended_cloud_providers: vec![
-            CloudSttProvider::GroqWhisper,
-            CloudSttProvider::OpenAiAudio,
-            CloudSttProvider::Deepgram,
-        ],
-        profile: profile.clone(),
+        HardwareTier::ClassA
+    } else if profile.available_ram_mib >= 16_384 && (profile.has_avx512 || profile.has_vulkan) {
+        HardwareTier::ClassC
+    } else {
+        HardwareTier::ClassB
     }
 }
+
+fn select_language_and_hardware_models(
+    tier: HardwareTier,
+    langs: &[String],
+) -> (String, String, String, Vec<String>) {
+    let catalog = super::catalog::curated_speech_model_catalog();
+    let asr: Vec<&super::catalog::SpeechModelCatalogEntry> = catalog
+        .iter()
+        .filter(|e| e.role == super::catalog::SpeechModelRole::Asr)
+        .collect();
+
+    let compatible: Vec<&super::catalog::SpeechModelCatalogEntry> = asr
+        .iter()
+        .copied()
+        .filter(|entry| {
+            !entry.languages.is_empty()
+                && langs.iter().all(|want| entry.languages.iter().any(|l| l == want))
+        })
+        .collect();
+
+    let has_compat = |id: &str| compatible.iter().any(|e| e.id == id);
+    let max_size_mib = match tier {
+        HardwareTier::ClassA => 860.0_f32,
+        HardwareTier::ClassB => 1_650.0_f32,
+        HardwareTier::ClassC => 8_192.0_f32,
+    };
+
+    let within_ram: Vec<&super::catalog::SpeechModelCatalogEntry> = compatible
+        .iter()
+        .copied()
+        .filter(|e| e.size_mib <= max_size_mib)
+        .collect();
+    let has_within_ram = |id: &str| within_ram.iter().any(|e| e.id == id);
+
+    let is_en_only = langs.len() == 1 && langs[0] == "en";
+
+    // Pick Fast: compact CPU-friendly model covering every chosen language
+    let fast = if is_en_only && tier == HardwareTier::ClassA && has_within_ram("parakeet-tdt_ctc-110m") {
+        "parakeet-tdt_ctc-110m".to_string()
+    } else if is_en_only && tier != HardwareTier::ClassA && has_within_ram("parakeet-unified-en-0.6b") {
+        "parakeet-unified-en-0.6b".to_string()
+    } else if has_within_ram("cohere-transcribe-2.0-nano") {
+        "cohere-transcribe-2.0-nano".to_string()
+    } else if has_within_ram("canary-180m-flash") {
+        "canary-180m-flash".to_string()
+    } else if has_within_ram("SenseVoiceSmall") {
+        "SenseVoiceSmall".to_string()
+    } else if has_within_ram("whisper-small") {
+        "whisper-small".to_string()
+    } else {
+        within_ram
+            .iter()
+            .min_by(|a, b| a.size_mib.total_cmp(&b.size_mib))
+            .or_else(|| {
+                compatible
+                    .iter()
+                    .min_by(|a, b| a.size_mib.total_cmp(&b.size_mib))
+            })
+            .map(|e| e.id.clone())
+            .unwrap_or_else(|| "whisper-small".to_string())
+    };
+
+    // Pick Best: balanced accuracy + speed + word-level timestamps within hardware RAM budget
+    let best = if tier == HardwareTier::ClassA {
+        if has_within_ram("cohere-transcribe-2.0-nano") {
+            "cohere-transcribe-2.0-nano".to_string()
+        } else if has_within_ram("whisper-small") {
+            "whisper-small".to_string()
+        } else {
+            fast.clone()
+        }
+    } else if is_en_only && has_within_ram("parakeet-unified-en-0.6b") {
+        "parakeet-unified-en-0.6b".to_string()
+    } else if tier == HardwareTier::ClassC
+        && langs.len() == 1
+        && langs[0] != "en"
+        && has_within_ram("cohere-transcribe-2.0")
+    {
+        "cohere-transcribe-2.0".to_string()
+    } else if has_within_ram("parakeet-ultra-Q8_0") {
+        "parakeet-ultra-Q8_0".to_string()
+    } else if has_within_ram("cohere-transcribe-2.0-nano") {
+        "cohere-transcribe-2.0-nano".to_string()
+    } else if has_within_ram("Qwen3-ASR-0.6B") {
+        "Qwen3-ASR-0.6B".to_string()
+    } else if has_within_ram("whisper-large-v3-turbo") {
+        "whisper-large-v3-turbo".to_string()
+    } else {
+        fast.clone()
+    };
+
+    // Pick Accurate: highest-quality model for the chosen languages within RAM tier
+    let accurate = if tier == HardwareTier::ClassC {
+        if is_en_only && has_compat("Qwen3-ASR-1.7B") {
+            "Qwen3-ASR-1.7B".to_string()
+        } else if has_compat("cohere-transcribe-2.0") {
+            "cohere-transcribe-2.0".to_string()
+        } else if has_compat("Qwen3-ASR-1.7B") {
+            "Qwen3-ASR-1.7B".to_string()
+        } else if has_compat("whisper-large-v3") {
+            "whisper-large-v3".to_string()
+        } else {
+            best.clone()
+        }
+    } else if tier == HardwareTier::ClassB {
+        if has_within_ram("parakeet-ultra-Q8_0") && best != "parakeet-ultra-Q8_0" {
+            "parakeet-ultra-Q8_0".to_string()
+        } else if has_within_ram("whisper-large-v3") {
+            "whisper-large-v3".to_string()
+        } else if has_within_ram("whisper-large-v3-turbo") {
+            "whisper-large-v3-turbo".to_string()
+        } else if has_within_ram("Qwen3-ASR-0.6B") {
+            "Qwen3-ASR-0.6B".to_string()
+        } else {
+            best.clone()
+        }
+    } else if has_within_ram("parakeet-ultra-Q8_0") {
+        "parakeet-ultra-Q8_0".to_string()
+    } else if has_within_ram("whisper-large-v3-turbo") {
+        "whisper-large-v3-turbo".to_string()
+    } else {
+        best.clone()
+    };
+
+    let mut alternatives = Vec::new();
+    let candidate_ids = [
+        accurate.as_str(),
+        fast.as_str(),
+        "cohere-transcribe-2.0-nano",
+        "whisper-large-v3-turbo",
+    ];
+    for candidate in candidate_ids {
+        if candidate != best
+            && has_within_ram(candidate)
+            && !alternatives.iter().any(|existing| existing == candidate)
+        {
+            alternatives.push(candidate.to_string());
+        }
+    }
+
+    (best, fast, accurate, alternatives)
+}
+
+/// Grades a `HardwareProfile` deterministically into Spec #8 / Issue #12 Class A, B, or C.
+pub fn recommend_for_hardware(profile: &HardwareProfile) -> HardwareTierRecommendation {
+    recommend_for_hardware_and_languages(profile, &[])
+}
+
+/// Grades a `HardwareProfile` jointly with the user's `spoken_languages` (e.g. `["de", "en"]`),
+/// ensuring English-only ASR weights are never recommended for multilingual or non-English users
+/// and respecting Class A / B / C RAM headroom.
+pub fn recommend_for_hardware_and_languages(
+    profile: &HardwareProfile,
+    spoken_languages: &[String],
+) -> HardwareTierRecommendation {
+    let mut normalized_langs = Vec::new();
+    for raw in spoken_languages {
+        if let Some(code) = super::catalog::normalize_language_code(raw) {
+            if !normalized_langs.contains(&code) {
+                normalized_langs.push(code);
+            }
+        }
+    }
+
+    let tier = classify_tier(profile);
+    let has_vector_isa = profile.has_avx2 || profile.has_avx512;
+    let cloud_providers = vec![
+        CloudSttProvider::GroqWhisper,
+        CloudSttProvider::OpenAiAudio,
+        CloudSttProvider::Deepgram,
+    ];
+
+    if normalized_langs.is_empty() {
+        return match tier {
+            HardwareTier::ClassA => {
+                let reason = if !has_vector_isa {
+                    format!(
+                        "CPU lacks AVX2 vector instructions ({} MiB free RAM) · Cloud STT or compact Q8_0 nano recommended",
+                        profile.available_ram_mib
+                    )
+                } else {
+                    format!(
+                        "{} MiB free RAM (< 8,192 MiB) · Cloud STT or cohere-transcribe-2.0-nano Q8_0 (503 MiB) recommended",
+                        profile.available_ram_mib
+                    )
+                };
+                HardwareTierRecommendation {
+                    tier: HardwareTier::ClassA,
+                    headline: "Class A · Cloud STT or compact Nano Q8_0".into(),
+                    rationale: reason,
+                    prefers_cloud_stt: true,
+                    recommended_asr_model_id: "cohere-transcribe-2.0-nano".into(),
+                    alternative_asr_model_ids: vec![],
+                    recommended_diarizer_model_id: None,
+                    recommended_cloud_providers: cloud_providers,
+                    spoken_languages: vec![],
+                    best_for_language_model_id: "cohere-transcribe-2.0-nano".into(),
+                    fast_for_language_model_id: "cohere-transcribe-2.0-nano".into(),
+                    accurate_for_language_model_id: "parakeet-ultra-Q8_0".into(),
+                    profile: profile.clone(),
+                }
+            }
+            HardwareTier::ClassC => {
+                let accel = match (profile.has_avx512, profile.has_vulkan) {
+                    (true, true) => "AVX-512 + Vulkan",
+                    (true, false) => "AVX-512 CPU",
+                    (false, true) => "AVX2 + Vulkan",
+                    (false, false) => "CPU",
+                };
+                HardwareTierRecommendation {
+                    tier: HardwareTier::ClassC,
+                    headline: "Class C · High-headroom CPU/RAM & 2B offline Q8_0".into(),
+                    rationale: format!(
+                        "{} MiB free RAM with {accel} · parakeet-ultra-Q8_0 + cohere-transcribe-2.0 (2,243 MiB) + Nemotron-3-Diarization",
+                        profile.available_ram_mib
+                    ),
+                    prefers_cloud_stt: false,
+                    recommended_asr_model_id: "parakeet-ultra-Q8_0".into(),
+                    alternative_asr_model_ids: vec![
+                        "cohere-transcribe-2.0".into(),
+                        "cohere-transcribe-2.0-nano".into(),
+                    ],
+                    recommended_diarizer_model_id: Some("Nemotron-3-Diarization".into()),
+                    recommended_cloud_providers: cloud_providers,
+                    spoken_languages: vec![],
+                    best_for_language_model_id: "parakeet-ultra-Q8_0".into(),
+                    fast_for_language_model_id: "cohere-transcribe-2.0-nano".into(),
+                    accurate_for_language_model_id: "cohere-transcribe-2.0".into(),
+                    profile: profile.clone(),
+                }
+            }
+            HardwareTier::ClassB => HardwareTierRecommendation {
+                tier: HardwareTier::ClassB,
+                headline: "Class B · Balanced AVX2 CPU/RAM local Q8_0".into(),
+                rationale: format!(
+                    "{} MiB free RAM with AVX2 · parakeet-ultra-Q8_0 (706 MiB) + Nemotron-3-Diarization (104 MiB)",
+                    profile.available_ram_mib
+                ),
+                prefers_cloud_stt: false,
+                recommended_asr_model_id: "parakeet-ultra-Q8_0".into(),
+                alternative_asr_model_ids: vec!["cohere-transcribe-2.0-nano".into()],
+                recommended_diarizer_model_id: Some("Nemotron-3-Diarization".into()),
+                recommended_cloud_providers: cloud_providers,
+                spoken_languages: vec![],
+                best_for_language_model_id: "parakeet-ultra-Q8_0".into(),
+                fast_for_language_model_id: "cohere-transcribe-2.0-nano".into(),
+                accurate_for_language_model_id: "whisper-large-v3-turbo".into(),
+                profile: profile.clone(),
+            },
+        };
+    }
+
+    let (best, fast, accurate, alternatives) =
+        select_language_and_hardware_models(tier, &normalized_langs);
+    let langs_badge = normalized_langs.join(" + ").to_ascii_uppercase();
+    let best_size_label = super::catalog::curated_speech_model_catalog()
+        .into_iter()
+        .find(|e| e.id == best)
+        .map(|e| format!("{} ({:.0} MiB)", e.id, e.size_mib))
+        .unwrap_or_else(|| best.clone());
+
+    match tier {
+        HardwareTier::ClassA => HardwareTierRecommendation {
+            tier: HardwareTier::ClassA,
+            headline: format!("Class A · Cloud STT or compact Nano Q8_0 ({langs_badge})"),
+            rationale: format!(
+                "{} MiB free RAM · tailored for {} -> {} (Best) or Cloud STT",
+                profile.available_ram_mib,
+                normalized_langs.join(", "),
+                best_size_label
+            ),
+            prefers_cloud_stt: true,
+            recommended_asr_model_id: best.clone(),
+            alternative_asr_model_ids: alternatives,
+            recommended_diarizer_model_id: None,
+            recommended_cloud_providers: cloud_providers,
+            spoken_languages: normalized_langs,
+            best_for_language_model_id: best,
+            fast_for_language_model_id: fast,
+            accurate_for_language_model_id: accurate,
+            profile: profile.clone(),
+        },
+        HardwareTier::ClassB => HardwareTierRecommendation {
+            tier: HardwareTier::ClassB,
+            headline: format!("Class B · Balanced AVX2 local Q8_0 ({langs_badge})"),
+            rationale: format!(
+                "{} MiB free RAM with AVX2 · tailored for {} -> {} (Best) · {} (Fast) + Nemotron-3-Diarization (104 MiB)",
+                profile.available_ram_mib,
+                normalized_langs.join(", "),
+                best_size_label,
+                fast
+            ),
+            prefers_cloud_stt: false,
+            recommended_asr_model_id: best.clone(),
+            alternative_asr_model_ids: alternatives,
+            recommended_diarizer_model_id: Some("Nemotron-3-Diarization".into()),
+            recommended_cloud_providers: cloud_providers,
+            spoken_languages: normalized_langs,
+            best_for_language_model_id: best,
+            fast_for_language_model_id: fast,
+            accurate_for_language_model_id: accurate,
+            profile: profile.clone(),
+        },
+        HardwareTier::ClassC => {
+            let accel = match (profile.has_avx512, profile.has_vulkan) {
+                (true, true) => "AVX-512 + Vulkan",
+                (true, false) => "AVX-512 CPU",
+                (false, true) => "AVX2 + Vulkan",
+                (false, false) => "CPU",
+            };
+            HardwareTierRecommendation {
+                tier: HardwareTier::ClassC,
+                headline: format!("Class C · High-headroom local Q8_0 ({langs_badge})"),
+                rationale: format!(
+                    "{} MiB free RAM with {accel} · tailored for {} -> {} (Best) · {} (Accurate) + Nemotron-3-Diarization",
+                    profile.available_ram_mib,
+                    normalized_langs.join(", "),
+                    best_size_label,
+                    accurate
+                ),
+                prefers_cloud_stt: false,
+                recommended_asr_model_id: best.clone(),
+                alternative_asr_model_ids: alternatives,
+                recommended_diarizer_model_id: Some("Nemotron-3-Diarization".into()),
+                recommended_cloud_providers: cloud_providers,
+                spoken_languages: normalized_langs,
+                best_for_language_model_id: best,
+                fast_for_language_model_id: fast,
+                accurate_for_language_model_id: accurate,
+                profile: profile.clone(),
+            }
+        }
+    }
+}
+

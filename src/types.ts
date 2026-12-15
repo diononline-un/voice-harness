@@ -537,7 +537,7 @@ export interface ManualCleanupOutcome {
 
 export const LINK_IN_PLACE_THRESHOLD_BYTES = 100 * 1024 * 1024;
 
-export type SpeechModelRole = "asr" | "diarize" | "vad";
+export type SpeechModelRole = "asr" | "diarize" | "vad" | "lang_id";
 
 export type ModelAvailability =
   | "bundled"
@@ -548,13 +548,18 @@ export type ModelAvailability =
 
 export interface DiscoveredSpeechModel {
   id: string;
+  catalogId?: string;
   displayName: string;
+  description?: string;
+  parameters?: string | null;
+  languages?: string[];
   role: SpeechModelRole;
   quantization: string;
   filename: string;
   sizeMib: number;
   license: string;
   supportsWordTimestamps: boolean;
+  supportsSegmentTimestamps?: boolean;
   hfRepo: string;
   hfRevision: string;
   downloadUrl: string;
@@ -596,6 +601,10 @@ export interface HardwareTierRecommendation {
   alternativeAsrModelIds: string[];
   recommendedDiarizerModelId: string | null;
   recommendedCloudProviders: CloudSttProvider[];
+  spokenLanguages?: string[];
+  bestForLanguageModelId?: string;
+  fastForLanguageModelId?: string;
+  accurateForLanguageModelId?: string;
   profile: HardwareProfile;
 }
 
@@ -666,6 +675,7 @@ export type JobProcessOutcome =
 export interface TranscriptionEngineSnapshot {
   workspaceId: string;
   captureId: string | null;
+  spokenLanguages?: string[];
   hardware: HardwareTierRecommendation;
   models: DiscoveredSpeechModel[];
   workspaceDefault: TranscriptionTargetSelection;

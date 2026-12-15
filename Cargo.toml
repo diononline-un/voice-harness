@@ -13,6 +13,7 @@ vh-core = { path = "crates/vh-core" }
 async-trait = "0.1"
 chrono = { version = "0.4", features = ["serde"] }
 getrandom = "0.3"
+handy-models = "0.5.0"
 libc = "0.2"
 notify = "6.1"
 opusic-sys = { version = "0.7.9", default-features = false }

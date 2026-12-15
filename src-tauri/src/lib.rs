@@ -116,6 +116,7 @@ pub fn run() {
             commands::run_polish_profile,
             commands::get_transcription_engine_snapshot,
             commands::set_workspace_transcription_selection,
+            commands::set_workspace_spoken_languages,
             commands::set_capture_transcription_override,
             commands::set_cloud_stt_api_key,
             commands::clear_cloud_stt_api_key,

@@ -1,4 +1,10 @@
 import {
+  CURATED_MODELS as HANDY_CURATED_MODELS,
+  LANGUAGE_DETECTION_MODEL as HANDY_LANG_DETECT_MODEL,
+  getModel as getHandyCatalogModel,
+  modelFile as getHandyModelFile,
+} from "@handy-computer/models";
+import {
   LINK_IN_PLACE_THRESHOLD_BYTES,
   MAX_WORKSPACE_CONTEXT_TOKENS,
   type AddWorkspaceContextSourceInput,
@@ -192,6 +198,10 @@ export interface VhIpcClient {
     workspaceId: string,
     selection: TranscriptionTargetSelection
   ): Promise<TranscriptionTargetSelection>;
+  setWorkspaceSpokenLanguages(
+    workspaceId: string,
+    languages: string[]
+  ): Promise<string[]>;
   setCaptureTranscriptionOverride(
     captureId: string,
     selection: TranscriptionTargetSelection | null
@@ -512,6 +522,11 @@ function createTauriIpcClient(): VhIpcClient {
         "set_workspace_transcription_selection",
         { workspaceId, selection }
       ),
+    setWorkspaceSpokenLanguages: (workspaceId, languages) =>
+      call<string[]>("set_workspace_spoken_languages", {
+        workspaceId,
+        languages,
+      }),
     setCaptureTranscriptionOverride: (captureId, selection) =>
       call<TranscriptionTargetSelection | null>(
         "set_capture_transcription_override",
@@ -1093,6 +1108,7 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
     string,
     TranscriptionTargetSelection
   >();
+  let workspaceSpokenLanguages = new Map<string, string[]>();
   let captureTranscriptionOverrides = new Map<
     string,
     TranscriptionTargetSelection
@@ -1556,6 +1572,7 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
     };
     mockModels = buildDefaultInMemorySpeechModels();
     workspaceTranscriptionDefaults = new Map();
+    workspaceSpokenLanguages = new Map();
     captureTranscriptionOverrides = new Map();
     cloudApiKeys = new Map();
     transcriptionJobs = [];
@@ -3851,6 +3868,8 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       const wsDefault =
         workspaceTranscriptionDefaults.get(workspaceId) ??
         defaultTranscriptionSelection();
+      const savedLangs = workspaceSpokenLanguages.get(workspaceId);
+      const spokenLanguages = savedLangs ?? detectDefaultSpokenLanguages();
       const capOverride = captureId
         ? captureTranscriptionOverrides.get(captureId) ?? null
         : null;
@@ -3869,7 +3888,12 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       return structuredClone({
         workspaceId,
         captureId: captureId ?? null,
-        hardware: gradeInMemoryHardware(mockHardwareProfile),
+        spokenLanguages,
+        hardware: gradeInMemoryHardware(
+          mockHardwareProfile,
+          savedLangs ?? [],
+          mockModels
+        ),
         models: mockModels,
         workspaceDefault: wsDefault,
         captureOverride: capOverride,
@@ -3884,6 +3908,13 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       const cloned = structuredClone(selection);
       workspaceTranscriptionDefaults.set(workspaceId, cloned);
       return structuredClone(cloned);
+    },
+    setWorkspaceSpokenLanguages: async (workspaceId, languages) => {
+      const normalized = normalizeSpokenLanguagesList(languages);
+      const effective =
+        normalized.length > 0 ? normalized : detectDefaultSpokenLanguages();
+      workspaceSpokenLanguages.set(workspaceId, effective);
+      return [...effective];
     },
     setCaptureTranscriptionOverride: async (captureId, selection) => {
       if (selection) {
@@ -5462,172 +5493,393 @@ function cloudProviderDefaultModel(provider: CloudSttProvider): string {
   return "nova-3";
 }
 
+function normalizePrimaryLanguageCode(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const beforeDot = trimmed.split(".")[0] ?? trimmed;
+  const beforeAt = beforeDot.split("@")[0] ?? beforeDot;
+  const primary = (beforeAt.split(/[-_]/)[0] ?? beforeAt)
+    .trim()
+    .toLowerCase();
+  if (!primary || primary === "c" || primary === "posix") {
+    return null;
+  }
+  return primary;
+}
+
+function normalizeSpokenLanguagesList(rawList: readonly string[]): string[] {
+  const out: string[] = [];
+  for (const raw of rawList) {
+    const code = normalizePrimaryLanguageCode(raw);
+    if (code && !out.includes(code)) {
+      out.push(code);
+    }
+  }
+  return out;
+}
+
+function detectDefaultSpokenLanguages(): string[] {
+  const candidates =
+    typeof navigator !== "undefined"
+      ? navigator.languages?.length
+        ? navigator.languages
+        : [navigator.language]
+      : ["en"];
+  const normalized = normalizeSpokenLanguagesList(candidates);
+  const first = normalized[0] ?? "en";
+  if (first === "en") {
+    return ["en"];
+  }
+  return [first, "en"];
+}
+
+function formatCatalogLicense(raw: string, modelId: string): string {
+  const lower = raw.trim().toLowerCase();
+  if (lower === "mit") return "MIT";
+  if (lower === "apache-2.0") return "Apache-2.0";
+  if (lower === "cc-by-4.0") return "CC-BY-4.0";
+  if (lower === "bsd-2-clause") return "BSD-2-Clause";
+  if (lower === "bsd-3-clause") return "BSD-3-Clause";
+  if (modelId.toLowerCase() === "nemotron-3-diarization") return "OpenMDW-1.1";
+  if (
+    modelId.toLowerCase().includes("parakeet") ||
+    modelId.toLowerCase().includes("nemotron")
+  ) {
+    return "NVIDIA-Open";
+  }
+  return "Upstream";
+}
+
 function buildDefaultInMemorySpeechModels(): DiscoveredSpeechModel[] {
-  return [
+  const sileroCat = getHandyCatalogModel("silero-vad-v6.2");
+  const sileroRev =
+    sileroCat?.revision ?? "97bbd75179f535e4708bccdf61e9278b8b60dfc7";
+  const sileroSha =
+    (sileroCat ? getHandyModelFile(sileroCat)?.sha256 : null) ??
+    "0d871a800c420fdd5d1b17a3aea4296d1c39608f0ff4a9295eb76457eb1c88e6";
+
+  const models: DiscoveredSpeechModel[] = [
     {
       id: "silero-vad-v6.2",
+      catalogId: "silero-vad-v6.2",
       displayName: "Silero VAD v6.2",
+      description:
+        "Bundled offline voice-activity detector for speech segmentation and silence chunking.",
+      parameters: "2M",
+      languages: [],
       role: "vad",
       quantization: "F32",
       filename: "silero-vad-v6.2-F32.gguf",
       sizeMib: 1.2,
       license: "MIT",
       supportsWordTimestamps: false,
+      supportsSegmentTimestamps: true,
       hfRepo: "handy-computer/silero-vad-v6.2-gguf",
-      hfRevision: "main",
-      downloadUrl:
-        "https://huggingface.co/handy-computer/silero-vad-v6.2-gguf/resolve/main/silero-vad-v6.2-F32.gguf",
-      expectedSha256: null,
+      hfRevision: sileroRev,
+      downloadUrl: `https://huggingface.co/handy-computer/silero-vad-v6.2-gguf/resolve/${sileroRev}/silero-vad-v6.2-F32.gguf`,
+      expectedSha256: sileroSha,
       availability: "bundled",
       availabilityLabel: "Ready · Bundled",
       localPath: "~/.local/share/voice-harness/models/silero-vad-v6.2.gguf",
       ggufVersion: 3,
     },
-    {
-      id: "parakeet-ultra-Q8_0",
-      displayName: "Parakeet Ultra",
-      role: "asr",
-      quantization: "Q8_0",
-      filename: "parakeet-ultra-Q8_0.gguf",
-      sizeMib: 706.1,
-      license: "CC-BY-4.0",
-      supportsWordTimestamps: true,
-      hfRepo: "handy-computer/parakeet-ultra-gguf",
-      hfRevision: "main",
-      downloadUrl:
-        "https://huggingface.co/handy-computer/parakeet-ultra-gguf/resolve/main/parakeet-ultra-Q8_0.gguf",
-      expectedSha256: null,
-      availability: "ready_shared_handy",
-      availabilityLabel: "Ready · Shared cache",
-      localPath:
-        "~/.local/share/com.pais.handy/models/parakeet-ultra-Q8_0.gguf",
-      ggufVersion: 3,
-    },
-    {
-      id: "cohere-transcribe-2.0-nano",
-      displayName: "Cohere Transcribe 2.0 Nano",
-      role: "asr",
-      quantization: "Q8_0",
-      filename: "cohere-transcribe-2.0-nano-Q8_0.gguf",
-      sizeMib: 503.3,
-      license: "Apache-2.0",
-      supportsWordTimestamps: true,
-      hfRepo: "handy-computer/cohere-transcribe-2.0-nano-gguf",
-      hfRevision: "main",
-      downloadUrl:
-        "https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/main/cohere-transcribe-2.0-nano-Q8_0.gguf",
-      expectedSha256: null,
-      availability: "ready_shared_hf",
-      availabilityLabel: "Ready · Shared cache",
-      localPath:
-        "~/.cache/huggingface/hub/models--handy-computer--cohere-transcribe-2.0-nano-gguf/snapshots/main/cohere-transcribe-2.0-nano-Q8_0.gguf",
-      ggufVersion: 3,
-    },
-    {
-      id: "cohere-transcribe-2.0",
-      displayName: "Cohere Transcribe 2.0",
-      role: "asr",
-      quantization: "Q8_0",
-      filename: "cohere-transcribe-2.0-Q8_0.gguf",
-      sizeMib: 2243.4,
-      license: "Apache-2.0",
-      supportsWordTimestamps: true,
-      hfRepo: "handy-computer/cohere-transcribe-2.0-gguf",
-      hfRevision: "main",
-      downloadUrl:
-        "https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/resolve/main/cohere-transcribe-2.0-Q8_0.gguf",
-      expectedSha256: null,
-      availability: "downloadable",
-      availabilityLabel: "Download",
-      localPath: null,
-      ggufVersion: null,
-    },
-    {
-      id: "Nemotron-3-Diarization",
-      displayName: "Nemotron 3 Diarization",
-      role: "diarize",
-      quantization: "Q8_0",
-      filename: "Nemotron-3-Diarization-Q8_0.gguf",
-      sizeMib: 104.0,
-      license: "OpenMDW-1.1",
-      supportsWordTimestamps: false,
-      hfRepo: "handy-computer/Nemotron-3-Diarization-gguf",
-      hfRevision: "main",
-      downloadUrl:
-        "https://huggingface.co/handy-computer/Nemotron-3-Diarization-gguf/resolve/main/Nemotron-3-Diarization-Q8_0.gguf",
-      expectedSha256: null,
-      availability: "downloadable",
-      availabilityLabel: "Download",
-      localPath: null,
-      ggufVersion: null,
-    },
-    {
-      id: "whisper-large-v3-turbo",
-      displayName: "Whisper Large v3 Turbo",
-      role: "asr",
-      quantization: "Q8_0",
-      filename: "whisper-large-v3-turbo-Q8_0.gguf",
-      sizeMib: 845.3,
-      license: "MIT",
-      supportsWordTimestamps: false,
-      hfRepo: "handy-computer/whisper-large-v3-turbo-gguf",
-      hfRevision: "main",
-      downloadUrl:
-        "https://huggingface.co/handy-computer/whisper-large-v3-turbo-gguf/resolve/main/whisper-large-v3-turbo-Q8_0.gguf",
-      expectedSha256: null,
-      availability: "downloadable",
-      availabilityLabel: "Download",
-      localPath: null,
-      ggufVersion: null,
-    },
   ];
+
+  for (const mod of HANDY_CURATED_MODELS) {
+    if (
+      mod.id === "cohere-transcribe-03-2026" ||
+      mod.id === "canary-1b" ||
+      mod.id.endsWith("-nc")
+    ) {
+      continue;
+    }
+    const file = getHandyModelFile(mod);
+    if (!file) continue;
+    const id = mod.id === "parakeet-ultra" ? "parakeet-ultra-Q8_0" : mod.id;
+    const sizeMib = Math.max(
+      0.1,
+      Math.round((file.size / (1024 * 1024)) * 10) / 10
+    );
+    const supportsWordTimestamps = (mod.timestampGranularities ?? []).some(
+      (g) => g === "word" || g === "token"
+    );
+    const isSharedHandy = id === "parakeet-ultra-Q8_0";
+    const isSharedHf = id === "cohere-transcribe-2.0-nano";
+
+    models.push({
+      id,
+      catalogId: mod.id,
+      displayName: mod.name,
+      description: mod.description,
+      parameters: mod.parameters ?? null,
+      languages: normalizeSpokenLanguagesList(mod.languages),
+      role: "asr",
+      quantization: mod.quant,
+      filename: file.filename,
+      sizeMib,
+      license: formatCatalogLicense(mod.license, mod.id),
+      supportsWordTimestamps,
+      supportsSegmentTimestamps: mod.capabilities.timestamps,
+      hfRepo: mod.repository,
+      hfRevision: mod.revision,
+      downloadUrl: `https://huggingface.co/${mod.repository}/resolve/${mod.revision}/${file.filename}`,
+      expectedSha256: file.sha256,
+      availability: isSharedHandy
+        ? "ready_shared_handy"
+        : isSharedHf
+          ? "ready_shared_hf"
+          : "downloadable",
+      availabilityLabel:
+        isSharedHandy || isSharedHf ? "Ready · Shared cache" : "Download",
+      localPath: isSharedHandy
+        ? "~/.local/share/com.pais.handy/models/parakeet-ultra-Q8_0.gguf"
+        : isSharedHf
+          ? `~/.cache/huggingface/hub/models--handy-computer--cohere-transcribe-2.0-nano-gguf/snapshots/${mod.revision}/${file.filename}`
+          : null,
+      ggufVersion: isSharedHandy || isSharedHf ? 3 : null,
+    });
+  }
+
+  const nemotron = getHandyCatalogModel("Nemotron-3-Diarization");
+  if (nemotron) {
+    const file = getHandyModelFile(nemotron);
+    if (file) {
+      models.push({
+        id: nemotron.id,
+        catalogId: nemotron.id,
+        displayName: nemotron.name,
+        description:
+          "Arrival-order multi-speaker diarizer (up to 8 speakers) for Capture-Meeting App tracks.",
+        parameters: nemotron.parameters,
+        languages: [],
+        role: "diarize",
+        quantization: nemotron.quant,
+        filename: file.filename,
+        sizeMib: Math.round((file.size / (1024 * 1024)) * 10) / 10,
+        license: "OpenMDW-1.1",
+        supportsWordTimestamps: false,
+        supportsSegmentTimestamps: true,
+        hfRepo: nemotron.repository,
+        hfRevision: nemotron.revision,
+        downloadUrl: `https://huggingface.co/${nemotron.repository}/resolve/${nemotron.revision}/${file.filename}`,
+        expectedSha256: file.sha256,
+        availability: "downloadable",
+        availabilityLabel: "Download",
+        localPath: null,
+        ggufVersion: null,
+      });
+    }
+  }
+
+  const langFile = getHandyModelFile(HANDY_LANG_DETECT_MODEL);
+  if (langFile) {
+    models.push({
+      id: HANDY_LANG_DETECT_MODEL.id,
+      catalogId: HANDY_LANG_DETECT_MODEL.id,
+      displayName: HANDY_LANG_DETECT_MODEL.name,
+      description:
+        "VoxLingua107 spoken-language detector for automatic language switching.",
+      parameters: HANDY_LANG_DETECT_MODEL.parameters,
+      languages: normalizeSpokenLanguagesList(HANDY_LANG_DETECT_MODEL.languages),
+      role: "lang_id",
+      quantization: HANDY_LANG_DETECT_MODEL.quant,
+      filename: langFile.filename,
+      sizeMib: Math.round((langFile.size / (1024 * 1024)) * 10) / 10,
+      license: formatCatalogLicense(
+        HANDY_LANG_DETECT_MODEL.license,
+        HANDY_LANG_DETECT_MODEL.id
+      ),
+      supportsWordTimestamps: false,
+      supportsSegmentTimestamps: false,
+      hfRepo: HANDY_LANG_DETECT_MODEL.repository,
+      hfRevision: HANDY_LANG_DETECT_MODEL.revision,
+      downloadUrl: `https://huggingface.co/${HANDY_LANG_DETECT_MODEL.repository}/resolve/${HANDY_LANG_DETECT_MODEL.revision}/${langFile.filename}`,
+      expectedSha256: langFile.sha256,
+      availability: "downloadable",
+      availabilityLabel: "Download",
+      localPath: null,
+      ggufVersion: null,
+    });
+  }
+
+  return models;
 }
 
 function gradeInMemoryHardware(
-  profile: HardwareProfile
+  profile: HardwareProfile,
+  spokenLanguages: readonly string[] = [],
+  models: readonly DiscoveredSpeechModel[] = []
 ): HardwareTierRecommendation {
+  const langs = normalizeSpokenLanguagesList(spokenLanguages);
   const hasVector = profile.hasAvx2 || profile.hasAvx512;
-  if (profile.availableRamMib < 8_192 || !hasVector) {
+  const tier =
+    profile.availableRamMib < 8_192 || !hasVector
+      ? "Class A"
+      : profile.availableRamMib >= 16_384 &&
+          (profile.hasAvx512 || profile.hasVulkan)
+        ? "Class C"
+        : "Class B";
+
+  if (langs.length === 0) {
+    if (tier === "Class A") {
+      return {
+        tier: "Class A",
+        headline: "Class A · Cloud STT or compact Nano Q8_0",
+        rationale: `${profile.availableRamMib} MiB free RAM · Cloud STT or cohere-transcribe-2.0-nano Q8_0 (503 MiB) recommended`,
+        prefersCloudStt: true,
+        recommendedAsrModelId: "cohere-transcribe-2.0-nano",
+        alternativeAsrModelIds: [],
+        recommendedDiarizerModelId: null,
+        recommendedCloudProviders: ["groq_whisper", "openai_audio", "deepgram"],
+        spokenLanguages: [],
+        bestForLanguageModelId: "cohere-transcribe-2.0-nano",
+        fastForLanguageModelId: "cohere-transcribe-2.0-nano",
+        accurateForLanguageModelId: "parakeet-ultra-Q8_0",
+        profile: structuredClone(profile),
+      };
+    }
+    if (tier === "Class C") {
+      return {
+        tier: "Class C",
+        headline: "Class C · High-headroom CPU/RAM & 2B offline Q8_0",
+        rationale: `${profile.availableRamMib} MiB free RAM · parakeet-ultra-Q8_0 + cohere-transcribe-2.0 (2,243 MiB) + Nemotron-3-Diarization`,
+        prefersCloudStt: false,
+        recommendedAsrModelId: "parakeet-ultra-Q8_0",
+        alternativeAsrModelIds: [
+          "cohere-transcribe-2.0",
+          "cohere-transcribe-2.0-nano",
+        ],
+        recommendedDiarizerModelId: "Nemotron-3-Diarization",
+        recommendedCloudProviders: ["groq_whisper", "openai_audio", "deepgram"],
+        spokenLanguages: [],
+        bestForLanguageModelId: "parakeet-ultra-Q8_0",
+        fastForLanguageModelId: "cohere-transcribe-2.0-nano",
+        accurateForLanguageModelId: "cohere-transcribe-2.0",
+        profile: structuredClone(profile),
+      };
+    }
     return {
-      tier: "Class A",
-      headline: "Class A · Cloud STT or compact Nano Q8_0",
-      rationale: `${profile.availableRamMib} MiB free RAM · Cloud STT or cohere-transcribe-2.0-nano Q8_0 (503 MiB) recommended`,
-      prefersCloudStt: true,
-      recommendedAsrModelId: "cohere-transcribe-2.0-nano",
-      alternativeAsrModelIds: [],
-      recommendedDiarizerModelId: null,
-      recommendedCloudProviders: ["groq_whisper", "openai_audio", "deepgram"],
-      profile: structuredClone(profile),
-    };
-  }
-  if (
-    profile.availableRamMib >= 16_384 &&
-    (profile.hasAvx512 || profile.hasVulkan)
-  ) {
-    return {
-      tier: "Class C",
-      headline: "Class C · High-headroom CPU/RAM & 2B offline Q8_0",
-      rationale: `${profile.availableRamMib} MiB free RAM · parakeet-ultra-Q8_0 + cohere-transcribe-2.0 (2,243 MiB) + Nemotron-3-Diarization`,
+      tier: "Class B",
+      headline: "Class B · Balanced AVX2 CPU/RAM local Q8_0",
+      rationale: `${profile.availableRamMib} MiB free RAM with AVX2 · parakeet-ultra-Q8_0 (706 MiB) + Nemotron-3-Diarization (104 MiB)`,
       prefersCloudStt: false,
       recommendedAsrModelId: "parakeet-ultra-Q8_0",
-      alternativeAsrModelIds: [
-        "cohere-transcribe-2.0",
-        "cohere-transcribe-2.0-nano",
-      ],
+      alternativeAsrModelIds: ["cohere-transcribe-2.0-nano"],
       recommendedDiarizerModelId: "Nemotron-3-Diarization",
       recommendedCloudProviders: ["groq_whisper", "openai_audio", "deepgram"],
+      spokenLanguages: [],
+      bestForLanguageModelId: "parakeet-ultra-Q8_0",
+      fastForLanguageModelId: "cohere-transcribe-2.0-nano",
+      accurateForLanguageModelId: "whisper-large-v3-turbo",
       profile: structuredClone(profile),
     };
   }
+
+  const maxSizeMib =
+    tier === "Class A" ? 860 : tier === "Class B" ? 1_650 : 8_192;
+  const compat = models.filter(
+    (m) =>
+      m.role === "asr" &&
+      (m.languages?.length ?? 0) > 0 &&
+      langs.every((want) => m.languages?.includes(want))
+  );
+  const withinRam = compat.filter((m) => m.sizeMib <= maxSizeMib);
+  const hasWithinRam = (id: string): boolean =>
+    withinRam.some((m) => m.id === id);
+  const hasCompat = (id: string): boolean => compat.some((m) => m.id === id);
+  const isEnOnly = langs.length === 1 && langs[0] === "en";
+
+  const fast =
+    isEnOnly && tier === "Class A" && hasWithinRam("parakeet-tdt_ctc-110m")
+      ? "parakeet-tdt_ctc-110m"
+      : isEnOnly &&
+          tier !== "Class A" &&
+          hasWithinRam("parakeet-unified-en-0.6b")
+        ? "parakeet-unified-en-0.6b"
+        : hasWithinRam("cohere-transcribe-2.0-nano")
+          ? "cohere-transcribe-2.0-nano"
+          : hasWithinRam("canary-180m-flash")
+            ? "canary-180m-flash"
+            : hasWithinRam("SenseVoiceSmall")
+              ? "SenseVoiceSmall"
+              : hasWithinRam("whisper-small")
+                ? "whisper-small"
+                : withinRam[0]?.id ?? compat[0]?.id ?? "whisper-small";
+
+  const best =
+    tier === "Class A"
+      ? hasWithinRam("cohere-transcribe-2.0-nano")
+        ? "cohere-transcribe-2.0-nano"
+        : hasWithinRam("whisper-small")
+          ? "whisper-small"
+          : fast
+      : isEnOnly && hasWithinRam("parakeet-unified-en-0.6b")
+        ? "parakeet-unified-en-0.6b"
+        : tier === "Class C" &&
+            langs.length === 1 &&
+            langs[0] !== "en" &&
+            hasWithinRam("cohere-transcribe-2.0")
+          ? "cohere-transcribe-2.0"
+          : hasWithinRam("parakeet-ultra-Q8_0")
+            ? "parakeet-ultra-Q8_0"
+            : hasWithinRam("cohere-transcribe-2.0-nano")
+              ? "cohere-transcribe-2.0-nano"
+              : hasWithinRam("Qwen3-ASR-0.6B")
+                ? "Qwen3-ASR-0.6B"
+                : hasWithinRam("whisper-large-v3-turbo")
+                  ? "whisper-large-v3-turbo"
+                  : fast;
+
+  const accurate =
+    tier === "Class C"
+      ? isEnOnly && hasCompat("Qwen3-ASR-1.7B")
+        ? "Qwen3-ASR-1.7B"
+        : hasCompat("cohere-transcribe-2.0")
+          ? "cohere-transcribe-2.0"
+          : hasCompat("Qwen3-ASR-1.7B")
+            ? "Qwen3-ASR-1.7B"
+            : hasCompat("whisper-large-v3")
+              ? "whisper-large-v3"
+              : best
+      : hasWithinRam("parakeet-ultra-Q8_0") && best !== "parakeet-ultra-Q8_0"
+        ? "parakeet-ultra-Q8_0"
+        : hasWithinRam("whisper-large-v3")
+          ? "whisper-large-v3"
+          : hasWithinRam("whisper-large-v3-turbo")
+            ? "whisper-large-v3-turbo"
+            : hasWithinRam("Qwen3-ASR-0.6B")
+              ? "Qwen3-ASR-0.6B"
+              : best;
+
+  const bestModel = models.find((m) => m.id === best);
+  const bestLabel = bestModel
+    ? `${bestModel.id} (${Math.round(bestModel.sizeMib)} MiB)`
+    : best;
+  const langsBadge = langs.join(" + ").toUpperCase();
+
   return {
-    tier: "Class B",
-    headline: "Class B · Balanced AVX2 CPU/RAM local Q8_0",
-    rationale: `${profile.availableRamMib} MiB free RAM with AVX2 · parakeet-ultra-Q8_0 (706 MiB) + Nemotron-3-Diarization (104 MiB)`,
-    prefersCloudStt: false,
-    recommendedAsrModelId: "parakeet-ultra-Q8_0",
-    alternativeAsrModelIds: ["cohere-transcribe-2.0-nano"],
-    recommendedDiarizerModelId: "Nemotron-3-Diarization",
+    tier,
+    headline:
+      tier === "Class A"
+        ? `Class A · Cloud STT or compact Nano Q8_0 (${langsBadge})`
+        : tier === "Class C"
+          ? `Class C · High-headroom local Q8_0 (${langsBadge})`
+          : `Class B · Balanced AVX2 local Q8_0 (${langsBadge})`,
+    rationale: `${profile.availableRamMib} MiB free RAM · tailored for ${langs.join(
+      ", "
+    )} -> ${bestLabel} (Best) · ${fast} (Fast)`,
+    prefersCloudStt: tier === "Class A",
+    recommendedAsrModelId: best,
+    alternativeAsrModelIds: [accurate, fast].filter(
+      (id, idx, arr) => id !== best && arr.indexOf(id) === idx
+    ),
+    recommendedDiarizerModelId:
+      tier === "Class A" ? null : "Nemotron-3-Diarization",
     recommendedCloudProviders: ["groq_whisper", "openai_audio", "deepgram"],
+    spokenLanguages: langs,
+    bestForLanguageModelId: best,
+    fastForLanguageModelId: fast,
+    accurateForLanguageModelId: accurate,
     profile: structuredClone(profile),
   };
 }

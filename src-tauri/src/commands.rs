@@ -646,6 +646,18 @@ pub fn set_workspace_transcription_selection(
 }
 
 #[tauri::command]
+pub fn set_workspace_spoken_languages(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    languages: Vec<String>,
+) -> Result<Vec<String>, String> {
+    state
+        .service
+        .set_workspace_spoken_languages(&workspace_id, languages)
+        .map_err(map_err)
+}
+
+#[tauri::command]
 pub fn set_capture_transcription_override(
     state: State<'_, AppState>,
     capture_id: String,

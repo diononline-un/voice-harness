@@ -160,6 +160,7 @@ pub fn run() {
             commands::toggle_workspace_context_source,
             commands::remove_workspace_context_source,
             commands::assemble_workspace_context,
+            commands::pick_filesystem_path,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Voice Harness Tauri application");

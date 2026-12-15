@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { vhIpc } from "../lib/ipc";
 import type {
   UpcomingCalendarEvent,
   UpcomingCalendarSnapshot,
@@ -151,6 +152,19 @@ export function UpcomingCalendar({
                   value={icsTargetDraft}
                   onChange={(e) => setIcsTargetDraft(e.target.value)}
                 />
+                {icsKind === "ics_file" && (
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      void vhIpc.pickFilesystemPath("ics_file").then((chosen) => {
+                        if (chosen) setIcsTargetDraft(chosen);
+                      });
+                    }}
+                  >
+                    Browse
+                  </button>
+                )}
                 <button type="submit" className="btn">
                   Add feed
                 </button>

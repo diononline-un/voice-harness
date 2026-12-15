@@ -1024,3 +1024,97 @@ pub fn assemble_workspace_context(
         .assemble_workspace_context(&workspace_id)
         .map_err(map_err)
 }
+
+#[tauri::command]
+pub async fn pick_filesystem_path(mode: String) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || Ok(run_linux_native_file_dialog(&mode)))
+        .await
+        .map_err(|e| format!("File picker task failed: {e}"))?
+}
+
+fn run_linux_native_file_dialog(mode: &str) -> Option<String> {
+    let has_display = std::env::var_os("WAYLAND_DISPLAY").is_some()
+        || std::env::var_os("DISPLAY").is_some();
+    if !has_display {
+        return None;
+    }
+
+    let is_dir = mode == "directory";
+    let title = match mode {
+        "directory" => "Select folder",
+        "ics_file" => "Select .ics calendar file",
+        _ => "Select audio or video file",
+    };
+
+    // 1. zenity (GNOME / Hyprland / GTK desktop portals)
+    if let Some(selected) = try_dialog_cmd("zenity", |cmd| {
+        cmd.arg("--file-selection").arg(format!("--title={title}"));
+        if is_dir {
+            cmd.arg("--directory");
+        } else if mode == "ics_file" {
+            cmd.arg("--file-filter=iCalendar (*.ics) | *.ics");
+        } else {
+            cmd.arg("--file-filter=Audio & Video | *.opus *.ogg *.wav *.flac *.mp3 *.m4a *.mp4 *.mkv *.webm");
+        }
+    }) {
+        return Some(selected);
+    }
+
+    // 2. kdialog (KDE Plasma / xdg-desktop-portal-kde)
+    if let Some(selected) = try_dialog_cmd("kdialog", |cmd| {
+        cmd.arg("--title").arg(title);
+        if is_dir {
+            cmd.arg("--getexistingdirectory").arg(".");
+        } else if mode == "ics_file" {
+            cmd.arg("--getopenfilename").arg(".").arg("*.ics|iCalendar files");
+        } else {
+            cmd.arg("--getopenfilename")
+                .arg(".")
+                .arg("*.opus *.ogg *.wav *.flac *.mp3 *.m4a *.mp4 *.mkv *.webm|Media files");
+        }
+    }) {
+        return Some(selected);
+    }
+
+    // 3. yad / qarma
+    if let Some(selected) = try_dialog_cmd("yad", |cmd| {
+        cmd.arg("--file").arg(format!("--title={title}"));
+        if is_dir {
+            cmd.arg("--directory");
+        }
+    }) {
+        return Some(selected);
+    }
+
+    // 4. Direct XDG Desktop Portal via PyGObject Gtk.FileChooserNative fallback
+    let py_action = if is_dir {
+        "Gtk.FileChooserAction.SELECT_FOLDER"
+    } else {
+        "Gtk.FileChooserAction.OPEN"
+    };
+    let py_script = format!(
+        "import sys\ntry:\n import gi\n gi.require_version('Gtk','3.0')\n from gi.repository import Gtk\n d=Gtk.FileChooserNative.new({title:?},None,{py_action},'Select','Cancel')\n if d.run()==Gtk.ResponseType.ACCEPT and d.get_filename():\n  print(d.get_filename())\n  sys.exit(0)\nexcept Exception:\n pass\nsys.exit(1)\n"
+    );
+    try_dialog_cmd("python3", |cmd| {
+        cmd.arg("-c").arg(&py_script);
+    })
+}
+
+fn try_dialog_cmd<F>(program: &str, configure: F) -> Option<String>
+where
+    F: FnOnce(&mut std::process::Command),
+{
+    use std::process::{Command, Stdio};
+    let mut cmd = Command::new(program);
+    configure(&mut cmd);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let output = cmd.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (!path.is_empty()).then_some(path)
+}
+

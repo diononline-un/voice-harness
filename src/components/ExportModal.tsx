@@ -145,13 +145,26 @@ export function ExportModal({
             <label className="field-label" htmlFor="vh-export-dest-input">
               Destination folder
             </label>
-            <input
-              id="vh-export-dest-input"
-              className="text-input"
-              type="text"
-              value={destDir}
-              onChange={(e) => setDestDir(e.target.value)}
-            />
+            <div className="field-inline">
+              <input
+                id="vh-export-dest-input"
+                className="text-input input-grow"
+                type="text"
+                value={destDir}
+                onChange={(e) => setDestDir(e.target.value)}
+              />
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  void client.pickFilesystemPath("directory").then((chosen) => {
+                    if (chosen) setDestDir(chosen);
+                  });
+                }}
+              >
+                Browse
+              </button>
+            </div>
           </div>
 
           <label className="field-inline export-checkbox-label">

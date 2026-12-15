@@ -1272,6 +1272,7 @@ export function App({
           workspaceId={activeWorkspaceId}
           onProbeFile={(p) => client.probeMediaFile(p)}
           onSubmitImport={handleSubmitMediaImport}
+          onPickPath={(mode) => client.pickFilesystemPath(mode)}
           onClose={() => setShowImportModal(false)}
         />
       )}

@@ -31,6 +31,7 @@ import {
   type EnqueueTranscriptionInput,
   type ExportedCaptureFiles,
   type ExtractedPolishTask,
+  type FilesystemPickerMode,
   type GroupedArchiveView,
   type HardwareProfile,
   type HardwareTierRecommendation,
@@ -266,6 +267,7 @@ export interface VhIpcClient {
   assembleWorkspaceContext(
     workspaceId: string
   ): Promise<AssembledWorkspaceContext>;
+  pickFilesystemPath(mode: FilesystemPickerMode): Promise<string | null>;
 }
 
 function isTauriRuntime(): boolean {
@@ -650,6 +652,8 @@ function createTauriIpcClient(): VhIpcClient {
       call<AssembledWorkspaceContext>("assemble_workspace_context", {
         workspaceId,
       }),
+    pickFilesystemPath: (mode) =>
+      call<string | null>("pick_filesystem_path", { mode }),
   };
 }
 
@@ -4762,6 +4766,7 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
     },
     assembleWorkspaceContext: async (workspaceId) =>
       structuredClone(assembleWorkspaceContextInMemory(workspaceId)),
+    pickFilesystemPath: async () => null,
   };
 
   function stripOuterPunctInMemory(tok: string): string {

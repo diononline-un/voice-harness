@@ -537,6 +537,8 @@ export interface ManualCleanupOutcome {
 
 export const LINK_IN_PLACE_THRESHOLD_BYTES = 100 * 1024 * 1024;
 
+export type FilesystemPickerMode = "media_file" | "ics_file" | "directory";
+
 export type SpeechModelRole = "asr" | "diarize" | "vad" | "lang_id";
 
 export type ModelAvailability =

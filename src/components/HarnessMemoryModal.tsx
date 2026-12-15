@@ -906,14 +906,29 @@ export function HarnessMemoryModal({
                     onChange={(e) => setPathOrContent(e.target.value)}
                   />
                 ) : (
-                  <input
-                    aria-label="Repository or directory path"
-                    className="text-input"
-                    type="text"
-                    placeholder="~/src/my-project"
-                    value={pathOrContent}
-                    onChange={(e) => setPathOrContent(e.target.value)}
-                  />
+                  <div className="field-inline">
+                    <input
+                      aria-label="Repository or directory path"
+                      className="text-input input-grow"
+                      type="text"
+                      placeholder="~/src/my-project"
+                      value={pathOrContent}
+                      onChange={(e) => setPathOrContent(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => {
+                        void client
+                          .pickFilesystemPath("directory")
+                          .then((chosen) => {
+                            if (chosen) setPathOrContent(chosen);
+                          });
+                      }}
+                    >
+                      Browse
+                    </button>
+                  </div>
                 )}
 
                 <div className="quiet-header-row">

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { formatBytesLabel, formatDurationMs } from "../lib/ipc";
+import { formatBytesLabel, formatDurationMs, vhIpc } from "../lib/ipc";
 import {
   MEETINGS_SUB_AREAS,
   PRIMARY_AREAS,
@@ -7,6 +7,7 @@ import {
   type AudioTrackAssignment,
   type AudioTrackRole,
   type CaptureKind,
+  type FilesystemPickerMode,
   type IngestMediaRequest,
   type MediaProbeResult,
   type MediaStorageKind,
@@ -16,6 +17,7 @@ export interface ImportMediaModalProps {
   workspaceId: string;
   onProbeFile: (path: string) => Promise<MediaProbeResult>;
   onSubmitImport: (request: IngestMediaRequest) => Promise<void>;
+  onPickPath?: (mode: FilesystemPickerMode) => Promise<string | null>;
   onClose: () => void;
 }
 
@@ -30,6 +32,7 @@ export function ImportMediaModal({
   workspaceId,
   onProbeFile,
   onSubmitImport,
+  onPickPath,
   onClose,
 }: ImportMediaModalProps): React.ReactElement {
   const [filePath, setFilePath] = useState<string>("");
@@ -43,6 +46,14 @@ export function ImportMediaModal({
   const [probeError, setProbeError] = useState<string | null>(null);
   const [isImporting, setIsImporting] = useState<boolean>(false);
   const probeReqSeq = useRef<number>(0);
+
+  async function handleBrowseFile(): Promise<void> {
+    const pick = onPickPath ?? ((mode) => vhIpc.pickFilesystemPath(mode));
+    const chosen = await pick("media_file");
+    if (chosen) {
+      setFilePath(chosen);
+    }
+  }
 
   async function runProbe(targetPath: string): Promise<void> {
     const trimmed = targetPath.trim();
@@ -140,6 +151,13 @@ export function ImportMediaModal({
                 value={filePath}
                 onChange={(e) => setFilePath(e.target.value)}
               />
+              <button
+                type="button"
+                className="btn"
+                onClick={() => void handleBrowseFile()}
+              >
+                Browse
+              </button>
               <button
                 type="button"
                 className="btn"

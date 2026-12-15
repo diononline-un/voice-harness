@@ -1,0 +1,127 @@
+pub mod commands;
+pub mod webkit_renderer;
+
+use commands::AppState;
+use std::env;
+use std::path::PathBuf;
+use tauri::{Emitter, Manager};
+use vh_core::VhService;
+
+pub const THEME_CSS_EVENT: &str = "vh://theme-css-updated";
+
+/// Resolves XDG-compliant `(db_path, config_dir)` for Voice Harness.
+/// `config_dir` resolves to `~/.config/voice-harness` (or `$XDG_CONFIG_HOME/voice-harness`)
+/// so `~/.config/voice-harness/theme.css` is loaded and watched automatically.
+pub fn resolve_app_paths(
+    xdg_config_home: Option<&str>,
+    xdg_data_home: Option<&str>,
+    home_dir: Option<&str>,
+) -> (PathBuf, PathBuf) {
+    let base_home = home_dir
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(env::temp_dir);
+
+    let config_root = xdg_config_home
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| base_home.join(".config"));
+    let config_dir = config_root.join("voice-harness");
+
+    let data_root = xdg_data_home
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| base_home.join(".local").join("share"));
+    let db_path = data_root.join("voice-harness").join("archive.db");
+
+    (db_path, config_dir)
+}
+
+pub fn run() {
+    webkit_renderer::apply_linux_wayland_webkit_safeguard();
+
+    tauri::Builder::default()
+        .setup(|app| {
+            let xdg_cfg = env::var("XDG_CONFIG_HOME").ok();
+            let xdg_data = env::var("XDG_DATA_HOME").ok();
+            let home = env::var("HOME").ok();
+            let (db_path, config_dir) = resolve_app_paths(
+                xdg_cfg.as_deref(),
+                xdg_data.as_deref(),
+                home.as_deref(),
+            );
+
+            let service = VhService::open(&db_path, &config_dir)
+                .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)?;
+
+            let app_handle = app.handle().clone();
+            let watcher = service
+                .watch_theme_css(move |updated_css| {
+                    let _ = app_handle.emit(THEME_CSS_EVENT, updated_css);
+                })
+                .ok();
+
+            app.manage(AppState::new(service, watcher));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::bootstrap_workbench,
+            commands::list_workspaces,
+            commands::create_workspace,
+            commands::set_active_workspace,
+            commands::list_grouped_archive,
+            commands::get_capture_detail,
+            commands::create_capture,
+            commands::update_capture_organization,
+            commands::set_capture_pinned,
+            commands::attach_tag,
+            commands::detach_tag,
+            commands::list_workspace_tags,
+            commands::update_transcript_block_text,
+            commands::run_starter_polish,
+            commands::toggle_task,
+            commands::list_workspace_open_tasks,
+            commands::get_appearance,
+            commands::update_appearance,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Voice Harness Tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Utc;
+    use tempfile::TempDir;
+
+    #[test]
+    fn resolves_xdg_and_home_config_paths_cleanly() {
+        let (db, cfg) = resolve_app_paths(None, None, Some("/home/dion"));
+        assert_eq!(cfg, PathBuf::from("/home/dion/.config/voice-harness"));
+        assert_eq!(
+            db,
+            PathBuf::from("/home/dion/.local/share/voice-harness/archive.db")
+        );
+
+        let (db_xdg, cfg_xdg) =
+            resolve_app_paths(Some("/custom/cfg"), Some("/custom/data"), Some("/home/dion"));
+        assert_eq!(cfg_xdg, PathBuf::from("/custom/cfg/voice-harness"));
+        assert_eq!(
+            db_xdg,
+            PathBuf::from("/custom/data/voice-harness/archive.db")
+        );
+    }
+
+    #[test]
+    fn app_state_initializes_headlessly_in_temp_dir() {
+        let dir = TempDir::new().unwrap();
+        let svc =
+            VhService::open(dir.path().join("archive.db"), dir.path().join("config")).unwrap();
+        let state = AppState::new(svc, None);
+        let boot = state
+            .service
+            .get_workbench_bootstrap(Utc::now())
+            .unwrap();
+        assert_eq!(boot.workspaces[0].name, "Engineering");
+    }
+}

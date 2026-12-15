@@ -1,8 +1,11 @@
 import {
   LINK_IN_PLACE_THRESHOLD_BYTES,
+  MAX_WORKSPACE_CONTEXT_TOKENS,
+  type AddWorkspaceContextSourceInput,
   type AppearanceState,
   type Area,
   type AreaRetentionPolicy,
+  type AssembledWorkspaceContext,
   type CalendarProviderKind,
   type CalendarSourceConfig,
   type CaptureDetail,
@@ -12,6 +15,9 @@ import {
   type CloudProviderKeyStatus,
   type CloudSttProvider,
   type ConfigureLlmProviderInput,
+  type ConfirmMemoryCardInput,
+  type ConfirmMemoryCardResult,
+  type ContextSourcePreview,
   type CreatePolishProfileInput,
   type DateGroup,
   type DetectedAudioStream,
@@ -22,6 +28,9 @@ import {
   type GroupedArchiveView,
   type HardwareProfile,
   type HardwareTierRecommendation,
+  type HarnessMemorySnapshot,
+  type HarnessVocabEntry,
+  type HarnessVocabStatus,
   type IngestMediaRequest,
   type IngestMediaResult,
   type JobProcessOutcome,
@@ -42,6 +51,7 @@ import {
   type RunPolishRequest,
   type RunPolishResult,
   type SearchHit,
+  type SelfHealReport,
   type SourceRule,
   type SourceRuleMatchField,
   type SourceRuleMatchResult,
@@ -51,6 +61,7 @@ import {
   type TaskItem,
   type TelemetrySnapshot,
   type TranscriptBlock,
+  type TranscriptHealRecord,
   type TranscriptionEngineSnapshot,
   type TranscriptionJobSummary,
   type TranscriptionTargetSelection,
@@ -59,9 +70,11 @@ import {
   type UpdateAppearanceInput,
   type UpdatePolishProfileInput,
   type UpsertCalendarSourceInput,
+  type UpsertHarnessVocabInput,
   type UpsertSourceRuleInput,
   type WordAnchor,
   type WorkbenchBootstrap,
+  type WorkspaceContextSource,
   type WorkspaceExportReport,
   type WorkspaceSummary,
 } from "../types";
@@ -208,6 +221,40 @@ export interface VhIpcClient {
   upsertSourceRule(input: UpsertSourceRuleInput): Promise<SourceRule>;
   toggleSourceRule(ruleId: string, enabled: boolean): Promise<SourceRule>;
   deleteSourceRule(ruleId: string): Promise<void>;
+  getTelemetry(
+    workspaceId: string,
+    activeModel?: string | null
+  ): Promise<TelemetrySnapshot>;
+  getHarnessMemorySnapshot(workspaceId: string): Promise<HarnessMemorySnapshot>;
+  listMemoryCards(workspaceId: string): Promise<HarnessVocabEntry[]>;
+  listHarnessVocab(workspaceId: string): Promise<HarnessVocabEntry[]>;
+  confirmMemoryCard(
+    input: ConfirmMemoryCardInput
+  ): Promise<ConfirmMemoryCardResult>;
+  ignoreMemoryCard(cardId: string): Promise<HarnessVocabEntry>;
+  upsertHarnessVocab(
+    input: UpsertHarnessVocabInput
+  ): Promise<HarnessVocabEntry>;
+  deleteHarnessVocab(vocabId: string): Promise<void>;
+  selfHealWorkspaceVocab(vocabId: string): Promise<SelfHealReport>;
+  revertTranscriptBlockHeal(
+    blockId: string,
+    healId?: string | null
+  ): Promise<TranscriptBlock>;
+  listWorkspaceContextSources(
+    workspaceId: string
+  ): Promise<WorkspaceContextSource[]>;
+  addWorkspaceContextSource(
+    input: AddWorkspaceContextSourceInput
+  ): Promise<WorkspaceContextSource>;
+  toggleWorkspaceContextSource(
+    sourceId: string,
+    enabled: boolean
+  ): Promise<WorkspaceContextSource>;
+  removeWorkspaceContextSource(sourceId: string): Promise<void>;
+  assembleWorkspaceContext(
+    workspaceId: string
+  ): Promise<AssembledWorkspaceContext>;
 }
 
 function isTauriRuntime(): boolean {
@@ -518,6 +565,73 @@ function createTauriIpcClient(): VhIpcClient {
       call<SourceRule>("toggle_source_rule", { ruleId, enabled }),
     deleteSourceRule: (ruleId) =>
       call<void>("delete_source_rule", { ruleId }),
+    getTelemetry: (workspaceId, activeModel) =>
+      call<TelemetrySnapshot>("get_telemetry", {
+        workspaceId,
+        activeModel: activeModel ?? null,
+      }),
+    getHarnessMemorySnapshot: (workspaceId) =>
+      call<HarnessMemorySnapshot>("get_harness_memory_snapshot", {
+        workspaceId,
+      }),
+    listMemoryCards: (workspaceId) =>
+      call<HarnessVocabEntry[]>("list_memory_cards", { workspaceId }),
+    listHarnessVocab: (workspaceId) =>
+      call<HarnessVocabEntry[]>("list_harness_vocab", { workspaceId }),
+    confirmMemoryCard: (input) =>
+      call<ConfirmMemoryCardResult>("confirm_memory_card", {
+        input: {
+          cardId: input.cardId,
+          canonicalTerm: input.canonicalTerm ?? null,
+          selfHeal: input.selfHeal ?? true,
+        },
+      }),
+    ignoreMemoryCard: (cardId) =>
+      call<HarnessVocabEntry>("ignore_memory_card", { cardId }),
+    upsertHarnessVocab: (input) =>
+      call<HarnessVocabEntry>("upsert_harness_vocab", {
+        input: {
+          id: input.id ?? null,
+          workspaceId: input.workspaceId,
+          wrongVariant: input.wrongVariant,
+          canonicalTerm: input.canonicalTerm,
+          status: input.status ?? "active",
+        },
+      }),
+    deleteHarnessVocab: (vocabId) =>
+      call<void>("delete_harness_vocab", { vocabId }),
+    selfHealWorkspaceVocab: (vocabId) =>
+      call<SelfHealReport>("self_heal_workspace_vocab", { vocabId }),
+    revertTranscriptBlockHeal: (blockId, healId) =>
+      call<TranscriptBlock>("revert_transcript_block_heal", {
+        blockId,
+        healId: healId ?? null,
+      }),
+    listWorkspaceContextSources: (workspaceId) =>
+      call<WorkspaceContextSource[]>("list_workspace_context_sources", {
+        workspaceId,
+      }),
+    addWorkspaceContextSource: (input) =>
+      call<WorkspaceContextSource>("add_workspace_context_source", {
+        input: {
+          workspaceId: input.workspaceId,
+          sourceKind: input.sourceKind,
+          label: input.label ?? null,
+          pathOrContent: input.pathOrContent,
+          tokenBudget: input.tokenBudget ?? null,
+        },
+      }),
+    toggleWorkspaceContextSource: (sourceId, enabled) =>
+      call<WorkspaceContextSource>("toggle_workspace_context_source", {
+        sourceId,
+        enabled,
+      }),
+    removeWorkspaceContextSource: (sourceId) =>
+      call<void>("remove_workspace_context_source", { sourceId }),
+    assembleWorkspaceContext: (workspaceId) =>
+      call<AssembledWorkspaceContext>("assemble_workspace_context", {
+        workspaceId,
+      }),
   };
 }
 
@@ -554,6 +668,14 @@ export interface RecordedPolishPromptCall {
   userPrompt: string;
 }
 
+export interface MockRepoFixtureConfig {
+  reachable?: boolean;
+  branch?: string | null;
+  commits?: string[];
+  glossaryMd?: string | null;
+  readmeMd?: string | null;
+}
+
 export interface InMemoryVhStore extends VhIpcClient {
   reset(): void;
   simulateExternalThemeCssWrite(newCss: string): void;
@@ -564,6 +686,7 @@ export interface InMemoryVhStore extends VhIpcClient {
     events: MockCalendarFixtureEvent[]
   ): void;
   registerMockMediaFixture(path: string, config: MockMediaFixtureConfig): void;
+  registerMockRepoFixture(path: string, config: MockRepoFixtureConfig): void;
   enqueueMockLlmResponse(fixture: MockLlmResponseFixture): void;
   getRecordedPolishPrompts(): RecordedPolishPromptCall[];
   setMockHardwareProfile(profile: HardwareProfile): void;
@@ -977,6 +1100,9 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
     activeModel: string;
     cpuRtfLabel: string;
   } | null = null;
+  let harnessVocabEntries: HarnessVocabEntry[] = [];
+  let workspaceContextSources: WorkspaceContextSource[] = [];
+  const mockRepoFixtures = new Map<string, MockRepoFixtureConfig>();
   let idSeq = 100;
 
   function nextId(prefix: string): string {
@@ -1422,6 +1548,54 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
     cloudApiKeys = new Map();
     transcriptionJobs = [];
     lastTranscriptionTelemetry = null;
+    mockRepoFixtures.clear();
+
+    const seedTs = "2026-12-15T10:00:00Z";
+    harnessVocabEntries = [
+      ["pipe wire", "PipeWire"],
+      ["ryoko", "Ryoku"],
+      ["hyperland", "Hyprland"],
+      ["nemotron", "Nemotron"],
+      ["cachy os", "CachyOS"],
+    ].map(([wrongVariant, canonicalTerm], idx) => ({
+      id: `voc-seed-${idx + 1}`,
+      workspaceId: "ws-engineering",
+      wrongVariant,
+      canonicalTerm,
+      confidence: 0.96,
+      status: "active" as const,
+      captureId: null,
+      captureTitle: null,
+      blockId: null,
+      startMs: null,
+      endMs: null,
+      contextSentence: null,
+      candidates: [canonicalTerm],
+      createdAt: seedTs,
+    }));
+
+    workspaceContextSources = [
+      {
+        id: "ctx-seed-1",
+        workspaceId: "ws-engineering",
+        sourceKind: "git_repo",
+        label: "voice-harness",
+        pathOrContent: "~/src/voice-harness",
+        tokenBudget: 1500,
+        enabled: true,
+        createdAt: seedTs,
+      },
+      {
+        id: "ctx-seed-2",
+        workspaceId: "ws-engineering",
+        sourceKind: "git_repo",
+        label: "ryoku-dotfiles",
+        pathOrContent: "~/src/ryoku",
+        tokenBudget: 1500,
+        enabled: true,
+        createdAt: seedTs,
+      },
+    ];
 
     captures = [
       {
@@ -2190,8 +2364,20 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       for (const cap of captures) {
         const blk = cap.blocks.find((b) => b.id === blockId);
         if (blk) {
+          const prevText = blk.text;
+          const prevWords =
+            blk.words && blk.words.length > 0
+              ? blk.words
+              : interpolateWordAnchors(prevText, blk.startMs, blk.endMs);
           blk.text = text;
           blk.words = interpolateWordAnchors(text, blk.startMs, blk.endMs);
+          detectBlockEditCorrectionsInMemory(
+            cap,
+            blk,
+            prevText,
+            prevWords,
+            text
+          );
           return structuredClone(blk);
         }
       }
@@ -2900,6 +3086,9 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
     registerMockMediaFixture(path: string, config: MockMediaFixtureConfig) {
       mockMediaFixtures.set(path.trim(), config);
     },
+    registerMockRepoFixture(path: string, config: MockRepoFixtureConfig) {
+      mockRepoFixtures.set(path.trim(), structuredClone(config));
+    },
     getMediaStreamUrl: async (captureId: string) => {
       const found = captures.find((c) => c.id === captureId);
       if (!found || found.mediaStorageKind === "removed") {
@@ -3424,6 +3613,10 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
         }
       }
 
+      const activeVocabPairs = harnessVocabEntries.filter(
+        (v) => v.workspaceId === found.workspaceId && v.status === "active"
+      );
+      const assembledCtx = assembleWorkspaceContextInMemory(found.workspaceId);
       const noteLines = found.blocks
         .filter((b) => b.editorNote && b.editorNote.trim().length > 0)
         .map(
@@ -3433,13 +3626,28 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       const transcriptLines = found.blocks.map(
         (b) => `[${formatDurationMs(b.startMs)} / start_ms=${b.startMs}] ${b.text}`
       );
-      const userPrompt = [
-        `CAPTURE METADATA:\n- Title: ${found.title}`,
+      const promptSections = [`CAPTURE METADATA:\n- Title: ${found.title}`];
+      if (activeVocabPairs.length > 0) {
+        promptSections.push(
+          `HARNESS MEMORY VOCABULARY:\n${activeVocabPairs
+            .map((v) => `- "${v.wrongVariant}" -> "${v.canonicalTerm}"`)
+            .join("\n")}`
+        );
+      }
+      if (assembledCtx.assembledText.trim()) {
+        promptSections.push(
+          `LINKED WORKSPACE CONTEXT:\n${assembledCtx.assembledText}`
+        );
+      }
+      promptSections.push(
         `AUTHORITATIVE USER EDITOR NOTES (HIGH PRIORITY INTENT):\n${
           noteLines.length > 0 ? noteLines.join("\n") : "(None attached)"
-        }`,
-        `SPOKEN TRANSCRIPT (HISTORICAL SOURCE OF TRUTH):\n${transcriptLines.join("\n")}`,
-      ].join("\n\n");
+        }`
+      );
+      promptSections.push(
+        `SPOKEN TRANSCRIPT (HISTORICAL SOURCE OF TRUTH):\n${transcriptLines.join("\n")}`
+      );
+      const userPrompt = promptSections.join("\n\n");
 
       recordedPolishPrompts.push({
         captureId: found.id,
@@ -3508,6 +3716,7 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
         createdAt: new Date().toISOString(),
       };
       found.polishOutputs.unshift(out);
+      detectPostPolishDiscrepanciesInMemory(found, summary, contentMd);
 
       const normalizeDedup = (raw: string): string =>
         raw
@@ -4105,7 +4314,879 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
         queuedJobId: nextId("job"),
       });
     },
+    getTelemetry: async (workspaceId, activeModel) =>
+      structuredClone(buildInMemoryTelemetry(workspaceId, activeModel ?? null)),
+    getHarnessMemorySnapshot: async (workspaceId) =>
+      structuredClone({
+        workspaceId,
+        memoryCards: harnessVocabEntries.filter(
+          (e) => e.workspaceId === workspaceId && e.status === "pending_card"
+        ),
+        vocabulary: harnessVocabEntries.filter(
+          (e) => e.workspaceId === workspaceId && e.status !== "pending_card"
+        ),
+        context: assembleWorkspaceContextInMemory(workspaceId),
+        telemetry: buildInMemoryTelemetry(workspaceId, null),
+      }),
+    listMemoryCards: async (workspaceId) =>
+      structuredClone(
+        harnessVocabEntries.filter(
+          (e) => e.workspaceId === workspaceId && e.status === "pending_card"
+        )
+      ),
+    listHarnessVocab: async (workspaceId) =>
+      structuredClone(
+        harnessVocabEntries.filter(
+          (e) => e.workspaceId === workspaceId && e.status !== "pending_card"
+        )
+      ),
+    confirmMemoryCard: async (input: ConfirmMemoryCardInput) => {
+      const target = harnessVocabEntries.find((e) => e.id === input.cardId);
+      if (!target) {
+        throw new Error(`Memory Card '${input.cardId}' not found`);
+      }
+      const canonical =
+        input.canonicalTerm && input.canonicalTerm.trim()
+          ? input.canonicalTerm.trim()
+          : target.canonicalTerm;
+      target.canonicalTerm = canonical;
+      target.status = "active";
+      target.confidence = Math.max(target.confidence, 0.96);
+      if (!target.candidates.includes(canonical)) {
+        target.candidates.unshift(canonical);
+      }
+
+      // Remove duplicate pending cards for the same spoken variant in this Workspace
+      harnessVocabEntries = harnessVocabEntries.filter(
+        (e) =>
+          e.id === target.id ||
+          !(
+            e.workspaceId === target.workspaceId &&
+            e.status === "pending_card" &&
+            e.wrongVariant.trim().toLowerCase() ===
+              target.wrongVariant.trim().toLowerCase()
+          )
+      );
+
+      const shouldSelfHeal = input.selfHeal ?? true;
+      const healReport = shouldSelfHeal
+        ? selfHealWorkspaceInMemory(
+            target.workspaceId,
+            target.id,
+            target.wrongVariant,
+            target.canonicalTerm
+          )
+        : null;
+
+      return structuredClone({
+        entry: target,
+        healReport,
+        telemetry: buildInMemoryTelemetry(target.workspaceId, null),
+      });
+    },
+    ignoreMemoryCard: async (cardId: string) => {
+      const target = harnessVocabEntries.find((e) => e.id === cardId);
+      if (!target) {
+        throw new Error(`Memory Card '${cardId}' not found`);
+      }
+      target.status = "ignored";
+      return structuredClone(target);
+    },
+    upsertHarnessVocab: async (input: UpsertHarnessVocabInput) => {
+      const wrong = input.wrongVariant.trim();
+      const canonical = input.canonicalTerm.trim();
+      if (!wrong || !canonical) {
+        throw new Error(
+          "Both spoken variant and canonical spelling are required"
+        );
+      }
+      const status: HarnessVocabStatus = input.status ?? "active";
+
+      if (input.id) {
+        const byId = harnessVocabEntries.find((e) => e.id === input.id);
+        if (byId) {
+          byId.wrongVariant = wrong;
+          byId.canonicalTerm = canonical;
+          byId.status = status;
+          if (!byId.candidates.includes(canonical)) {
+            byId.candidates.unshift(canonical);
+          }
+          return structuredClone(byId);
+        }
+      }
+
+      const existing = harnessVocabEntries.find(
+        (e) =>
+          e.workspaceId === input.workspaceId &&
+          e.wrongVariant.trim().toLowerCase() === wrong.toLowerCase()
+      );
+      if (existing) {
+        existing.wrongVariant = wrong;
+        existing.canonicalTerm = canonical;
+        existing.status = status;
+        existing.confidence = 0.98;
+        if (!existing.candidates.includes(canonical)) {
+          existing.candidates.unshift(canonical);
+        }
+        return structuredClone(existing);
+      }
+
+      const created: HarnessVocabEntry = {
+        id: nextId("voc"),
+        workspaceId: input.workspaceId,
+        wrongVariant: wrong,
+        canonicalTerm: canonical,
+        confidence: 0.98,
+        status,
+        captureId: null,
+        captureTitle: null,
+        blockId: null,
+        startMs: null,
+        endMs: null,
+        contextSentence: null,
+        candidates: [canonical],
+        createdAt: "2026-12-15T17:00:00Z",
+      };
+      harnessVocabEntries.unshift(created);
+      return structuredClone(created);
+    },
+    deleteHarnessVocab: async (vocabId: string) => {
+      const exists = harnessVocabEntries.some((e) => e.id === vocabId);
+      if (!exists) {
+        throw new Error(`Harness Memory entry '${vocabId}' not found`);
+      }
+      harnessVocabEntries = harnessVocabEntries.filter((e) => e.id !== vocabId);
+    },
+    selfHealWorkspaceVocab: async (vocabId: string) => {
+      const entry = harnessVocabEntries.find((e) => e.id === vocabId);
+      if (!entry) {
+        throw new Error(`Harness Memory entry '${vocabId}' not found`);
+      }
+      return structuredClone(
+        selfHealWorkspaceInMemory(
+          entry.workspaceId,
+          entry.id,
+          entry.wrongVariant,
+          entry.canonicalTerm
+        )
+      );
+    },
+    revertTranscriptBlockHeal: async (blockId, healId) => {
+      for (const cap of captures) {
+        const blk = cap.blocks.find((b) => b.id === blockId);
+        if (!blk) continue;
+        const history = blk.healedHistory ?? [];
+        if (history.length === 0) {
+          throw new Error(
+            "Transcript block has no self-heal history to revert"
+          );
+        }
+        const idx =
+          healId && healId.trim()
+            ? history.findIndex((h) => h.healId === healId.trim())
+            : history.length - 1;
+        if (idx < 0) {
+          throw new Error(
+            `Heal record '${healId}' not found on block '${blockId}'`
+          );
+        }
+        const target = history[idx];
+        blk.text = target.previousText;
+        blk.words = interpolateWordAnchors(blk.text, blk.startMs, blk.endMs);
+        blk.healedHistory = history.slice(0, idx);
+        return structuredClone(blk);
+      }
+      throw new Error(`Block '${blockId}' not found`);
+    },
+    listWorkspaceContextSources: async (workspaceId) =>
+      structuredClone(
+        workspaceContextSources.filter((s) => s.workspaceId === workspaceId)
+      ),
+    addWorkspaceContextSource: async (
+      input: AddWorkspaceContextSourceInput
+    ) => {
+      const pathOrContent = input.pathOrContent.trim();
+      if (!pathOrContent) {
+        throw new Error("Context path or note content cannot be empty");
+      }
+      const defaultLabel =
+        input.sourceKind === "note"
+          ? pathOrContent.split("\n")[0].trim().slice(0, 32) || "Durable note"
+          : pathOrContent
+              .replace(/[/\\]+$/, "")
+              .split(/[/\\]/)
+              .pop() || pathOrContent;
+      const label =
+        input.label && input.label.trim() ? input.label.trim() : defaultLabel;
+      const defaultBudget = input.sourceKind === "note" ? 800 : 1500;
+      const tokenBudget = Math.min(
+        MAX_WORKSPACE_CONTEXT_TOKENS,
+        Math.max(64, Math.round(input.tokenBudget ?? defaultBudget))
+      );
+      const created: WorkspaceContextSource = {
+        id: nextId("ctx"),
+        workspaceId: input.workspaceId,
+        sourceKind: input.sourceKind,
+        label,
+        pathOrContent,
+        tokenBudget,
+        enabled: true,
+        createdAt: "2026-12-15T17:00:00Z",
+      };
+      workspaceContextSources.push(created);
+      return structuredClone(created);
+    },
+    toggleWorkspaceContextSource: async (sourceId, enabled) => {
+      const target = workspaceContextSources.find((s) => s.id === sourceId);
+      if (!target) {
+        throw new Error(`Context source '${sourceId}' not found`);
+      }
+      target.enabled = enabled;
+      return structuredClone(target);
+    },
+    removeWorkspaceContextSource: async (sourceId) => {
+      const exists = workspaceContextSources.some((s) => s.id === sourceId);
+      if (!exists) {
+        throw new Error(`Context source '${sourceId}' not found`);
+      }
+      workspaceContextSources = workspaceContextSources.filter(
+        (s) => s.id !== sourceId
+      );
+    },
+    assembleWorkspaceContext: async (workspaceId) =>
+      structuredClone(assembleWorkspaceContextInMemory(workspaceId)),
   };
+
+  function stripOuterPunctInMemory(tok: string): string {
+    const trimmed = tok.replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9]+$/g, "");
+    const withoutPossessive = trimmed.replace(/(?:'s|’s)$/i, "");
+    return withoutPossessive.length >= 2 ? withoutPossessive : trimmed;
+  }
+
+  function phoneticSkeletonInMemory(word: string): string {
+    const lower = word.toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (!lower) return "";
+    return lower
+      .replace(/ph/g, "f")
+      .replace(/ch|sh/g, "x")
+      .replace(/y/g, "i")
+      .replace(/[cq]/g, "k")
+      .replace(/z/g, "s")
+      .replace(/(.)\1+/g, "$1");
+  }
+
+  function levenshteinInMemory(a: string, b: string): number {
+    const m = a.length;
+    const n = b.length;
+    if (m === 0) return n;
+    if (n === 0) return m;
+    let prev = Array.from({ length: n + 1 }, (_, j) => j);
+    let curr = new Array<number>(n + 1).fill(0);
+    for (let i = 1; i <= m; i += 1) {
+      curr[0] = i;
+      for (let j = 1; j <= n; j += 1) {
+        const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+        curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+      }
+      [prev, curr] = [curr, prev];
+    }
+    return prev[n];
+  }
+
+  function isCommonProseWordInMemory(lower: string): boolean {
+    const COMMON = new Set([
+      "a", "an", "and", "are", "as", "at", "audio", "archive", "bar", "be", "block", "blocks",
+      "by", "capture", "captures", "companion", "completely", "decisions", "desktop", "editor",
+      "everything", "fast", "first", "for", "from", "hello", "historical", "how", "in", "into",
+      "is", "it", "journal", "kernel", "let", "lock", "long", "media", "meeting", "meetings",
+      "memory", "needle", "note", "notes", "of", "on", "open", "or", "output", "outputs",
+      "polish", "recorded", "recording", "rendered", "rewritten", "second", "sentence",
+      "sentences", "session", "spoken", "status", "stay", "stays", "summary", "tested",
+      "testing", "that", "the", "then", "this", "time", "to", "today", "tools", "transcript",
+      "two", "uh", "um", "under", "untouched", "us", "voice", "was", "we", "widgets", "with",
+      "work", "workspace", "yesterday", "you",
+    ]);
+    return COMMON.has(lower);
+  }
+
+  function isNearMissInMemory(wrong: string, canonical: string): boolean {
+    const w = wrong.toLowerCase().replace(/[^a-z0-9]/g, "");
+    const c = canonical.toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (!w || !c) return false;
+    if (w === c) return true;
+    if (w.length >= 4 && c.startsWith(w)) return true;
+    if (
+      w.length >= 4 &&
+      phoneticSkeletonInMemory(w) === phoneticSkeletonInMemory(c)
+    ) {
+      return true;
+    }
+    const dist = levenshteinInMemory(w, c);
+    const maxLen = Math.max(w.length, c.length);
+    return w[0] === c[0] && ((maxLen >= 4 && dist <= 1) || (maxLen >= 6 && dist <= 2));
+  }
+
+  function extractContextSentenceInMemory(fullText: string, needle: string): string {
+    const lowerNeedle = needle.toLowerCase();
+    const parts = fullText.split(/(?<=[.!?])\s+|\n+/);
+    for (const seg of parts) {
+      if (seg.toLowerCase().includes(lowerNeedle)) {
+        return seg.trim();
+      }
+    }
+    return fullText.trim().slice(0, 220);
+  }
+
+  function enqueuePendingCardInMemory(
+    workspaceId: string,
+    wrongVariant: string,
+    canonicalTerm: string,
+    confidence: number,
+    cap: CaptureDetail,
+    blk: TranscriptBlock,
+    startMs: number,
+    endMs: number,
+    contextSentence: string,
+    extraCandidates: string[] = []
+  ): void {
+    const w = wrongVariant.trim();
+    const c = canonicalTerm.trim();
+    if (!w || !c || w === c) return;
+    const alreadyExists = harnessVocabEntries.some(
+      (e) =>
+        e.workspaceId === workspaceId &&
+        e.wrongVariant.trim().toLowerCase() === w.toLowerCase()
+    );
+    if (alreadyExists) return;
+
+    const candidates: string[] = [c];
+    for (const extra of extraCandidates) {
+      const t = extra.trim();
+      if (t && t !== w && !candidates.includes(t)) {
+        candidates.push(t);
+      }
+    }
+    if (!w.includes(" ")) {
+      const titleCased = w[0].toUpperCase() + w.slice(1).toLowerCase();
+      if (titleCased !== w && !candidates.includes(titleCased)) {
+        candidates.push(titleCased);
+      }
+    }
+
+    harnessVocabEntries.unshift({
+      id: nextId("voc"),
+      workspaceId,
+      wrongVariant: w,
+      canonicalTerm: c,
+      confidence,
+      status: "pending_card",
+      captureId: cap.id,
+      captureTitle: cap.title,
+      blockId: blk.id,
+      startMs,
+      endMs,
+      contextSentence,
+      candidates: candidates.slice(0, 4),
+      createdAt: "2026-12-15T17:05:00Z",
+    });
+  }
+
+  function detectBlockEditCorrectionsInMemory(
+    cap: CaptureDetail,
+    blk: TranscriptBlock,
+    prevText: string,
+    prevWords: WordAnchor[],
+    newText: string
+  ): void {
+    const prevRaw = prevText.trim().split(/\s+/).filter(Boolean);
+    const nextRaw = newText.trim().split(/\s+/).filter(Boolean);
+    if (prevRaw.length === 0 || nextRaw.length === 0) return;
+
+    const prevClean = prevRaw.map(stripOuterPunctInMemory);
+    const nextClean = nextRaw.map(stripOuterPunctInMemory);
+    if (
+      prevClean.length === nextClean.length &&
+      prevClean.every((t, i) => t === nextClean[i])
+    ) {
+      return;
+    }
+
+    let prefix = 0;
+    while (
+      prefix < prevClean.length &&
+      prefix < nextClean.length &&
+      prevClean[prefix] === nextClean[prefix]
+    ) {
+      prefix += 1;
+    }
+    let oldEnd = prevClean.length;
+    let newEnd = nextClean.length;
+    while (
+      oldEnd > prefix &&
+      newEnd > prefix &&
+      prevClean[oldEnd - 1] === nextClean[newEnd - 1]
+    ) {
+      oldEnd -= 1;
+      newEnd -= 1;
+    }
+
+    const midOld = prevClean.slice(prefix, oldEnd);
+    const midNew = nextClean.slice(prefix, newEnd);
+    if (
+      midOld.length === 0 ||
+      midNew.length === 0 ||
+      midOld.length > 60 ||
+      midNew.length > 60
+    ) {
+      return;
+    }
+
+    const m = midOld.length;
+    const n = midNew.length;
+    const dp: number[][] = Array.from({ length: m + 1 }, () =>
+      new Array<number>(n + 1).fill(0)
+    );
+    for (let i = m - 1; i >= 0; i -= 1) {
+      for (let j = n - 1; j >= 0; j -= 1) {
+        if (midOld[i] === midNew[j]) {
+          dp[i][j] = 1 + dp[i + 1][j + 1];
+        } else {
+          dp[i][j] = Math.max(dp[i + 1][j], dp[i][j + 1]);
+        }
+      }
+    }
+
+    const totalMatched = prefix + (prevClean.length - oldEnd) + dp[0][0];
+    const maxLen = Math.max(prevClean.length, nextClean.length);
+    if (maxLen >= 5 && totalMatched * 2 < maxLen) {
+      return;
+    }
+
+    const matches: Array<[number, number]> = [];
+    let i = 0;
+    let j = 0;
+    while (i < m && j < n) {
+      if (midOld[i] === midNew[j]) {
+        matches.push([prefix + i, prefix + j]);
+        i += 1;
+        j += 1;
+      } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+        i += 1;
+      } else {
+        j += 1;
+      }
+    }
+    matches.push([oldEnd, newEnd]);
+
+    let prevO = prefix;
+    let prevN = prefix;
+    for (const [mo, mn] of matches) {
+      if (mo > prevO && mn > prevN) {
+        const oLen = mo - prevO;
+        const nLen = mn - prevN;
+        if (oLen >= 1 && oLen <= 2 && nLen >= 1 && nLen <= 3) {
+          const wrongVariant = prevClean.slice(prevO, mo).join(" ");
+          const canonicalTerm = nextClean.slice(prevN, mn).join(" ");
+          const hasUpper = /[A-Z]/.test(canonicalTerm);
+          const hasInternalUpper = /[A-Z]/.test(canonicalTerm.slice(1));
+          const wLower = wrongVariant.toLowerCase();
+          const cLower = canonicalTerm.toLowerCase();
+          const atStart =
+            prevO === 0 || /[.!?]$/.test(prevRaw[prevO - 1] ?? "");
+
+          const isTrivialCommon =
+            !hasInternalUpper &&
+            !wrongVariant.includes(" ") &&
+            !canonicalTerm.includes(" ") &&
+            isCommonProseWordInMemory(cLower) &&
+            (atStart || wLower === cLower || isCommonProseWordInMemory(wLower));
+
+          if (
+            !isTrivialCommon &&
+            wrongVariant.length >= 2 &&
+            canonicalTerm.length >= 2 &&
+            ((hasUpper &&
+              (isNearMissInMemory(wrongVariant, canonicalTerm) ||
+                !isCommonProseWordInMemory(wLower))) ||
+              (!isCommonProseWordInMemory(wLower) &&
+                !isCommonProseWordInMemory(cLower) &&
+                isNearMissInMemory(wrongVariant, canonicalTerm)))
+          ) {
+            const wStart =
+              prevWords[prevO]?.startMs ?? blk.startMs;
+            const wEnd =
+              prevWords[Math.min(prevWords.length - 1, mo - 1)]?.endMs ??
+              blk.endMs;
+            const upperBound = Math.max(cap.durationMs, blk.endMs);
+            const snipStart = Math.max(0, wStart - 1500);
+            const snipEnd = Math.max(
+              snipStart + 500,
+              Math.min(upperBound, wEnd + 1500)
+            );
+            const sentence = extractContextSentenceInMemory(
+              prevText,
+              wrongVariant
+            );
+            enqueuePendingCardInMemory(
+              cap.workspaceId,
+              wrongVariant,
+              canonicalTerm,
+              0.9,
+              cap,
+              blk,
+              snipStart,
+              snipEnd,
+              sentence
+            );
+          }
+        }
+      }
+      prevO = mo + 1;
+      prevN = mn + 1;
+    }
+  }
+
+  function detectPostPolishDiscrepanciesInMemory(
+    cap: CaptureDetail,
+    summary: string,
+    contentMd: string
+  ): void {
+    const combined = `${summary}\n${contentMd}`;
+    const canonicalPool = new Set<string>();
+    for (const rawTok of combined.split(/\s+/)) {
+      const cleaned = stripOuterPunctInMemory(rawTok);
+      if (cleaned.length < 4) continue;
+      const hasInternalUpper = /[A-Z]/.test(cleaned.slice(1));
+      const startsUpper = /^[A-Z]/.test(cleaned);
+      if (
+        hasInternalUpper ||
+        (startsUpper && !isCommonProseWordInMemory(cleaned.toLowerCase()))
+      ) {
+        canonicalPool.add(cleaned);
+      }
+    }
+    if (canonicalPool.size === 0) return;
+
+    for (const blk of cap.blocks) {
+      const words =
+        blk.words && blk.words.length > 0
+          ? blk.words
+          : interpolateWordAnchors(blk.text, blk.startMs, blk.endMs);
+      const tokens = blk.text
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean)
+        .map(stripOuterPunctInMemory);
+      tokens.forEach((tok, idx) => {
+        if (tok.length < 4 || isCommonProseWordInMemory(tok.toLowerCase())) {
+          return;
+        }
+        for (const canon of canonicalPool) {
+          if (tok === canon) continue;
+          if (
+            tok.toLowerCase() === canon.toLowerCase() ||
+            phoneticSkeletonInMemory(tok) === phoneticSkeletonInMemory(canon)
+          ) {
+            const wStart = words[idx]?.startMs ?? blk.startMs;
+            const wEnd = words[idx]?.endMs ?? blk.endMs;
+            const snipStart = Math.max(0, wStart - 1500);
+            const snipEnd = Math.min(
+              Math.max(cap.durationMs, blk.endMs),
+              wEnd + 1500
+            );
+            enqueuePendingCardInMemory(
+              cap.workspaceId,
+              tok,
+              canon,
+              0.86,
+              cap,
+              blk,
+              snipStart,
+              Math.max(snipStart + 500, snipEnd),
+              extractContextSentenceInMemory(blk.text, tok)
+            );
+            break;
+          }
+        }
+      });
+    }
+  }
+
+  function replacePhraseWithBoundariesInMemory(
+    text: string,
+    wrongVariant: string,
+    canonicalTerm: string
+  ): { nextText: string; count: number } | null {
+    const patTokens = wrongVariant
+      .trim()
+      .split(/\s+/)
+      .map(stripOuterPunctInMemory)
+      .filter(Boolean);
+    const canon = canonicalTerm.trim();
+    if (patTokens.length === 0 || !canon) return null;
+
+    const escaped = patTokens
+      .map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+      .join("\\s+");
+    const re = new RegExp(`(^|[^a-zA-Z0-9])(${escaped})(?=$|[^a-zA-Z0-9])`, "gi");
+    let count = 0;
+    const nextText = text.replace(re, (full, lead: string, matched: string) => {
+      if (matched === canon) return full;
+      count += 1;
+      return `${lead}${canon}`;
+    });
+    return count > 0 ? { nextText, count } : null;
+  }
+
+  function selfHealWorkspaceInMemory(
+    workspaceId: string,
+    vocabId: string | null,
+    wrongVariant: string,
+    canonicalTerm: string
+  ): SelfHealReport {
+    const healedCaptureIds: string[] = [];
+    const healedBlockIds: string[] = [];
+    let totalReplacements = 0;
+
+    for (const cap of captures) {
+      if (cap.workspaceId !== workspaceId) continue;
+      let capTouched = false;
+      for (const blk of cap.blocks) {
+        const res = replacePhraseWithBoundariesInMemory(
+          blk.text,
+          wrongVariant,
+          canonicalTerm
+        );
+        if (!res) continue;
+        const prevText = blk.text;
+        const prevWordsJson = JSON.stringify(
+          blk.words ?? interpolateWordAnchors(prevText, blk.startMs, blk.endMs)
+        );
+        blk.text = res.nextText;
+        blk.words = interpolateWordAnchors(blk.text, blk.startMs, blk.endMs);
+        const record: TranscriptHealRecord = {
+          healId: nextId("heal"),
+          vocabId,
+          wrongVariant,
+          canonicalTerm,
+          previousText: prevText,
+          previousWordsJson: prevWordsJson,
+          healedAt: "2026-12-15T17:10:00Z",
+          occurrences: res.count,
+        };
+        blk.healedHistory = [...(blk.healedHistory ?? []), record];
+        healedBlockIds.push(blk.id);
+        totalReplacements += res.count;
+        capTouched = true;
+      }
+      if (capTouched) {
+        healedCaptureIds.push(cap.id);
+      }
+    }
+
+    return {
+      workspaceId,
+      vocabId,
+      wrongVariant,
+      canonicalTerm,
+      healedCaptureIds,
+      healedBlockIds,
+      totalReplacements,
+    };
+  }
+
+  function estimateTokensInMemory(text: string): number {
+    const trimmed = text.trim();
+    if (!trimmed) return 0;
+    const charEst = Math.ceil(Array.from(trimmed).length / 4);
+    const wordEst = trimmed
+      .split(/\s+/)
+      .reduce((acc, w) => acc + Math.max(1, Math.ceil(Array.from(w).length / 4)), 0);
+    return Math.max(charEst, wordEst);
+  }
+
+  function truncateToTokenBudgetInMemory(
+    text: string,
+    maxTokens: number
+  ): { text: string; truncated: boolean } {
+    const trimmed = text.trim();
+    if (maxTokens <= 0 || !trimmed) {
+      return { text: "", truncated: Boolean(trimmed) };
+    }
+    const maxChars = maxTokens * 4;
+    if (
+      estimateTokensInMemory(trimmed) <= maxTokens &&
+      Array.from(trimmed).length <= maxChars
+    ) {
+      return { text: trimmed, truncated: false };
+    }
+    const lines = trimmed.split("\n");
+    let acc = "";
+    for (let i = 0; i < lines.length; i += 1) {
+      const cand = i === 0 && !acc ? lines[i] : `${acc}\n${lines[i]}`;
+      if (
+        estimateTokensInMemory(cand) <= maxTokens &&
+        Array.from(cand).length <= maxChars
+      ) {
+        acc = cand;
+      } else {
+        if (!acc) {
+          acc = lines[i].slice(0, maxChars);
+        }
+        return { text: acc, truncated: true };
+      }
+    }
+    return { text: acc, truncated: true };
+  }
+
+  function assembleWorkspaceContextInMemory(
+    workspaceId: string
+  ): AssembledWorkspaceContext {
+    const wsSources = workspaceContextSources.filter(
+      (s) => s.workspaceId === workspaceId
+    );
+    const previews: ContextSourcePreview[] = [];
+    const blocks: string[] = [];
+    let runningTokens = 0;
+    let wasTruncated = false;
+
+    for (const src of wsSources) {
+      if (!src.enabled) {
+        previews.push({
+          source: structuredClone(src),
+          reachable: true,
+          statusNote: "Disabled",
+          gitBranch: null,
+          recentCommits: [],
+          indexedFiles: [],
+          estimatedTokens: 0,
+          wasTruncated: false,
+          excerpt: "",
+        });
+        continue;
+      }
+
+      const remaining = Math.max(
+        0,
+        MAX_WORKSPACE_CONTEXT_TOKENS - runningTokens - 4
+      );
+      const budget = Math.min(src.tokenBudget, remaining);
+
+      if (src.sourceKind === "note") {
+        const raw = `### Durable Note: ${src.label}\n${src.pathOrContent}`;
+        const tr = truncateToTokenBudgetInMemory(raw, budget);
+        const est = estimateTokensInMemory(tr.text);
+        if (tr.truncated) wasTruncated = true;
+        if (tr.text) {
+          runningTokens += est;
+          blocks.push(tr.text);
+        }
+        previews.push({
+          source: structuredClone(src),
+          reachable: true,
+          statusNote: null,
+          gitBranch: null,
+          recentCommits: [],
+          indexedFiles: [],
+          estimatedTokens: est,
+          wasTruncated: tr.truncated,
+          excerpt: tr.text.slice(0, 220),
+        });
+        continue;
+      }
+
+      const fixture = mockRepoFixtures.get(src.pathOrContent);
+      const reachable = fixture?.reachable ?? true;
+      if (!reachable) {
+        previews.push({
+          source: structuredClone(src),
+          reachable: false,
+          statusNote: "Path not found on disk",
+          gitBranch: null,
+          recentCommits: [],
+          indexedFiles: [],
+          estimatedTokens: 0,
+          wasTruncated: false,
+          excerpt: "",
+        });
+        continue;
+      }
+
+      const gitBranch =
+        fixture?.branch !== undefined
+          ? fixture.branch
+          : src.sourceKind === "git_repo"
+            ? "main"
+            : null;
+      const recentCommits =
+        fixture?.commits ??
+        (src.sourceKind === "git_repo"
+          ? [`1f2e3d4 update ${src.label} domain glossary and docs`]
+          : []);
+      const glossaryMd =
+        fixture?.glossaryMd !== undefined
+          ? fixture.glossaryMd
+          : `**${src.label}**: Linked Workspace context repository.`;
+      const readmeMd =
+        fixture?.readmeMd !== undefined
+          ? fixture.readmeMd
+          : `# ${src.label}\nLocal-first Linux systems repository.`;
+
+      const indexedFiles: string[] = [];
+      const parts: string[] = [`### Project: ${src.label} (${src.sourceKind})`];
+      if (gitBranch) parts.push(`Branch: ${gitBranch}`);
+      if (recentCommits.length > 0) {
+        parts.push(
+          `Recent commits:\n${recentCommits.map((c) => `- ${c}`).join("\n")}`
+        );
+      }
+      if (glossaryMd) {
+        indexedFiles.push("GLOSSARY.md");
+        parts.push(`GLOSSARY.md:\n${glossaryMd}`);
+      }
+      if (readmeMd) {
+        indexedFiles.push("README.md");
+        parts.push(`README.md:\n${readmeMd}`);
+      }
+
+      const fullRaw = parts.join("\n");
+      const tr = truncateToTokenBudgetInMemory(fullRaw, budget);
+      const est = estimateTokensInMemory(tr.text);
+      if (tr.truncated) wasTruncated = true;
+      if (tr.text) {
+        runningTokens += est;
+        blocks.push(tr.text);
+      }
+
+      previews.push({
+        source: structuredClone(src),
+        reachable: true,
+        statusNote: null,
+        gitBranch,
+        recentCommits,
+        indexedFiles,
+        estimatedTokens: est,
+        wasTruncated: tr.truncated,
+        excerpt: tr.text.slice(0, 220),
+      });
+    }
+
+    const joined = blocks.join("\n\n");
+    const finalBounded = truncateToTokenBudgetInMemory(
+      joined,
+      MAX_WORKSPACE_CONTEXT_TOKENS
+    );
+    if (finalBounded.truncated) wasTruncated = true;
+
+    return {
+      workspaceId,
+      maxTokenBudget: MAX_WORKSPACE_CONTEXT_TOKENS,
+      totalEstimatedTokens: estimateTokensInMemory(finalBounded.text),
+      wasTruncated,
+      assembledText: finalBounded.text,
+      sources: previews,
+    };
+  }
 
   function buildInMemoryTelemetry(
     workspaceId: string,
@@ -4115,6 +5196,15 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       .filter((c) => c.workspaceId === workspaceId)
       .flatMap((c) => c.polishOutputs)
       .reduce((acc, p) => acc + p.tokensUsed, 0);
+    const vocabTermCount = harnessVocabEntries.filter(
+      (e) => e.workspaceId === workspaceId && e.status === "active"
+    ).length;
+    const pendingMemoryCards = harnessVocabEntries.filter(
+      (e) => e.workspaceId === workspaceId && e.status === "pending_card"
+    ).length;
+    const contextSourceCount = workspaceContextSources.filter(
+      (s) => s.workspaceId === workspaceId && s.enabled
+    ).length;
     return {
       activeModel:
         activeModelOverride ??
@@ -4123,9 +5213,9 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       cpuRtfLabel:
         lastTranscriptionTelemetry?.cpuRtfLabel ?? "CPU 38x RTF · 612 MiB",
       sessionPolishTokens: totalPolishTokens,
-      vocabTermCount: 5,
-      contextSourceCount: 2,
-      pendingMemoryCards: 0,
+      vocabTermCount,
+      contextSourceCount,
+      pendingMemoryCards,
     };
   }
 

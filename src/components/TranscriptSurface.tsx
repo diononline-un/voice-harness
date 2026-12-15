@@ -20,6 +20,10 @@ export interface TranscriptSurfaceProps {
   ) => Promise<void> | void;
   onUpsertEditorNote: (blockId: string, text: string) => Promise<void> | void;
   onDeleteEditorNote: (blockId: string) => Promise<void> | void;
+  onRevertBlockHeal?: (
+    blockId: string,
+    healId?: string | null
+  ) => Promise<void> | void;
 }
 
 export function TranscriptSurface({
@@ -34,6 +38,7 @@ export function TranscriptSurface({
   onMergeSpeakers,
   onUpsertEditorNote,
   onDeleteEditorNote,
+  onRevertBlockHeal,
 }: TranscriptSurfaceProps): React.ReactElement {
   const [managingSpeakerBlockId, setManagingSpeakerBlockId] = useState<
     string | null
@@ -45,12 +50,16 @@ export function TranscriptSurface({
     null
   );
   const [noteDraft, setNoteDraft] = useState<string>("");
+  const [inspectingHealBlockId, setInspectingHealBlockId] = useState<
+    string | null
+  >(null);
 
   const textareaRefs = useRef<Record<string, HTMLTextAreaElement | null>>({});
 
   useEffect(() => {
     setManagingSpeakerBlockId(null);
     setEditingNoteBlockId(null);
+    setInspectingHealBlockId(null);
   }, [capture.id]);
 
   let activeBlockId = capture.blocks[0]?.id ?? null;
@@ -249,6 +258,70 @@ export function TranscriptSurface({
     return null;
   }
 
+  function renderHealedBadge(blk: TranscriptBlock): React.ReactElement | null {
+    const heals = blk.healedHistory ?? [];
+    if (heals.length === 0) return null;
+    const ts = formatDurationMs(blk.startMs);
+    const isExpanded = inspectingHealBlockId === blk.id;
+    return (
+      <button
+        type="button"
+        className="healed-pill mono"
+        aria-expanded={isExpanded}
+        aria-label={`Inspect self-healed tokens at ${ts}`}
+        onClick={() =>
+          setInspectingHealBlockId((prev) => (prev === blk.id ? null : blk.id))
+        }
+      >
+        Healed
+      </button>
+    );
+  }
+
+  function renderHealedInspectSection(
+    blk: TranscriptBlock
+  ): React.ReactElement | null {
+    const heals = blk.healedHistory ?? [];
+    if (heals.length === 0 || inspectingHealBlockId !== blk.id) return null;
+    const ts = formatDurationMs(blk.startMs);
+    const latest = heals[heals.length - 1];
+
+    return (
+      <aside
+        className="healed-inspect-bar"
+        role="region"
+        aria-label={`Self-healed history at ${ts}`}
+      >
+        <div className="quiet-header-row">
+          <div className="field-inline">
+            <span className="field-label">Harness Memory self-heal</span>
+            {heals.map((h) => (
+              <span key={h.healId} className="polish-tier-badge mono">
+                &quot;{h.wrongVariant}&quot; -&gt; &quot;{h.canonicalTerm}&quot;
+              </span>
+            ))}
+          </div>
+          {onRevertBlockHeal && (
+            <button
+              type="button"
+              className="btn"
+              aria-label={`Revert self-heal at ${ts}`}
+              onClick={() => {
+                setInspectingHealBlockId(null);
+                void onRevertBlockHeal(blk.id, latest.healId);
+              }}
+            >
+              Revert
+            </button>
+          )}
+        </div>
+        <p className="field-label mono">
+          Original raw text: {heals[0].previousText}
+        </p>
+      </aside>
+    );
+  }
+
   if (capture.captureKind === "Capture-Single") {
     return (
       <div
@@ -273,6 +346,7 @@ export function TranscriptSurface({
                 >
                   {ts}
                 </button>
+                {renderHealedBadge(blk)}
                 {!blk.editorNote && editingNoteBlockId !== blk.id && (
                   <button
                     type="button"
@@ -296,6 +370,7 @@ export function TranscriptSurface({
                   onChange={(e) => onUpdateBlockText(blk.id, e.target.value)}
                   onKeyDown={(e) => void handleProseKeyDown(e, blk)}
                 />
+                {renderHealedInspectSection(blk)}
                 {renderEditorNoteSection(blk)}
               </div>
             </article>
@@ -355,6 +430,7 @@ export function TranscriptSurface({
               </div>
 
               <div className="field-inline">
+                {renderHealedBadge(blk)}
                 {!blk.editorNote && editingNoteBlockId !== blk.id && (
                   <button
                     type="button"
@@ -444,6 +520,7 @@ export function TranscriptSurface({
               onKeyDown={(e) => void handleProseKeyDown(e, blk)}
             />
 
+            {renderHealedInspectSection(blk)}
             {renderEditorNoteSection(blk)}
           </article>
         );

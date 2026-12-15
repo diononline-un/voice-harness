@@ -134,6 +134,21 @@ pub fn run() {
             commands::upsert_source_rule,
             commands::toggle_source_rule,
             commands::delete_source_rule,
+            commands::get_telemetry,
+            commands::get_harness_memory_snapshot,
+            commands::list_memory_cards,
+            commands::list_harness_vocab,
+            commands::confirm_memory_card,
+            commands::ignore_memory_card,
+            commands::upsert_harness_vocab,
+            commands::delete_harness_vocab,
+            commands::self_heal_workspace_vocab,
+            commands::revert_transcript_block_heal,
+            commands::list_workspace_context_sources,
+            commands::add_workspace_context_source,
+            commands::toggle_workspace_context_source,
+            commands::remove_workspace_context_source,
+            commands::assemble_workspace_context,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Voice Harness Tauri application");

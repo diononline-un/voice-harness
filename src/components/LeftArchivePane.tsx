@@ -72,6 +72,7 @@ export interface LeftArchivePaneProps {
   onSelectCapture: (captureId: string) => void;
   onOpenSearchModal: () => void;
   onOpenExport: () => void;
+  onOpenMemory?: () => void;
 }
 
 function ArchiveRow({
@@ -141,6 +142,7 @@ export function LeftArchivePane({
   onSelectCapture,
   onOpenSearchModal,
   onOpenExport,
+  onOpenMemory,
 }: LeftArchivePaneProps): React.ReactElement {
   const [showAppearance, setShowAppearance] = useState(false);
   const [showRetention, setShowRetention] = useState(false);
@@ -180,6 +182,7 @@ export function LeftArchivePane({
           <CompanionSeal
             engineState={engineState}
             pendingMemoryCards={pendingMemoryCards}
+            onClick={onOpenMemory}
           />
           <label className="sr-only" htmlFor="vh-workspace-select">
             Workspace
@@ -209,6 +212,18 @@ export function LeftArchivePane({
         </div>
 
         <div className="field-inline">
+          {onOpenMemory && (
+            <button
+              type="button"
+              className="quiet-tab"
+              onClick={onOpenMemory}
+            >
+              <span>Memory</span>
+              {pendingMemoryCards > 0 && (
+                <span className="mono">({pendingMemoryCards})</span>
+              )}
+            </button>
+          )}
           <button
             type="button"
             className="quiet-tab"

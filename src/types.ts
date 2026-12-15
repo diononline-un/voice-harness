@@ -87,6 +87,17 @@ export interface WordAnchor {
   endMs: number;
 }
 
+export interface TranscriptHealRecord {
+  healId: string;
+  vocabId: string | null;
+  wrongVariant: string;
+  canonicalTerm: string;
+  previousText: string;
+  previousWordsJson?: string | null;
+  healedAt: string;
+  occurrences: number;
+}
+
 export interface TranscriptBlock {
   id: string;
   captureId: string;
@@ -97,6 +108,7 @@ export interface TranscriptBlock {
   text: string;
   editorNote: string | null;
   words?: WordAnchor[];
+  healedHistory?: TranscriptHealRecord[];
 }
 
 export interface SplitTranscriptBlocks {
@@ -759,3 +771,105 @@ export interface StoppedRecordingResult {
   appScratchWavPath: string | null;
   queuedJobId: string;
 }
+
+export const MAX_WORKSPACE_CONTEXT_TOKENS = 4000;
+
+export type HarnessVocabStatus = "pending_card" | "active" | "ignored";
+
+export interface HarnessVocabEntry {
+  id: string;
+  workspaceId: string;
+  wrongVariant: string;
+  canonicalTerm: string;
+  confidence: number;
+  status: HarnessVocabStatus;
+  captureId: string | null;
+  captureTitle: string | null;
+  blockId: string | null;
+  startMs: number | null;
+  endMs: number | null;
+  contextSentence: string | null;
+  candidates: string[];
+  createdAt: string;
+}
+
+export interface ConfirmMemoryCardInput {
+  cardId: string;
+  canonicalTerm?: string | null;
+  selfHeal?: boolean;
+}
+
+export interface SelfHealReport {
+  workspaceId: string;
+  vocabId: string | null;
+  wrongVariant: string;
+  canonicalTerm: string;
+  healedCaptureIds: string[];
+  healedBlockIds: string[];
+  totalReplacements: number;
+}
+
+export interface ConfirmMemoryCardResult {
+  entry: HarnessVocabEntry;
+  healReport: SelfHealReport | null;
+  telemetry: TelemetrySnapshot;
+}
+
+export interface UpsertHarnessVocabInput {
+  id?: string | null;
+  workspaceId: string;
+  wrongVariant: string;
+  canonicalTerm: string;
+  status?: HarnessVocabStatus | null;
+}
+
+export type ContextSourceKind = "git_repo" | "directory" | "note";
+
+export interface WorkspaceContextSource {
+  id: string;
+  workspaceId: string;
+  sourceKind: ContextSourceKind;
+  label: string;
+  pathOrContent: string;
+  tokenBudget: number;
+  enabled: boolean;
+  createdAt: string;
+}
+
+export interface AddWorkspaceContextSourceInput {
+  workspaceId: string;
+  sourceKind: ContextSourceKind;
+  label?: string | null;
+  pathOrContent: string;
+  tokenBudget?: number | null;
+}
+
+export interface ContextSourcePreview {
+  source: WorkspaceContextSource;
+  reachable: boolean;
+  statusNote: string | null;
+  gitBranch: string | null;
+  recentCommits: string[];
+  indexedFiles: string[];
+  estimatedTokens: number;
+  wasTruncated: boolean;
+  excerpt: string;
+}
+
+export interface AssembledWorkspaceContext {
+  workspaceId: string;
+  maxTokenBudget: number;
+  totalEstimatedTokens: number;
+  wasTruncated: boolean;
+  assembledText: string;
+  sources: ContextSourcePreview[];
+}
+
+export interface HarnessMemorySnapshot {
+  workspaceId: string;
+  memoryCards: HarnessVocabEntry[];
+  vocabulary: HarnessVocabEntry[];
+  context: AssembledWorkspaceContext;
+  telemetry: TelemetrySnapshot;
+}
+

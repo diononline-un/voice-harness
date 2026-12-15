@@ -55,6 +55,7 @@ pub use dsp::{
     gate_mic_acoustic_bleed, read_wav_16k_mono, AudioChunkSlice, BleedGateConfig, BleedGateResult,
     BleedWindowMetric, DiarizerTurn, RichTranscribedBlock, TimedWord, VadOptions, VadSpan,
 };
+pub use crate::traits::TranscriptionJobRequest;
 pub use hardware::{
     probe_host_hardware, recommend_for_hardware, CloudSttProvider, HardwareProfile, HardwareTier,
     HardwareTierRecommendation,
@@ -699,11 +700,18 @@ impl VhService {
             input.app_scratch_wav_path,
         )?;
 
+        let merged_hints = {
+            let conn = self.lock_conn()?;
+            let active_terms =
+                crate::memory::active_workspace_vocab_terms_in_conn(&conn, &workspace_id)?;
+            merge_vocab_hints_preferring_canonical(&input.vocabulary_hints, &active_terms)
+        };
+
         let payload = StoredJobPayload {
             selection: selection.clone(),
             mic_scratch_wav_path: mic_wav,
             app_scratch_wav_path: app_wav,
-            vocabulary_hints: input.vocabulary_hints,
+            vocabulary_hints: merged_hints,
         };
         let payload_json = serde_json::to_string(&payload)?;
 
@@ -959,26 +967,13 @@ impl VhService {
             return Ok(JobProcessOutcome::EmptyQueue);
         };
 
-        // Gather active Harness Memory vocabulary hints for this Workspace (#15-ready)
-        let mut vocab_hints = payload.vocabulary_hints.clone();
-        {
+        // Gather active Harness Memory vocabulary hints for this Workspace (#15)
+        let vocab_hints = {
             let conn = self.lock_conn()?;
-            let mut vstmt = conn.prepare(
-                "SELECT DISTINCT canonical_term
-                 FROM harness_vocab
-                 WHERE workspace_id = ?1 AND status = 'active'
-                 ORDER BY confidence DESC, canonical_term ASC
-                 LIMIT 64",
-            )?;
-            let active_terms: Vec<String> = vstmt
-                .query_map(params![workspace_id], |r| r.get(0))?
-                .collect::<Result<Vec<_>, _>>()?;
-            for term in active_terms {
-                if !vocab_hints.iter().any(|h| h.eq_ignore_ascii_case(&term)) {
-                    vocab_hints.push(term);
-                }
-            }
-        }
+            let active_terms =
+                crate::memory::active_workspace_vocab_terms_in_conn(&conn, &workspace_id)?;
+            merge_vocab_hints_preferring_canonical(&payload.vocabulary_hints, &active_terms)
+        };
 
         let prefer_cpu_only = payload.selection.compute_target.prefer_cpu_only();
         let req = TranscriptionRequest {
@@ -992,6 +987,7 @@ impl VhService {
             },
             language_hint: payload.selection.language_hint.clone(),
             prefer_cpu_only,
+            vocabulary_hints: vocab_hints.clone(),
         };
 
         let exec_res = self
@@ -1304,4 +1300,37 @@ impl VhService {
             telemetry,
         })
     }
+}
+
+fn merge_vocab_hints_preferring_canonical(
+    explicit_hints: &[String],
+    active_canonical_terms: &[String],
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for raw in explicit_hints {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        // Upgrade casing if an active Harness Memory canonical term matches case-insensitively
+        let resolved = active_canonical_terms
+            .iter()
+            .find(|c| c.trim().eq_ignore_ascii_case(trimmed))
+            .map(|c| c.trim())
+            .unwrap_or(trimmed);
+        if !out.iter().any(|existing| existing.eq_ignore_ascii_case(resolved)) {
+            out.push(resolved.to_string());
+        }
+    }
+    for canon in active_canonical_terms {
+        let trimmed = canon.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !out.iter().any(|existing| existing.eq_ignore_ascii_case(trimmed)) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out.truncate(64);
+    out
 }

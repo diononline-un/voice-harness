@@ -7,14 +7,21 @@ use vh_core::calendar::{
     CalendarSourceConfig, UpcomingCalendarSnapshot, UpsertCalendarSourceInput,
 };
 use vh_core::capture::{RecordingSessionStatus, StartRecordingRequest, StoppedRecordingResult};
+use vh_core::context::{
+    AddWorkspaceContextSourceInput, AssembledWorkspaceContext, WorkspaceContextSource,
+};
 use vh_core::export::{ExportedCaptureFiles, WorkspaceExportReport};
 use vh_core::http_range::BackgroundMediaServer;
 use vh_core::llm::{ConfigureLlmProviderInput, LlmProviderStatus, LlmSettingsSnapshot};
 use vh_core::media::{IngestMediaRequest, IngestMediaResult, MediaProbeResult};
+use vh_core::memory::{
+    ConfirmMemoryCardInput, ConfirmMemoryCardResult, HarnessMemorySnapshot, HarnessVocabEntry,
+    SelfHealReport, UpsertHarnessVocabInput,
+};
 use vh_core::models::{
     AppearanceState, Area, CaptureDetail, CaptureFilter, GroupedArchiveView, NewCaptureInput,
-    PolishOutputSummary, PolishProfileSummary, TaskItem, TranscriptBlock, UpdateAppearanceInput,
-    WorkbenchBootstrap, WorkspaceSummary,
+    PolishOutputSummary, PolishProfileSummary, TaskItem, TelemetrySnapshot, TranscriptBlock,
+    UpdateAppearanceInput, WorkbenchBootstrap, WorkspaceSummary,
 };
 use vh_core::polish::{
     CreatePolishProfileInput, RunPolishRequest, RunPolishResult, UpdatePolishProfileInput,
@@ -836,4 +843,172 @@ pub fn toggle_source_rule(
 #[tauri::command]
 pub fn delete_source_rule(state: State<'_, AppState>, rule_id: String) -> Result<(), String> {
     state.service.delete_source_rule(&rule_id).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn get_telemetry(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    active_model: Option<String>,
+) -> Result<TelemetrySnapshot, String> {
+    state
+        .service
+        .get_telemetry(&workspace_id, active_model.as_deref())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn get_harness_memory_snapshot(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<HarnessMemorySnapshot, String> {
+    state
+        .service
+        .get_harness_memory_snapshot(&workspace_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn list_memory_cards(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<Vec<HarnessVocabEntry>, String> {
+    state
+        .service
+        .list_memory_cards(&workspace_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn list_harness_vocab(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<Vec<HarnessVocabEntry>, String> {
+    state
+        .service
+        .list_harness_vocab(&workspace_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn confirm_memory_card(
+    state: State<'_, AppState>,
+    input: ConfirmMemoryCardInput,
+) -> Result<ConfirmMemoryCardResult, String> {
+    state
+        .service
+        .confirm_memory_card(input, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn ignore_memory_card(
+    state: State<'_, AppState>,
+    card_id: String,
+) -> Result<HarnessVocabEntry, String> {
+    state
+        .service
+        .ignore_memory_card(&card_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn upsert_harness_vocab(
+    state: State<'_, AppState>,
+    input: UpsertHarnessVocabInput,
+) -> Result<HarnessVocabEntry, String> {
+    state
+        .service
+        .upsert_harness_vocab(input, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn delete_harness_vocab(
+    state: State<'_, AppState>,
+    vocab_id: String,
+) -> Result<(), String> {
+    state
+        .service
+        .delete_harness_vocab(&vocab_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn self_heal_workspace_vocab(
+    state: State<'_, AppState>,
+    vocab_id: String,
+) -> Result<SelfHealReport, String> {
+    state
+        .service
+        .self_heal_workspace_vocab(&vocab_id, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn revert_transcript_block_heal(
+    state: State<'_, AppState>,
+    block_id: String,
+    heal_id: Option<String>,
+) -> Result<TranscriptBlock, String> {
+    state
+        .service
+        .revert_transcript_block_heal(&block_id, heal_id.as_deref())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn list_workspace_context_sources(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<Vec<WorkspaceContextSource>, String> {
+    state
+        .service
+        .list_workspace_context_sources(&workspace_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn add_workspace_context_source(
+    state: State<'_, AppState>,
+    input: AddWorkspaceContextSourceInput,
+) -> Result<WorkspaceContextSource, String> {
+    state
+        .service
+        .add_workspace_context_source(input, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn toggle_workspace_context_source(
+    state: State<'_, AppState>,
+    source_id: String,
+    enabled: bool,
+) -> Result<WorkspaceContextSource, String> {
+    state
+        .service
+        .toggle_workspace_context_source(&source_id, enabled)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn remove_workspace_context_source(
+    state: State<'_, AppState>,
+    source_id: String,
+) -> Result<(), String> {
+    state
+        .service
+        .remove_workspace_context_source(&source_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn assemble_workspace_context(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<AssembledWorkspaceContext, String> {
+    state
+        .service
+        .assemble_workspace_context(&workspace_id)
+        .map_err(map_err)
 }

@@ -61,6 +61,10 @@ export interface CenterCapturePaneProps {
   onOpenPolishModal?: (tab: PolishModalTab) => void;
   onManualCleanup?: (mode: ManualCleanupMode) => void;
   onOpenEngine?: () => void;
+  onRevertBlockHeal?: (
+    blockId: string,
+    healId?: string | null
+  ) => Promise<void> | void;
 }
 
 export function CenterCapturePane({
@@ -90,6 +94,7 @@ export function CenterCapturePane({
   onOpenPolishModal,
   onManualCleanup,
   onOpenEngine,
+  onRevertBlockHeal,
 }: CenterCapturePaneProps): React.ReactElement {
   const [activeLensId, setActiveLensId] = useState<string>("transcript");
   const [showPolishPicker, setShowPolishPicker] = useState(false);
@@ -550,6 +555,7 @@ export function CenterCapturePane({
             onMergeSpeakers={onMergeSpeakers}
             onUpsertEditorNote={onUpsertEditorNote}
             onDeleteEditorNote={onDeleteEditorNote}
+            onRevertBlockHeal={onRevertBlockHeal}
           />
         )}
       </div>

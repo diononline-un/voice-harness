@@ -4,6 +4,7 @@ import type { CompanionEngineState } from "../types";
 export interface CompanionSealProps {
   engineState: CompanionEngineState;
   pendingMemoryCards?: number;
+  onClick?: () => void;
 }
 
 const STATE_LABELS: Record<CompanionEngineState, string> = {
@@ -16,11 +17,28 @@ const STATE_LABELS: Record<CompanionEngineState, string> = {
 export function CompanionSeal({
   engineState,
   pendingMemoryCards = 0,
+  onClick,
 }: CompanionSealProps): React.ReactElement {
   const isActive = engineState !== "idle";
 
   return (
-    <span className="companion-seal-wrap" data-engine-state={engineState}>
+    <span
+      className={`companion-seal-wrap${onClick ? " is-clickable" : ""}`}
+      data-engine-state={engineState}
+      tabIndex={onClick ? 0 : undefined}
+      title={onClick ? "Open Harness Memory" : undefined}
+      onClick={onClick}
+      onKeyDown={
+        onClick
+          ? (e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                onClick();
+              }
+            }
+          : undefined
+      }
+    >
       <svg
         className={`companion-seal${isActive ? " is-active" : ""}`}
         viewBox="0 0 24 24"

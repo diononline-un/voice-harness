@@ -6,7 +6,6 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
-use std::path::Path;
 use uuid::Uuid;
 
 use crate::error::{VhError, VhResult};
@@ -24,8 +23,6 @@ pub const BADGE_SMALL_FRIENDLY_DEFAULT: &str =
 pub const BADGE_SMALL_FRIENDLY_JOURNAL: &str =
     "Small-Model Friendly · DeepSeek V3 / Gemini Flash / Local 8B";
 pub const BADGE_DEEP_REASONING: &str = "Deep Reasoning · Claude Sonnet / DeepSeek R1";
-
-const MAX_CONTEXT_CHARS_BUDGET: usize = 16_000; // ~4,000 tokens
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -70,10 +67,27 @@ pub struct ExtractedPolishTask {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SuggestedPolishMemoryCard {
+    pub wrong_variant: String,
+    pub canonical_term: String,
+    #[serde(default)]
+    pub candidates: Vec<String>,
+    #[serde(default = "default_memory_card_confidence")]
+    pub confidence: f64,
+}
+
+fn default_memory_card_confidence() -> f64 {
+    0.75
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ParsedPolishPayload {
     pub summary: String,
     pub content_md: String,
     pub tasks: Vec<ExtractedPolishTask>,
+    #[serde(default)]
+    pub memory_cards: Vec<SuggestedPolishMemoryCard>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -350,6 +364,57 @@ fn parse_polish_json_value(val: &Value, default_block_ms: i64) -> Option<ParsedP
         }
     }
 
+    let cards_val = [
+        "memory_cards",
+        "memoryCards",
+        "uncertain_terms",
+        "uncertainTerms",
+    ]
+    .iter()
+    .find_map(|k| obj.get(*k).and_then(Value::as_array));
+
+    let mut memory_cards = Vec::new();
+    if let Some(arr) = cards_val {
+        for item in arr {
+            if let Some(cobj) = item.as_object() {
+                let wrong = ["wrong_variant", "wrongVariant", "spoken", "raw"]
+                    .iter()
+                    .find_map(|k| cobj.get(*k).and_then(Value::as_str))
+                    .map(str::trim)
+                    .unwrap_or("");
+                let canonical = ["canonical_term", "canonicalTerm", "canonical", "term"]
+                    .iter()
+                    .find_map(|k| cobj.get(*k).and_then(Value::as_str))
+                    .map(str::trim)
+                    .unwrap_or("");
+                if wrong.is_empty() || canonical.is_empty() || wrong == canonical {
+                    continue;
+                }
+                let candidates = cobj
+                    .get("candidates")
+                    .and_then(Value::as_array)
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(Value::as_str)
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                let confidence = cobj
+                    .get("confidence")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.75);
+                memory_cards.push(SuggestedPolishMemoryCard {
+                    wrong_variant: wrong.to_string(),
+                    canonical_term: canonical.to_string(),
+                    candidates,
+                    confidence,
+                });
+            }
+        }
+    }
+
     if summary.is_empty() && content_md.is_empty() && tasks.is_empty() {
         return None;
     }
@@ -369,6 +434,7 @@ fn parse_polish_json_value(val: &Value, default_block_ms: i64) -> Option<ParsedP
         summary: final_summary,
         content_md,
         tasks,
+        memory_cards,
     })
 }
 
@@ -437,39 +503,8 @@ fn parse_markdown_fallback(raw: &str, default_block_ms: i64) -> ParsedPolishPayl
         summary,
         content_md,
         tasks,
+        memory_cards: Vec::new(),
     }
-}
-
-fn read_bounded_context_source(kind: &str, label: &str, path_or_content: &str, char_budget: usize) -> String {
-    if char_budget == 0 {
-        return String::new();
-    }
-    if kind == "note" {
-        let excerpt: String = path_or_content.trim().chars().take(char_budget).collect();
-        return format!("- Note ({label}): {excerpt}");
-    }
-
-    let p = Path::new(path_or_content.trim());
-    if p.exists() && p.is_dir() {
-        let mut snippets = Vec::new();
-        for doc_name in ["GLOSSARY.md", "README.md"] {
-            let candidate = p.join(doc_name);
-            if candidate.is_file() {
-                if let Ok(text) = std::fs::read_to_string(&candidate) {
-                    let slice: String = text.trim().chars().take(char_budget / 2).collect();
-                    if !slice.is_empty() {
-                        snippets.push(format!("{doc_name}: {}", slice.replace('\n', " ")));
-                    }
-                }
-            }
-        }
-        if !snippets.is_empty() {
-            let joined: String = snippets.join(" | ").chars().take(char_budget).collect();
-            return format!("- Project ({label} @ {path_or_content}): {joined}");
-        }
-    }
-
-    format!("- Linked {kind} ({label}): {path_or_content}")
 }
 
 impl VhService {
@@ -771,7 +806,7 @@ impl VhService {
                 VhError::NotFound(format!("Polish Profile '{profile_id}' not found"))
             })?;
 
-        let (vocab_pairs, context_lines) = {
+        let (vocab_pairs, assembled_context) = {
             let conn = self.lock_conn()?;
 
             let mut vocab_stmt = conn.prepare(
@@ -786,33 +821,12 @@ impl VhService {
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
 
-            let mut ctx_stmt = conn.prepare(
-                "SELECT source_kind, label, path_or_content, token_budget
-                 FROM workspace_context_sources
-                 WHERE workspace_id = ?1 AND enabled = 1
-                 ORDER BY created_at ASC",
+            let ctx = crate::context::assemble_workspace_context_in_conn(
+                &conn,
+                &detail.workspace_id,
             )?;
-            let raw_sources: Vec<(String, String, String, i64)> = ctx_stmt
-                .query_map(params![detail.workspace_id], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-                })?
-                .collect::<Result<Vec<_>, _>>()?;
 
-            let mut remaining_chars = MAX_CONTEXT_CHARS_BUDGET;
-            let mut rendered_ctx = Vec::new();
-            for (kind, label, path_or_content, tok_budget) in raw_sources {
-                if remaining_chars == 0 {
-                    break;
-                }
-                let source_chars = ((tok_budget.max(128) as usize) * 4).min(remaining_chars);
-                let line = read_bounded_context_source(&kind, &label, &path_or_content, source_chars);
-                if !line.is_empty() {
-                    remaining_chars = remaining_chars.saturating_sub(line.len());
-                    rendered_ctx.push(line);
-                }
-            }
-
-            (vocab, rendered_ctx)
+            (vocab, ctx)
         };
 
         let system_prompt = format!(
@@ -828,9 +842,12 @@ impl VhService {
                \"content_md\": \"- Structured Markdown bullet or section lines\",\n\
                \"tasks\": [\n\
                  {{ \"text\": \"Actionable task\", \"owner\": \"Speaker name or null\", \"source_ms\": 94000 }}\n\
+               ],\n\
+               \"memory_cards\": [\n\
+                 {{ \"wrong_variant\": \"spoken near-miss\", \"canonical_term\": \"CanonicalTerm\", \"candidates\": [\"CanonicalTerm\"], \"confidence\": 0.8 }}\n\
                ]\n\
              }}\n\
-             Anchor every task `source_ms` integer to the exact `start_ms` of the Transcript block where it was spoken (or `\"tasks\": []` if none).",
+             Anchor every task `source_ms` integer to the exact `start_ms` of the Transcript block where it was spoken (or `\"tasks\": []` if none, and `\"memory_cards\": []` if no uncertain proper nouns).",
             profile.system_prompt, profile.name, profile.description
         );
 
@@ -873,10 +890,10 @@ impl VhService {
             user_sections.push(format!("HARNESS MEMORY VOCABULARY:\n{vocab_lines}"));
         }
 
-        if !context_lines.is_empty() {
+        if !assembled_context.assembled_text.trim().is_empty() {
             user_sections.push(format!(
                 "LINKED WORKSPACE CONTEXT:\n{}",
-                context_lines.join("\n")
+                assembled_context.assembled_text
             ));
         }
 
@@ -1082,7 +1099,25 @@ impl VhService {
         )?;
 
         let (final_provider, final_model, tokens_used, parsed_payload) = if use_offline_fallback {
-            let (payload, est_toks) = synthesize_offline_fallback(&detail, &profile);
+            let (vocab_pairs, ctx_tokens) = {
+                let conn = self.lock_conn()?;
+                let mut vstmt = conn.prepare(
+                    "SELECT wrong_variant, canonical_term
+                     FROM harness_vocab
+                     WHERE workspace_id = ?1 AND status = 'active'
+                     ORDER BY canonical_term ASC",
+                )?;
+                let pairs: Vec<(String, String)> = vstmt
+                    .query_map(params![detail.workspace_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                let ctx = crate::context::assemble_workspace_context_in_conn(
+                    &conn,
+                    &detail.workspace_id,
+                )?;
+                (pairs, ctx.total_estimated_tokens)
+            };
+            let (payload, est_toks) =
+                synthesize_offline_fallback(&detail, &profile, &vocab_pairs, ctx_tokens);
             (
                 "offline_local".to_string(),
                 "offline-synthesizer".to_string(),
@@ -1236,6 +1271,19 @@ impl VhService {
 
         rebuild_capture_fts(&tx, capture_id)?;
 
+        // Issue #15: Run post-polish proper-noun discrepancy detection comparing Polish Output
+        // + linked Workspace GLOSSARY.md / active context against Transcript near-misses.
+        let _ = crate::memory::detect_and_enqueue_post_polish_discrepancies_in_conn(
+            &tx,
+            workspace_id,
+            capture_id,
+            capture_duration_ms,
+            &payload.summary,
+            &payload.content_md,
+            &payload.memory_cards,
+            now,
+        )?;
+
         // Update sessionPolishTokens in app_settings.extra_json & compute workspace total
         let sql_sum_tokens: i64 = tx.query_row(
             "SELECT COALESCE(SUM(po.tokens_used), 0)
@@ -1285,18 +1333,37 @@ impl VhService {
 fn synthesize_offline_fallback(
     detail: &crate::models::CaptureDetail,
     profile: &PolishProfileSummary,
+    vocab_pairs: &[(String, String)],
+    context_tokens: usize,
 ) -> (ParsedPolishPayload, i64) {
     let block_count = detail.blocks.len() as i64;
-    let lead_excerpt: String = detail
+    let mut lead_excerpt: String = detail
         .blocks
         .first()
         .map(|b| b.text.chars().take(120).collect())
         .unwrap_or_else(|| detail.title.clone());
+    for (wrong, canonical) in vocab_pairs {
+        if let Some((healed, _)) = crate::memory::replace_phrase_case_insensitive_with_boundaries(
+            &lead_excerpt,
+            wrong,
+            canonical,
+        ) {
+            lead_excerpt = healed;
+        }
+    }
 
     let mut bullets = vec![format!(
         "- Evaluated {} source time blocks in `{}`.",
         block_count, detail.title
     )];
+
+    if !vocab_pairs.is_empty() || context_tokens > 0 {
+        bullets.push(format!(
+            "- Applied {} active Harness Memory vocabulary mappings and {} tok of linked Workspace context.",
+            vocab_pairs.len(),
+            context_tokens
+        ));
+    }
 
     let mut extracted_tasks = Vec::new();
     for blk in &detail.blocks {
@@ -1331,7 +1398,7 @@ fn synthesize_offline_fallback(
         profile.name
     ));
 
-    let tokens_used = 420 + block_count * 85;
+    let tokens_used = 420 + block_count * 85 + (context_tokens as i64).min(600);
     let summary = format!(
         "Non-destructive {} synthesized from {} time-aligned {} blocks (\"{}\"). The spoken Transcript remains untouched.",
         profile.name,
@@ -1345,6 +1412,7 @@ fn synthesize_offline_fallback(
             summary,
             content_md: bullets.join("\n"),
             tasks: extracted_tasks,
+            memory_cards: Vec::new(),
         },
         tokens_used,
     )

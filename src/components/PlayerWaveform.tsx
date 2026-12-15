@@ -14,6 +14,8 @@ export interface PlayerWaveformProps {
   speakerFilterId: string | null;
   onToggleSpeakerFilter: (speakerId: string) => void;
   onManualCleanup?: (mode: ManualCleanupMode) => void;
+  onPlaybackTimeUpdate?: (currentMs: number) => void;
+  onPlaybackEnded?: () => void;
 }
 
 const MAX_DISPLAY_WAVEFORM_BARS = 120;
@@ -82,13 +84,17 @@ export function PlayerWaveform({
   speakerFilterId,
   onToggleSpeakerFilter,
   onManualCleanup,
+  onPlaybackTimeUpdate,
+  onPlaybackEnded,
 }: PlayerWaveformProps): React.ReactElement {
   const [showCleanupMenu, setShowCleanupMenu] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const lastMediaReportedMsRef = useRef<number | null>(null);
 
   useEffect(() => {
     setShowCleanupMenu(false);
+    lastMediaReportedMsRef.current = null;
   }, [capture.id]);
 
   // Synchronize HTMLMediaElement currentTime when user scrubs waveform, talk-time bar, or block timestamps
@@ -96,8 +102,14 @@ export function PlayerWaveform({
     const el =
       capture.mediaType === "video" ? videoRef.current : audioRef.current;
     if (!el || capture.mediaStorageKind === "removed") return;
+    if (
+      lastMediaReportedMsRef.current !== null &&
+      Math.abs(currentTimeMs - lastMediaReportedMsRef.current) <= 300
+    ) {
+      return;
+    }
     const targetSec = Math.max(0, currentTimeMs / 1000);
-    if (Math.abs(el.currentTime - targetSec) > 0.25) {
+    if (Math.abs(el.currentTime - targetSec) > 0.35) {
       try {
         el.currentTime = targetSec;
       } catch {
@@ -140,6 +152,7 @@ export function PlayerWaveform({
   const playedBars = Math.round((pct / 100) * peaks.length);
 
   function handleWaveformClick(e: React.MouseEvent<HTMLDivElement>): void {
+    lastMediaReportedMsRef.current = null;
     const rect = e.currentTarget.getBoundingClientRect();
     if (rect.width <= 0) {
       onSeekMs(Math.round(capture.durationMs * 0.5));
@@ -158,6 +171,7 @@ export function PlayerWaveform({
   ): void {
     e.stopPropagation();
     if (peaks.length === 0 || capture.durationMs <= 0) return;
+    lastMediaReportedMsRef.current = null;
     const targetMs = Math.round((barIdx / peaks.length) * capture.durationMs);
     onSeekMs(targetMs);
   }
@@ -165,11 +179,28 @@ export function PlayerWaveform({
   function handleWaveformKeyDown(e: React.KeyboardEvent<HTMLDivElement>): void {
     if (e.key === "ArrowRight") {
       e.preventDefault();
+      lastMediaReportedMsRef.current = null;
       onSeekMs(Math.min(capture.durationMs, currentTimeMs + 5_000));
     } else if (e.key === "ArrowLeft") {
       e.preventDefault();
+      lastMediaReportedMsRef.current = null;
       onSeekMs(Math.max(0, currentTimeMs - 5_000));
     }
+  }
+
+  function handleMediaTimeUpdate(
+    e: React.SyntheticEvent<HTMLMediaElement>
+  ): void {
+    const el = e.currentTarget;
+    if (el.paused) return;
+    const nextMs = Math.round(el.currentTime * 1000);
+    lastMediaReportedMsRef.current = nextMs;
+    onPlaybackTimeUpdate?.(nextMs);
+  }
+
+  function handleMediaEnded(): void {
+    lastMediaReportedMsRef.current = 0;
+    onPlaybackEnded?.();
   }
 
   function triggerCleanup(mode: ManualCleanupMode): void {
@@ -192,6 +223,8 @@ export function PlayerWaveform({
           src={mediaStreamUrl}
           preload="metadata"
           playsInline
+          onTimeUpdate={handleMediaTimeUpdate}
+          onEnded={handleMediaEnded}
         />
       )}
       {isMediaAvailable && capture.mediaType === "audio" && mediaStreamUrl && (
@@ -200,6 +233,8 @@ export function PlayerWaveform({
           aria-label="Capture audio stream"
           src={mediaStreamUrl}
           preload="metadata"
+          onTimeUpdate={handleMediaTimeUpdate}
+          onEnded={handleMediaEnded}
         />
       )}
 

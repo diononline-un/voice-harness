@@ -27,6 +27,14 @@ use crate::traits::{AudioCaptureSource, SecretStore};
 use crate::transcript::{interpolate_word_anchors, parse_or_interpolate_words};
 use crate::transcription::TranscriptionRuntimeState;
 
+#[derive(Debug, Clone)]
+pub(crate) struct BlockEditBurstState {
+    pub baseline_text: String,
+    pub baseline_words_json: Option<String>,
+    pub last_edit_at: std::time::Instant,
+    pub burst_card_ids: Vec<String>,
+}
+
 #[derive(Clone)]
 pub struct VhService {
     conn: Arc<Mutex<Connection>>,
@@ -37,6 +45,7 @@ pub struct VhService {
     pub(crate) transcription_runtime: Arc<TranscriptionRuntimeState>,
     capture_source: Arc<dyn AudioCaptureSource>,
     recording_orchestrator: Arc<RecordingOrchestrator>,
+    pub(crate) block_edit_bursts: Arc<Mutex<HashMap<String, BlockEditBurstState>>>,
 }
 
 impl VhService {
@@ -76,7 +85,14 @@ impl VhService {
             transcription_runtime: Arc::new(TranscriptionRuntimeState::default()),
             capture_source: default_platform_capture_source(),
             recording_orchestrator: Arc::new(RecordingOrchestrator::new()),
+            block_edit_bursts: Arc::new(Mutex::new(HashMap::new())),
         })
+    }
+
+    pub(crate) fn clear_block_edit_burst(&self, block_id: &str) {
+        if let Ok(mut guard) = self.block_edit_bursts.lock() {
+            guard.remove(block_id);
+        }
     }
 
     pub fn with_secret_store(mut self, secret_store: Arc<dyn SecretStore>) -> Self {

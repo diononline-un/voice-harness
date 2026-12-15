@@ -673,3 +673,186 @@ async fn linux_pipewire_capture_source_degrades_gracefully_in_headless_vm_withou
     // Also verify prioritize_detected_streams handles empty vectors cleanly
     assert!(prioritize_detected_streams(vec![]).is_empty());
 }
+
+#[test]
+fn drain_capture_rings_preserves_initial_mic_samples_and_drains_app_only_frames() {
+    use vh_core::capture::{spsc_ring_pair, OPUS_FRAME_SAMPLES_48K};
+    use vh_core::pipewire_linux::drain_capture_rings;
+
+    let dir = TempDir::new().unwrap();
+    let opus_path = dir.path().join("dual_ring_drain.opus");
+    let mut writer = OpusTrackWriter::create(&opus_path, 2, 0x7777_8888).unwrap();
+
+    let (mut mic_prod, mut mic_cons, _) = spsc_ring_pair(96_000);
+    let (mut app_prod, app_cons, _) = spsc_ring_pair(96_000);
+    let mut app_cons_opt = Some(app_cons);
+    let mut mic_buf = vec![0.0_f32; OPUS_FRAME_SAMPLES_48K * 4];
+    let mut app_buf = vec![0.0_f32; OPUS_FRAME_SAMPLES_48K * 4];
+
+    // Phase 1: 100 ms of Mic audio arrives before App emits any frames
+    let frames_100ms = 4_800_usize;
+    let mic_intro: Vec<f32> = (0..frames_100ms)
+        .map(|i| ((i as f32 / 48_000.0) * 2.0 * std::f32::consts::PI * 330.0).sin() * 0.5)
+        .collect();
+    assert_eq!(mic_prod.push_rt(None, &mic_intro), frames_100ms);
+    drain_capture_rings(
+        &mut mic_cons,
+        &mut app_cons_opt,
+        &mut mic_buf,
+        &mut app_buf,
+        &mut writer,
+    )
+    .unwrap();
+    assert_eq!(mic_cons.available(), 0);
+
+    // Phase 2: 200 ms of App-only audio arrives while Mic is suspended (0 frames)
+    let frames_200ms = 9_600_usize;
+    let app_only: Vec<f32> = (0..frames_200ms)
+        .map(|i| ((i as f32 / 48_000.0) * 2.0 * std::f32::consts::PI * 660.0).sin() * 0.45)
+        .collect();
+    assert_eq!(app_prod.push_rt(None, &app_only), frames_200ms);
+    drain_capture_rings(
+        &mut mic_cons,
+        &mut app_cons_opt,
+        &mut mic_buf,
+        &mut app_buf,
+        &mut writer,
+    )
+    .unwrap();
+    assert_eq!(
+        app_cons_opt.as_ref().unwrap().available(),
+        0,
+        "App SPSC ring must drain completely even when Mic produces 0 frames"
+    );
+
+    let finalized = writer.finalize().unwrap();
+    assert_eq!(
+        finalized.total_frames,
+        (frames_100ms + frames_200ms) as u64,
+        "No initial Mic samples may be dropped and all App-only frames must be written"
+    );
+    assert_eq!(finalized.duration_ms, 300);
+}
+
+#[tokio::test]
+async fn stop_recording_session_propagates_workspace_transcription_selection_and_vocab_hints() {
+    use async_trait::async_trait;
+    use std::sync::Mutex;
+    use vh_core::memory::UpsertHarnessVocabInput;
+    use vh_core::models::{NewBlockInput, NewSpeakerInput};
+    use vh_core::traits::{TranscriptionBackend, TranscriptionOutput, TranscriptionRequest};
+    use vh_core::transcription::{
+        CloudSttProvider, JobProcessOutcome, LocalComputeTarget, TranscriptionBackendMode,
+        TranscriptionTargetSelection,
+    };
+
+    struct RecordingBackend {
+        captured: Mutex<Vec<TranscriptionRequest>>,
+    }
+
+    #[async_trait]
+    impl TranscriptionBackend for RecordingBackend {
+        fn backend_id(&self) -> &str {
+            "recording-test-backend"
+        }
+
+        async fn transcribe(
+            &self,
+            req: TranscriptionRequest,
+        ) -> vh_core::error::VhResult<TranscriptionOutput> {
+            self.captured.lock().unwrap().push(req);
+            Ok(TranscriptionOutput {
+                model_label: "cohere-transcribe-2.0-nano · Q8_0 (Vulkan)".into(),
+                rtf_x: 44.0,
+                peak_rss_mib: 510,
+                speakers: vec![NewSpeakerInput {
+                    slot_id: "you".into(),
+                    name: "You (Mic)".into(),
+                    is_self: true,
+                    color_var: "--spk-1".into(),
+                    talk_ms: Some(1_000),
+                }],
+                blocks: vec![NewBlockInput {
+                    start_ms: 0,
+                    end_ms: 1_000,
+                    speaker_slot_id: Some("you".into()),
+                    text: "Verified Rashin and Ryoku.".into(),
+                }],
+            })
+        }
+    }
+
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("archive.db");
+    let fixture = Arc::new(FixtureAudioCaptureSource::new());
+    let backend = Arc::new(RecordingBackend {
+        captured: Mutex::new(Vec::new()),
+    });
+    let svc = VhService::open(&db_path, dir.path().join("config"))
+        .unwrap()
+        .with_capture_source(fixture);
+    svc.set_custom_transcription_backend(Some(backend.clone()))
+        .unwrap();
+
+    let now = fixed_now();
+    let ws = svc.create_workspace("Custom Engine Workspace", now).unwrap();
+
+    svc.set_workspace_transcription_selection(
+        &ws.id,
+        TranscriptionTargetSelection {
+            backend_mode: TranscriptionBackendMode::LocalGguf,
+            local_model_id: "cohere-transcribe-2.0-nano".into(),
+            compute_target: LocalComputeTarget::Vulkan,
+            cloud_provider: CloudSttProvider::GroqWhisper,
+            cloud_model: "whisper-large-v3-turbo".into(),
+            language_hint: Some("en".into()),
+        },
+    )
+    .unwrap();
+
+    svc.upsert_harness_vocab(
+        UpsertHarnessVocabInput {
+            id: None,
+            workspace_id: ws.id.clone(),
+            wrong_variant: "rashin".into(),
+            canonical_term: "Rashin".into(),
+            status: None,
+        },
+        now,
+    )
+    .unwrap();
+
+    svc.start_recording_session(
+        StartRecordingRequest {
+            workspace_id: ws.id.clone(),
+            title: Some("Engine Handoff Session".into()),
+            capture_kind: Some(CaptureKind::CaptureSingle),
+            selected_stream_node_ids: Some(vec![]),
+            mic_device_id: None,
+            target_area: None,
+            target_sub_area: None,
+            lock_rule_destination: Some(false),
+        },
+        now,
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    let stopped = svc.stop_recording_session(now).await.unwrap();
+
+    let outcome = svc.process_next_transcription_job(now).await.unwrap();
+    match outcome {
+        JobProcessOutcome::Processed { capture, .. } => {
+            assert_eq!(capture.id, stopped.capture.id);
+            assert_eq!(capture.blocks[0].text, "Verified Rashin and Ryoku.");
+        }
+        other => panic!("expected Processed outcome, got {other:?}"),
+    }
+
+    let calls = backend.captured.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].model_id, "cohere-transcribe-2.0-nano");
+    assert!(!calls[0].prefer_cpu_only);
+    assert_eq!(calls[0].language_hint.as_deref(), Some("en"));
+    assert!(calls[0].vocabulary_hints.iter().any(|h| h == "Rashin"));
+}

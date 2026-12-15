@@ -1329,3 +1329,61 @@ async fn multi_word_phrase_self_healing_and_structured_llm_memory_cards_json_wor
     );
     assert_eq!(healed.blocks[0].healed_history.len(), 2);
 }
+
+#[test]
+fn character_by_character_keystroke_burst_coalesces_into_single_final_memory_card() {
+    let dir = TempDir::new().unwrap();
+    let svc = VhService::open(dir.path().join("archive.db"), dir.path().join("cfg")).unwrap();
+    let now = fixed_now();
+    let ws = svc.create_workspace("Keystroke Burst Coalesce", now).unwrap();
+
+    let cap = svc
+        .create_capture(
+            NewCaptureInput {
+                workspace_id: ws.id.clone(),
+                title: "Keystroke Coalesce Check".into(),
+                capture_kind: CaptureKind::CaptureSingle,
+                area: Some(Area::Journal),
+                sub_area: None,
+                folder: None,
+                pinned: false,
+                media_type: MediaType::Audio,
+                media_storage_kind: MediaStorageKind::Managed,
+                media_path: None,
+                source_label: "Mic".into(),
+                asr_model: "parakeet-ultra-Q8_0".into(),
+                duration_ms: 12_000,
+                waveform_peaks_20hz: vec![20, 40, 60],
+                suggested_destination: None,
+                tags: vec![],
+                recorded_at: None,
+                speakers: vec![],
+                blocks: vec![NewBlockInput {
+                    start_ms: 0,
+                    end_ms: 12_000,
+                    speaker_slot_id: None,
+                    text: "Testing rioku compositor on Wayland.".into(),
+                }],
+            },
+            now,
+        )
+        .unwrap();
+
+    let blk_id = cap.blocks[0].id.clone();
+
+    // Simulate selecting "rioku" and typing "R", "Ry", "Ryo", "Ryok", "Ryoku" one keystroke at a time
+    for partial in ["R", "Ry", "Ryo", "Ryok", "Ryoku"] {
+        let next_sentence = format!("Testing {partial} compositor on Wayland.");
+        svc.update_transcript_block_text(&blk_id, &next_sentence)
+            .unwrap();
+    }
+
+    let cards = svc.list_memory_cards(&ws.id).unwrap();
+    assert_eq!(
+        cards.len(),
+        1,
+        "Expected exactly 1 coalesced Memory Card, found: {cards:?}"
+    );
+    assert_eq!(cards[0].wrong_variant, "rioku");
+    assert_eq!(cards[0].canonical_term, "Ryoku");
+}

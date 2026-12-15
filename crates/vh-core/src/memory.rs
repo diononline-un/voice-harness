@@ -761,6 +761,29 @@ pub(crate) fn enqueue_pending_memory_card_in_conn(
     Ok(Some(id))
 }
 
+pub(crate) fn is_whole_sentence_rewrite(prev_text: &str, new_text: &str) -> bool {
+    let old_clean: Vec<String> = prev_text
+        .split_whitespace()
+        .map(|t| strip_outer_punct(t).to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let new_clean: Vec<String> = new_text
+        .split_whitespace()
+        .map(|t| strip_outer_punct(t).to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let max_total_len = old_clean.len().max(new_clean.len());
+    if max_total_len < 5 {
+        return false;
+    }
+    let old_set: HashSet<&str> = old_clean.iter().map(String::as_str).collect();
+    let overlap = new_clean
+        .iter()
+        .filter(|w| old_set.contains(w.as_str()))
+        .count();
+    overlap * 2 < max_total_len
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn detect_and_enqueue_block_edit_corrections_in_conn(
     conn: &Connection,
@@ -774,11 +797,11 @@ pub(crate) fn detect_and_enqueue_block_edit_corrections_in_conn(
     prev_words_json: Option<&str>,
     new_text: &str,
     now: DateTime<Utc>,
-) -> VhResult<usize> {
+) -> VhResult<Vec<String>> {
     let prev_raw_tokens: Vec<&str> = prev_text.split_whitespace().collect();
     let new_raw_tokens: Vec<&str> = new_text.split_whitespace().collect();
     if prev_raw_tokens.is_empty() || new_raw_tokens.is_empty() {
-        return Ok(0);
+        return Ok(Vec::new());
     }
 
     let prev_clean: Vec<String> = prev_raw_tokens
@@ -792,14 +815,14 @@ pub(crate) fn detect_and_enqueue_block_edit_corrections_in_conn(
 
     let hunks = compute_localized_word_replacement_hunks(&prev_clean, &new_clean);
     if hunks.is_empty() {
-        return Ok(0);
+        return Ok(Vec::new());
     }
 
     let prev_words =
         parse_or_interpolate_words(prev_words_json, prev_text, block_start_ms, block_end_ms);
     let context_terms = extract_linked_context_terms_in_conn(conn, workspace_id);
     let created_at = now.to_rfc3339();
-    let mut enqueued = 0usize;
+    let mut enqueued_ids = Vec::new();
 
     for hunk in hunks {
         let wrong_variant = prev_clean[hunk.old_start..hunk.old_end].join(" ");
@@ -826,7 +849,7 @@ pub(crate) fn detect_and_enqueue_block_edit_corrections_in_conn(
         let candidates =
             build_candidate_spellings(&canonical_term, &wrong_variant, &[], &context_terms);
 
-        if enqueue_pending_memory_card_in_conn(
+        if let Some(card_id) = enqueue_pending_memory_card_in_conn(
             conn,
             workspace_id,
             &wrong_variant,
@@ -839,14 +862,12 @@ pub(crate) fn detect_and_enqueue_block_edit_corrections_in_conn(
             Some(&context_sentence),
             &candidates,
             &created_at,
-        )?
-        .is_some()
-        {
-            enqueued += 1;
+        )? {
+            enqueued_ids.push(card_id);
         }
     }
 
-    Ok(enqueued)
+    Ok(enqueued_ids)
 }
 
 fn extract_proper_nouns_from_polish_text(summary: &str, content_md: &str) -> Vec<String> {
@@ -1817,6 +1838,7 @@ impl VhService {
         rebuild_capture_fts(&tx, &capture_id)?;
         let updated_blk = load_transcript_block_in_conn(&tx, block_id)?;
         tx.commit()?;
+        self.clear_block_edit_burst(block_id);
 
         Ok(updated_blk)
     }

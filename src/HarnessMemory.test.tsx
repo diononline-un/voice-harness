@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { App } from "./App";
@@ -337,5 +337,73 @@ describe("Voice Harness E1 — Self-Learning Harness Memory, Memory Cards, Self-
         name: "Memory Card for cachyos",
       })
     ).toBeInTheDocument();
+  });
+
+  it("coalesces character-by-character typing into one Memory Card and renders Markdown section headings in Polish Outputs", async () => {
+    const user = userEvent.setup();
+    const client = createInMemoryIpcClient();
+    client.enqueueMockLlmResponse({
+      summary: "Drafted ADR sections cleanly.",
+      contentMd:
+        "## Context\n- Passive PipeWire tees keep desktop audio untouched\n## Decision\n- Stream media via loopback HTTP 206",
+      tasks: [],
+      tokensUsed: 610,
+    });
+
+    render(<App client={client} />);
+
+    await screen.findByRole("heading", {
+      name: "PipeWire Audio Routing and Wayland Scrubbing Sync",
+    });
+
+    // Type character-by-character over a word ("PipeWire" -> "Rashin") using userEvent.type
+    const firstTurn = screen.getByLabelText(
+      /Spoken turn by You \(Mic\) at 00:12/i
+    ) as HTMLTextAreaElement;
+    const baseSentence = firstTurn.value;
+    await act(async () => {
+      for (const partial of ["R", "Ra", "Ras", "Rash", "Rashi", "Rashin"]) {
+        fireEvent.change(firstTurn, {
+          target: {
+            value: baseSentence.replace("Discord", partial),
+          },
+        });
+      }
+    });
+
+    const cards = await client.listMemoryCards("ws-engineering");
+    expect(cards.length).toBe(1);
+    expect(cards[0].wrongVariant).toBe("Discord");
+    expect(cards[0].canonicalTerm).toBe("Rashin");
+
+    // Run Technical ADR / Spec Draft and switch to its sibling lens tab to verify ## headings render as <h3> headings
+    await user.click(screen.getByRole("button", { name: "+ Polish" }));
+    await user.click(
+      screen.getByRole("button", { name: "Technical ADR / Spec Draft" })
+    );
+    const adrTab = await screen.findByRole("tab", {
+      name: /Technical ADR \/ Spec Draft/i,
+    });
+    await user.click(adrTab);
+
+    expect(
+      await screen.findByRole("heading", { name: "Context" })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "Decision" })
+    ).toBeInTheDocument();
+    expect(screen.queryByText("## Context")).not.toBeInTheDocument();
+
+    // Verify ImportMediaModal exposes explicit Capture Kind selector
+    await user.click(screen.getByRole("button", { name: "Import" }));
+    const importDialog = screen.getByRole("dialog", {
+      name: "Import local media",
+    });
+    const kindSelect = within(importDialog).getByLabelText(
+      "Capture Kind"
+    ) as HTMLSelectElement;
+    expect(kindSelect.value).toBe("");
+    await user.selectOptions(kindSelect, "Capture-Meeting");
+    expect(kindSelect.value).toBe("Capture-Meeting");
   });
 });

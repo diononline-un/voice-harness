@@ -1534,6 +1534,8 @@ impl VhService {
             None
         };
 
+        let effective_selection =
+            self.resolve_effective_transcription_selection(&sess.workspace_id, &capture_id)?;
         let queued_job_id = format!("job-{}", Uuid::new_v4());
         let ts = now.to_rfc3339();
 
@@ -1615,11 +1617,16 @@ impl VhService {
                 )?;
             }
 
+            let vocab_hints =
+                crate::memory::active_workspace_vocab_terms_in_conn(&tx, &sess.workspace_id)
+                    .unwrap_or_default();
             let job_payload = serde_json::json!({
                 "captureId": capture_id,
                 "captureKind": sess.capture_kind.as_str(),
+                "selection": effective_selection,
                 "micScratchWavPath": mic_scratch_wav_path,
                 "appScratchWavPath": app_scratch_wav_path,
+                "vocabularyHints": vocab_hints,
                 "mediaPath": ingest_res.capture.media_path,
             });
             tx.execute(

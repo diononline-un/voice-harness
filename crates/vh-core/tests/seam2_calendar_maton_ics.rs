@@ -469,4 +469,17 @@ async fn ics_file_and_loopback_url_parse_folded_lines_timezones_cancelled_and_ho
         .unwrap();
     assert_eq!(meetings.len(), 1);
     assert_eq!(meetings[0].id, prepared.id);
+
+    // D. Verify `~/` home-relative `.ics` paths expand cleanly (`m1`)
+    if let Ok(real_home) = std::env::var("HOME") {
+        let tmp_ics_name = format!(".vh-test-tilde-{}.ics", uuid::Uuid::new_v4());
+        let home_ics_path = std::path::PathBuf::from(&real_home).join(&tmp_ics_name);
+        std::fs::write(&home_ics_path, raw_ics).unwrap();
+        let tilde_src = vh_core::calendar::IcsCalendarSource::from_file(format!("~/{tmp_ics_name}"));
+        let fetched = vh_core::traits::CalendarSource::fetch_upcoming(&tilde_src, now, 10)
+            .await
+            .unwrap();
+        let _ = std::fs::remove_file(&home_ics_path);
+        assert_eq!(fetched.len(), 3);
+    }
 }

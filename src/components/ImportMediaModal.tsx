@@ -6,6 +6,7 @@ import {
   type Area,
   type AudioTrackAssignment,
   type AudioTrackRole,
+  type CaptureKind,
   type IngestMediaRequest,
   type MediaProbeResult,
   type MediaStorageKind,
@@ -35,6 +36,7 @@ export function ImportMediaModal({
   const [title, setTitle] = useState<string>("");
   const [area, setArea] = useState<Area>("Unsorted");
   const [subArea, setSubArea] = useState<string>("Work");
+  const [captureKindOverride, setCaptureKindOverride] = useState<"" | CaptureKind>("");
   const [storageKind, setStorageKind] = useState<MediaStorageKind>("managed");
   const [probe, setProbe] = useState<MediaProbeResult | null>(null);
   const [trackRoles, setTrackRoles] = useState<Record<number, AudioTrackRole>>({});
@@ -94,7 +96,7 @@ export function ImportMediaModal({
         area,
         subArea: area === "Meetings" ? subArea : null,
         folder: null,
-        captureKind: null,
+        captureKind: captureKindOverride || null,
         storageKind,
         trackAssignments,
         tags: [],
@@ -279,6 +281,24 @@ export function ImportMediaModal({
                     {a}
                   </option>
                 ))}
+              </select>
+            </div>
+
+            <div className="field-stack">
+              <label className="field-label" htmlFor="vh-import-kind-select">
+                Capture Kind
+              </label>
+              <select
+                id="vh-import-kind-select"
+                className="select-control"
+                value={captureKindOverride}
+                onChange={(e) =>
+                  setCaptureKindOverride(e.target.value as "" | CaptureKind)
+                }
+              >
+                <option value="">Auto (from Area / tracks)</option>
+                <option value="Capture-Single">Capture-Single</option>
+                <option value="Capture-Meeting">Capture-Meeting</option>
               </select>
             </div>
 

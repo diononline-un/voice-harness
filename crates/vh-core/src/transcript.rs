@@ -235,8 +235,56 @@ impl VhService {
         )?;
         rebuild_capture_fts(&conn, &capture_id)?;
 
-        // Issue #15: Detect manual word/proper-noun corrections and enqueue non-duplicate pending Memory Cards
-        let _ = crate::memory::detect_and_enqueue_block_edit_corrections_in_conn(
+        // Issue #15 + M2: Coalesce per-keystroke typing bursts against the block's pre-burst baseline
+        // so typing character-by-character ("rioku" -> "R" -> "Ry" -> "Ryo" -> "Ryoku") produces
+        // the single final Memory Card ("rioku" -> "Ryoku") with zero intermediate half-word cards,
+        // while a whole-sentence rewrite resets the baseline without deleting previously found cards.
+        if crate::memory::is_whole_sentence_rewrite(&prev_text, new_text) {
+            if let Ok(mut guard) = self.block_edit_bursts.lock() {
+                guard.insert(
+                    block_id.to_string(),
+                    crate::service::BlockEditBurstState {
+                        baseline_text: new_text.to_string(),
+                        baseline_words_json: Some(words_json),
+                        last_edit_at: std::time::Instant::now(),
+                        burst_card_ids: Vec::new(),
+                    },
+                );
+            }
+            return load_transcript_block_in_conn(&conn, block_id);
+        }
+
+        let (baseline_text, baseline_words_json, stale_burst_ids) = {
+            let guard = self
+                .block_edit_bursts
+                .lock()
+                .map_err(|_| VhError::Concurrency("block_edit_bursts mutex poisoned".into()))?;
+            let now_inst = std::time::Instant::now();
+            if let Some(existing) = guard.get(block_id) {
+                if now_inst.duration_since(existing.last_edit_at)
+                    <= std::time::Duration::from_secs(10)
+                {
+                    (
+                        existing.baseline_text.clone(),
+                        existing.baseline_words_json.clone(),
+                        existing.burst_card_ids.clone(),
+                    )
+                } else {
+                    (prev_text.clone(), prev_words_json.clone(), Vec::new())
+                }
+            } else {
+                (prev_text.clone(), prev_words_json.clone(), Vec::new())
+            }
+        };
+
+        for stale_id in &stale_burst_ids {
+            conn.execute(
+                "DELETE FROM harness_vocab WHERE id = ?1 AND status = 'pending_card'",
+                params![stale_id],
+            )?;
+        }
+
+        let new_card_ids = crate::memory::detect_and_enqueue_block_edit_corrections_in_conn(
             &conn,
             &workspace_id,
             &capture_id,
@@ -244,11 +292,23 @@ impl VhService {
             block_id,
             start_ms,
             end_ms,
-            &prev_text,
-            prev_words_json.as_deref(),
+            &baseline_text,
+            baseline_words_json.as_deref(),
             new_text,
             Utc::now(),
         )?;
+
+        if let Ok(mut guard) = self.block_edit_bursts.lock() {
+            guard.insert(
+                block_id.to_string(),
+                crate::service::BlockEditBurstState {
+                    baseline_text,
+                    baseline_words_json,
+                    last_edit_at: std::time::Instant::now(),
+                    burst_card_ids: new_card_ids,
+                },
+            );
+        }
 
         load_transcript_block_in_conn(&conn, block_id)
     }
@@ -278,6 +338,7 @@ impl VhService {
             "UPDATE transcript_blocks SET words_json = ?1 WHERE id = ?2",
             params![words_json, block_id],
         )?;
+        self.clear_block_edit_burst(block_id);
         load_transcript_block_in_conn(&conn, block_id)
     }
 
@@ -444,6 +505,8 @@ impl VhService {
         let first = load_transcript_block_in_conn(&tx, block_id)?;
         let second = load_transcript_block_in_conn(&tx, &second_id)?;
         tx.commit()?;
+        self.clear_block_edit_burst(block_id);
+        self.clear_block_edit_burst(&second_id);
 
         Ok(SplitTranscriptBlocks { first, second })
     }
@@ -636,6 +699,8 @@ impl VhService {
         rebuild_capture_fts(&tx, &capture_id)?;
         let merged_block = load_transcript_block_in_conn(&tx, first_block_id)?;
         tx.commit()?;
+        self.clear_block_edit_burst(first_block_id);
+        self.clear_block_edit_burst(second_block_id);
 
         Ok(merged_block)
     }

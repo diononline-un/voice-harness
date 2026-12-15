@@ -65,6 +65,38 @@ export interface CenterCapturePaneProps {
     blockId: string,
     healId?: string | null
   ) => Promise<void> | void;
+  onPlaybackTimeUpdate?: (currentMs: number) => void;
+  onPlaybackEnded?: () => void;
+}
+
+type PolishBodySegment =
+  | { kind: "heading"; text: string }
+  | { kind: "bullets"; items: string[] };
+
+function parsePolishContentSegments(contentMd: string): PolishBodySegment[] {
+  const segments: PolishBodySegment[] = [];
+  let pendingBullets: string[] = [];
+
+  const flushBullets = (): void => {
+    if (pendingBullets.length > 0) {
+      segments.push({ kind: "bullets", items: pendingBullets });
+      pendingBullets = [];
+    }
+  };
+
+  for (const rawLine of contentMd.split("\n")) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    const headingMatch = /^#{1,6}\s+(.+)$/.exec(trimmed);
+    if (headingMatch) {
+      flushBullets();
+      segments.push({ kind: "heading", text: headingMatch[1].trim() });
+      continue;
+    }
+    pendingBullets.push(trimmed.replace(/^[-*]\s*/, "").trim());
+  }
+  flushBullets();
+  return segments;
 }
 
 export function CenterCapturePane({
@@ -95,6 +127,8 @@ export function CenterCapturePane({
   onManualCleanup,
   onOpenEngine,
   onRevertBlockHeal,
+  onPlaybackTimeUpdate,
+  onPlaybackEnded,
 }: CenterCapturePaneProps): React.ReactElement {
   const [activeLensId, setActiveLensId] = useState<string>("transcript");
   const [showPolishPicker, setShowPolishPicker] = useState(false);
@@ -193,11 +227,8 @@ export function CenterCapturePane({
     }
   }
 
-  const bulletLines = selectedPolish
-    ? selectedPolish.contentMd
-        .split("\n")
-        .map((line) => line.replace(/^[-*]\s*/, "").trim())
-        .filter(Boolean)
+  const polishSegments = selectedPolish
+    ? parsePolishContentSegments(selectedPolish.contentMd)
     : [];
 
   return (
@@ -352,6 +383,8 @@ export function CenterCapturePane({
             setSpeakerFilterId((prev) => (prev === spkId ? null : spkId))
           }
           onManualCleanup={onManualCleanup}
+          onPlaybackTimeUpdate={onPlaybackTimeUpdate}
+          onPlaybackEnded={onPlaybackEnded}
         />
 
         <div
@@ -534,12 +567,18 @@ export function CenterCapturePane({
               {selectedPolish.tokensUsed.toLocaleString("en-US")} tok
             </p>
             <p className="polish-summary">{selectedPolish.summary}</p>
-            {bulletLines.length > 0 && (
-              <ul className="polish-bullets">
-                {bulletLines.map((item, idx) => (
-                  <li key={idx}>{item}</li>
-                ))}
-              </ul>
+            {polishSegments.map((seg, idx) =>
+              seg.kind === "heading" ? (
+                <h3 key={idx} className="polish-section-heading">
+                  {seg.text}
+                </h3>
+              ) : (
+                <ul key={idx} className="polish-bullets">
+                  {seg.items.map((item, itemIdx) => (
+                    <li key={itemIdx}>{item}</li>
+                  ))}
+                </ul>
+              )
             )}
           </article>
         ) : (

@@ -516,8 +516,13 @@ pub struct IcsCalendarSource {
 
 impl IcsCalendarSource {
     pub fn from_file(path: impl Into<PathBuf>) -> Self {
+        let raw_buf: PathBuf = path.into();
+        let expanded = raw_buf
+            .to_str()
+            .map(crate::context::expand_tilde_path)
+            .unwrap_or(raw_buf);
         Self {
-            target: IcsTarget::File(path.into()),
+            target: IcsTarget::File(expanded),
         }
     }
 

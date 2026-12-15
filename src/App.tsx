@@ -152,6 +152,7 @@ export function App({
     useState<RecordingSetupProposal | null>(null);
   const [recordingStatus, setRecordingStatus] =
     useState<RecordingSessionStatus>(DEFAULT_RECORDING_STATUS);
+  const [isTranscribing, setIsTranscribing] = useState<boolean>(false);
   const [isPolishing, setIsPolishing] = useState<boolean>(false);
   const [polishError, setPolishError] = useState<string | null>(null);
   const [llmSettings, setLlmSettings] = useState<LlmSettingsSnapshot | null>(
@@ -172,6 +173,8 @@ export function App({
   >([]);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const mediaClockDrivingRef = useRef<boolean>(false);
+  const blockEditSeqRef = useRef<Record<string, number>>({});
 
   useEffect(() => {
     let cancelled = false;
@@ -293,16 +296,21 @@ export function App({
   );
 
   useEffect(() => {
+    mediaClockDrivingRef.current = false;
+  }, [activeCapture?.id, isPlaying]);
+
+  useEffect(() => {
     if (!isPlaying || !activeCapture) return;
     const timer = window.setInterval(() => {
+      if (mediaClockDrivingRef.current) return;
       setCurrentTimeMs((prev) => {
-        if (prev + 1_000 >= activeCapture.durationMs) {
+        if (prev + 250 >= activeCapture.durationMs) {
           setIsPlaying(false);
           return 0;
         }
-        return prev + 1_000;
+        return prev + 250;
       });
-    }, 500);
+    }, 250);
     return () => window.clearInterval(timer);
   }, [isPlaying, activeCapture]);
 
@@ -525,6 +533,19 @@ export function App({
       stopped.capture.id
     );
     setCurrentTimeMs(0);
+
+    setIsTranscribing(true);
+    try {
+      const outcome = await client.processNextTranscriptionJob();
+      if (outcome.outcome === "processed") {
+        setActiveCapture(outcome.capture);
+        setTelemetry(outcome.telemetry);
+      }
+    } catch {
+      // Queued job stays available for inspection/retry in Engine modal if unconfigured
+    } finally {
+      setIsTranscribing(false);
+    }
   }, [activeBucket, activeWorkspaceId, client, refreshArchive]);
 
   const handleHotkeyRecordToggle = useCallback(async () => {
@@ -632,6 +653,9 @@ export function App({
     nextText: string
   ): Promise<void> {
     if (!activeCapture) return;
+    const reqSeq = (blockEditSeqRef.current[blockId] ?? 0) + 1;
+    blockEditSeqRef.current[blockId] = reqSeq;
+
     setActiveCapture((prev) =>
       prev
         ? {
@@ -646,6 +670,9 @@ export function App({
       blockId,
       nextText
     );
+    if (blockEditSeqRef.current[blockId] !== reqSeq) {
+      return;
+    }
     setActiveCapture((prev) =>
       prev
         ? {
@@ -661,7 +688,9 @@ export function App({
         activeWorkspaceId,
         activeCapture.asrModel
       );
-      setTelemetry(nextTelem);
+      if (blockEditSeqRef.current[blockId] === reqSeq) {
+        setTelemetry(nextTelem);
+      }
     }
   }
 
@@ -1010,6 +1039,23 @@ export function App({
     );
     setCurrentTimeMs(0);
     setIsPlaying(false);
+
+    setIsTranscribing(true);
+    try {
+      const outcome = await client.enqueueAndRunTranscription({
+        captureId: res.capture.id,
+        micScratchWavPath: res.micScratchWavPath,
+        appScratchWavPath: res.appScratchWavPath,
+      });
+      if (outcome.outcome === "processed") {
+        setActiveCapture(outcome.capture);
+        setTelemetry(outcome.telemetry);
+      }
+    } catch {
+      // Keep imported Capture accessible even if local worker or Cloud STT key is not yet configured
+    } finally {
+      setIsTranscribing(false);
+    }
   }
 
   async function handleUpdateRetentionPolicy(
@@ -1088,9 +1134,11 @@ export function App({
   const engineState: CompanionEngineState =
     recordingStatus.state === "recording"
       ? "recording"
-      : isPolishing
-        ? "polishing"
-        : "idle";
+      : isTranscribing
+        ? "transcribing"
+        : isPolishing
+          ? "polishing"
+          : "idle";
 
   const pendingCards =
     pendingMemoryCardsOverride ?? telemetry.pendingMemoryCards;
@@ -1155,6 +1203,15 @@ export function App({
             polishProfiles={polishProfiles}
             onTogglePlay={() => setIsPlaying((prev) => !prev)}
             onSeekMs={(ms) => setCurrentTimeMs(ms)}
+            onPlaybackTimeUpdate={(ms) => {
+              mediaClockDrivingRef.current = true;
+              setCurrentTimeMs(ms);
+            }}
+            onPlaybackEnded={() => {
+              mediaClockDrivingRef.current = false;
+              setIsPlaying(false);
+              setCurrentTimeMs(0);
+            }}
             onTogglePin={() => void handleTogglePin()}
             onUpdateOrganization={(area, sub, folder) =>
               void handleUpdateOrganization(area, sub, folder)
@@ -1231,6 +1288,7 @@ export function App({
         activeCapture={activeCapture}
         client={client}
         onClose={() => setIsEngineModalOpen(false)}
+        onTranscribingStateChange={(active) => setIsTranscribing(active)}
         onTranscriptionCompleted={(updatedCap, updatedTelem) => {
           setActiveCapture(updatedCap);
           setTelemetry(updatedTelem);

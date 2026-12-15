@@ -29,6 +29,7 @@
   --spk-1: #3dd6be;
   --spk-2: #8ab4f8;
   --spk-3: #f6ad7b;
+  --spk-4: #fcd34d;
   --ok-text: #6ee7b7;
   --warn-text: #fcd34d;
   --shadow-elevated: 0 2px 6px rgb(0 0 0 / 0.36), 0 12px 28px rgb(0 0 0 / 0.44);
@@ -48,6 +49,7 @@
   --spk-1: #5eead4;
   --spk-2: #93c5fd;
   --spk-3: #fdba74;
+  --spk-4: #fcd34d;
   --ok-text: #6ee7b7;
   --warn-text: #fcd34d;
   --shadow-elevated: 0 2px 6px rgb(4 8 15 / 0.42), 0 12px 28px rgb(4 8 15 / 0.50);
@@ -67,6 +69,7 @@
   --spk-1: #5eead4;
   --spk-2: #93c5fd;
   --spk-3: #fdba74;
+  --spk-4: #fcd34d;
   --ok-text: #6ee7b7;
   --warn-text: #fcd34d;
   --shadow-elevated: 0 4px 16px rgb(0 0 0 / 0.45);
@@ -86,6 +89,7 @@
   --spk-1: #0f766e;
   --spk-2: #1d4ed8;
   --spk-3: #b45309;
+  --spk-4: #92400e;
   --ok-text: #065f46;
   --warn-text: #92400e;
   --shadow-elevated: 0 2px 12px rgb(20 24 31 / 0.10);
@@ -105,6 +109,7 @@
   --spk-1: #0f766e;
   --spk-2: #1d4ed8;
   --spk-3: #b45309;
+  --spk-4: #92400e;
   --ok-text: #065f46;
   --warn-text: #92400e;
   --shadow-elevated: 0 1px 3px rgb(27 26 23 / 0.10), 0 10px 24px rgb(27 26 23 / 0.14);
@@ -1095,6 +1100,14 @@ textarea {
 .polish-summary {
   font-size: 0.9375rem;
   line-height: 1.65;
+  color: var(--ink-primary);
+}
+
+.polish-section-heading {
+  margin: 4px 0 0;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  line-height: 1.4;
   color: var(--ink-primary);
 }
 

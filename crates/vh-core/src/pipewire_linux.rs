@@ -24,8 +24,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::capture::{
-    spsc_ring_pair, FinalizedOpusArtifact, OpusTrackWriter, SpscAudioProducer, SpscLevelObserver,
-    LIVE_CAPTURE_SAMPLE_RATE_HZ, OPUS_FRAME_SAMPLES_48K,
+    spsc_ring_pair, FinalizedOpusArtifact, OpusTrackWriter, SpscAudioConsumer, SpscAudioProducer,
+    SpscLevelObserver, LIVE_CAPTURE_SAMPLE_RATE_HZ, OPUS_FRAME_SAMPLES_48K,
 };
 use crate::error::{VhError, VhResult};
 use crate::models::CaptureKind;
@@ -1082,13 +1082,12 @@ impl AudioCaptureSource for LinuxPipewireCaptureSource {
             let mic_obs_w = mic_obs.clone();
             let app_obs_w = app_obs_opt.clone();
 
-            // Non-RT writer thread: drains SPSC ring buffers, aligns initial PipeWire graph ticks,
-            // pads silence if an app stream is temporarily quiet, and flushes 48 kHz `.opus` pages.
+            // Non-RT writer thread: drains SPSC ring buffers without discarding initial Mic speech,
+            // pads silence on whichever track is momentarily empty, and flushes 48 kHz `.opus` pages.
             let writer_thread = std::thread::spawn(move || -> VhResult<FinalizedOpusArtifact> {
                 let mut opus_writer = writer;
                 let mut mic_buf = vec![0.0_f32; OPUS_FRAME_SAMPLES_48K * 4];
                 let mut app_buf = vec![0.0_f32; OPUS_FRAME_SAMPLES_48K * 4];
-                let mut aligned_start = false;
 
                 while !stop_w.load(Ordering::Acquire) {
                     std::thread::sleep(Duration::from_millis(20));
@@ -1104,55 +1103,23 @@ impl AudioCaptureSource for LinuxPipewireCaptureSource {
                         continue;
                     }
 
-                    if !aligned_start {
-                        if let (Some(m_tick), Some(a_tick)) = (
-                            mic_obs_w.first_graph_tick(),
-                            app_obs_w.as_ref().and_then(|o| o.first_graph_tick()),
-                        ) {
-                            aligned_start = true;
-                            if a_tick > m_tick {
-                                let pad = ((a_tick - m_tick) as usize).min(48_000);
-                                if pad > 0 {
-                                    let zeros = vec![0.0_f32; pad];
-                                    let m_head = mic_cons.pop_into(&mut vec![0.0_f32; pad]);
-                                    let _ = m_head;
-                                    let _ = zeros;
-                                }
-                            }
-                        }
-                    }
-
-                    loop {
-                        let m_avail = mic_cons.available();
-                        if m_avail == 0 {
-                            break;
-                        }
-                        let m_read = mic_cons.pop_into(&mut mic_buf);
-                        if let Some(ref mut ac) = app_cons_opt {
-                            let target = m_read.min(app_buf.len());
-                            let a_read = ac.pop_into(&mut app_buf[..target]);
-                            // `write_dual_48k` pads `app_buf[a_read..m_read]` with sample-accurate `0.0`
-                            opus_writer.write_dual_48k(&mic_buf[..m_read], &app_buf[..a_read])?;
-                        } else {
-                            opus_writer.write_mono_48k(&mic_buf[..m_read])?;
-                        }
-                    }
+                    drain_capture_rings(
+                        &mut mic_cons,
+                        &mut app_cons_opt,
+                        &mut mic_buf,
+                        &mut app_buf,
+                        &mut opus_writer,
+                    )?;
                 }
 
                 // Final drain on stop
-                loop {
-                    let m_avail = mic_cons.available();
-                    if m_avail == 0 {
-                        break;
-                    }
-                    let m_read = mic_cons.pop_into(&mut mic_buf);
-                    if let Some(ref mut ac) = app_cons_opt {
-                        let a_read = ac.pop_into(&mut app_buf[..m_read]);
-                        opus_writer.write_dual_48k(&mic_buf[..m_read], &app_buf[..a_read])?;
-                    } else {
-                        opus_writer.write_mono_48k(&mic_buf[..m_read])?;
-                    }
-                }
+                drain_capture_rings(
+                    &mut mic_cons,
+                    &mut app_cons_opt,
+                    &mut mic_buf,
+                    &mut app_buf,
+                    &mut opus_writer,
+                )?;
 
                 opus_writer.finalize()
             });
@@ -1276,6 +1243,45 @@ impl AudioCaptureSource for LinuxPipewireCaptureSource {
             .unwrap_or(0.0);
         (mic, app)
     }
+}
+
+pub fn drain_capture_rings(
+    mic_cons: &mut SpscAudioConsumer,
+    app_cons_opt: &mut Option<SpscAudioConsumer>,
+    mic_buf: &mut [f32],
+    app_buf: &mut [f32],
+    opus_writer: &mut OpusTrackWriter,
+) -> VhResult<()> {
+    loop {
+        let m_avail = mic_cons.available();
+        let a_avail = app_cons_opt.as_ref().map(|c| c.available()).unwrap_or(0);
+        if m_avail == 0 && a_avail == 0 {
+            break;
+        }
+        let m_read = if m_avail > 0 {
+            mic_cons.pop_into(mic_buf)
+        } else {
+            0
+        };
+        if let Some(ref mut ac) = app_cons_opt {
+            let target = if m_read > 0 {
+                m_read.min(app_buf.len())
+            } else {
+                app_buf.len()
+            };
+            let a_read = ac.pop_into(&mut app_buf[..target]);
+            if m_read == 0 && a_read == 0 {
+                break;
+            }
+            opus_writer.write_dual_48k(&mic_buf[..m_read], &app_buf[..a_read])?;
+        } else {
+            if m_read == 0 {
+                break;
+            }
+            opus_writer.write_mono_48k(&mic_buf[..m_read])?;
+        }
+    }
+    Ok(())
 }
 
 pub fn default_platform_capture_source() -> Arc<dyn AudioCaptureSource> {

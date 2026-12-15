@@ -244,7 +244,7 @@ struct PersistedTranscriptionSettings {
 #[serde(rename_all = "camelCase")]
 struct StoredJobPayload {
     #[serde(default)]
-    selection: TranscriptionTargetSelection,
+    selection: Option<TranscriptionTargetSelection>,
     mic_scratch_wav_path: PathBuf,
     app_scratch_wav_path: Option<PathBuf>,
     #[serde(default)]
@@ -708,7 +708,7 @@ impl VhService {
         };
 
         let payload = StoredJobPayload {
-            selection: selection.clone(),
+            selection: Some(selection.clone()),
             mic_scratch_wav_path: mic_wav,
             app_scratch_wav_path: app_wav,
             vocabulary_hints: merged_hints,
@@ -857,18 +857,17 @@ impl VhService {
                 .as_deref()
                 .and_then(|s| serde_json::from_str::<StoredJobResult>(s).ok());
 
-            let backend_mode = payload
-                .as_ref()
-                .map(|p| p.selection.backend_mode)
+            let sel_opt = payload.as_ref().and_then(|p| p.selection.as_ref());
+            let backend_mode = sel_opt
+                .map(|s| s.backend_mode)
                 .unwrap_or(TranscriptionBackendMode::LocalGguf);
-            let prefer_cpu_only = payload
-                .as_ref()
-                .map(|p| p.selection.compute_target.prefer_cpu_only())
+            let prefer_cpu_only = sel_opt
+                .map(|s| s.compute_target.prefer_cpu_only())
                 .unwrap_or(true);
             let model_label = res
                 .as_ref()
                 .map(|x| x.model_label.clone())
-                .or_else(|| payload.as_ref().map(|p| p.selection.display_model_label()))
+                .or_else(|| sel_opt.map(|s| s.display_model_label()))
                 .unwrap_or_else(|| "parakeet-ultra-Q8_0 · Q8_0 (CPU)".into());
 
             Ok(TranscriptionJobSummary {
@@ -967,6 +966,11 @@ impl VhService {
             return Ok(JobProcessOutcome::EmptyQueue);
         };
 
+        let effective_selection = match payload.selection {
+            Some(sel) => sel,
+            None => self.resolve_effective_transcription_selection(&workspace_id, &capture_id)?,
+        };
+
         // Gather active Harness Memory vocabulary hints for this Workspace (#15)
         let vocab_hints = {
             let conn = self.lock_conn()?;
@@ -975,23 +979,23 @@ impl VhService {
             merge_vocab_hints_preferring_canonical(&payload.vocabulary_hints, &active_terms)
         };
 
-        let prefer_cpu_only = payload.selection.compute_target.prefer_cpu_only();
+        let prefer_cpu_only = effective_selection.compute_target.prefer_cpu_only();
         let req = TranscriptionRequest {
             capture_id: capture_id.clone(),
             capture_kind,
             mic_scratch_wav_path: payload.mic_scratch_wav_path.clone(),
             app_scratch_wav_path: payload.app_scratch_wav_path.clone(),
-            model_id: match payload.selection.backend_mode {
-                TranscriptionBackendMode::LocalGguf => payload.selection.local_model_id.clone(),
-                TranscriptionBackendMode::CloudStt => payload.selection.cloud_model.clone(),
+            model_id: match effective_selection.backend_mode {
+                TranscriptionBackendMode::LocalGguf => effective_selection.local_model_id.clone(),
+                TranscriptionBackendMode::CloudStt => effective_selection.cloud_model.clone(),
             },
-            language_hint: payload.selection.language_hint.clone(),
+            language_hint: effective_selection.language_hint.clone(),
             prefer_cpu_only,
             vocabulary_hints: vocab_hints.clone(),
         };
 
         let exec_res = self
-            .execute_selected_backend(&payload.selection, &req, &vocab_hints)
+            .execute_selected_backend(&effective_selection, &req, &vocab_hints)
             .await;
 
         let finished_ts = Utc::now().to_rfc3339();
@@ -1009,7 +1013,7 @@ impl VhService {
         };
 
         // Persist speakers, transcript_blocks (`words_json`), FTS5 index, job status, and telemetry
-        let rtf_prefix = match payload.selection.backend_mode {
+        let rtf_prefix = match effective_selection.backend_mode {
             TranscriptionBackendMode::LocalGguf => {
                 if prefer_cpu_only {
                     "CPU"

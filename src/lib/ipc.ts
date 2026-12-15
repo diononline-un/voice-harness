@@ -208,6 +208,7 @@ export interface VhIpcClient {
   enqueueAndRunTranscription(
     input: EnqueueTranscriptionInput
   ): Promise<JobProcessOutcome>;
+  processNextTranscriptionJob(): Promise<JobProcessOutcome>;
   listCaptureStreams(): Promise<DetectedAudioStream[]>;
   inspectRecordingSetup(workspaceId: string): Promise<RecordingSetupProposal>;
   getRecordingStatus(): Promise<RecordingSessionStatus>;
@@ -543,6 +544,8 @@ function createTauriIpcClient(): VhIpcClient {
     },
     enqueueAndRunTranscription: (input) =>
       call<JobProcessOutcome>("enqueue_and_run_transcription", { input }),
+    processNextTranscriptionJob: () =>
+      call<JobProcessOutcome>("process_next_transcription_job"),
     listCaptureStreams: () =>
       call<DetectedAudioStream[]>("list_capture_streams"),
     inspectRecordingSetup: (workspaceId) =>
@@ -1103,6 +1106,15 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
   let harnessVocabEntries: HarnessVocabEntry[] = [];
   let workspaceContextSources: WorkspaceContextSource[] = [];
   const mockRepoFixtures = new Map<string, MockRepoFixtureConfig>();
+  const blockEditBursts = new Map<
+    string,
+    {
+      baselineText: string;
+      baselineWords: WordAnchor[];
+      lastEditMs: number;
+      burstCardIds: string[];
+    }
+  >();
   let idSeq = 100;
 
   function nextId(prefix: string): string {
@@ -1549,6 +1561,7 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
     transcriptionJobs = [];
     lastTranscriptionTelemetry = null;
     mockRepoFixtures.clear();
+    blockEditBursts.clear();
 
     const seedTs = "2026-12-15T10:00:00Z";
     harnessVocabEntries = [
@@ -2371,13 +2384,69 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
               : interpolateWordAnchors(prevText, blk.startMs, blk.endMs);
           blk.text = text;
           blk.words = interpolateWordAnchors(text, blk.startMs, blk.endMs);
-          detectBlockEditCorrectionsInMemory(
+
+          const nowMs = Date.now();
+          const prevCleanToks = prevText
+            .trim()
+            .split(/\s+/)
+            .map(stripOuterPunctInMemory)
+            .filter(Boolean);
+          const nextCleanToks = text
+            .trim()
+            .split(/\s+/)
+            .map(stripOuterPunctInMemory)
+            .filter(Boolean);
+          const maxCleanLen = Math.max(
+            prevCleanToks.length,
+            nextCleanToks.length
+          );
+          const prevTokSet = new Set(prevCleanToks);
+          const overlapCount = nextCleanToks.filter((t) =>
+            prevTokSet.has(t)
+          ).length;
+          if (maxCleanLen >= 5 && overlapCount * 2 < maxCleanLen) {
+            blockEditBursts.set(blockId, {
+              baselineText: text,
+              baselineWords: blk.words,
+              lastEditMs: nowMs,
+              burstCardIds: [],
+            });
+            return structuredClone(blk);
+          }
+
+          const existingBurst = blockEditBursts.get(blockId);
+          const baselineText =
+            existingBurst && nowMs - existingBurst.lastEditMs <= 10_000
+              ? existingBurst.baselineText
+              : prevText;
+          const baselineWords =
+            existingBurst && nowMs - existingBurst.lastEditMs <= 10_000
+              ? existingBurst.baselineWords
+              : prevWords;
+          const staleIds =
+            existingBurst && nowMs - existingBurst.lastEditMs <= 10_000
+              ? existingBurst.burstCardIds
+              : [];
+          if (staleIds.length > 0) {
+            const staleSet = new Set(staleIds);
+            harnessVocabEntries = harnessVocabEntries.filter(
+              (e) => !(staleSet.has(e.id) && e.status === "pending_card")
+            );
+          }
+
+          const newIds = detectBlockEditCorrectionsInMemory(
             cap,
             blk,
-            prevText,
-            prevWords,
+            baselineText,
+            baselineWords,
             text
           );
+          blockEditBursts.set(blockId, {
+            baselineText,
+            baselineWords,
+            lastEditMs: nowMs,
+            burstCardIds: newIds,
+          });
           return structuredClone(blk);
         }
       }
@@ -2450,6 +2519,8 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
         cap.blocks.forEach((b, seqIdx) => {
           b.seq = seqIdx;
         });
+        blockEditBursts.delete(blockId);
+        blockEditBursts.delete(secondBlock.id);
 
         return structuredClone({ first: blk, second: secondBlock });
       }
@@ -2482,6 +2553,8 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
         cap.blocks.forEach((b, seqIdx) => {
           b.seq = seqIdx;
         });
+        blockEditBursts.delete(firstBlockId);
+        blockEditBursts.delete(secondBlockId);
         return structuredClone(first);
       }
       throw new Error(`Block '${firstBlockId}' not found`);
@@ -3970,6 +4043,78 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
         telemetry,
       });
     },
+    processNextTranscriptionJob: async () => {
+      if (mockRecordingActive) {
+        return { outcome: "yieldedToRecording" };
+      }
+      let nextQueued: TranscriptionJobSummary | undefined;
+      for (let i = transcriptionJobs.length - 1; i >= 0; i -= 1) {
+        if (transcriptionJobs[i].status === "queued") {
+          nextQueued = transcriptionJobs[i];
+          break;
+        }
+      }
+      if (!nextQueued) {
+        return { outcome: "emptyQueue" };
+      }
+      const cap = captures.find((c) => c.id === nextQueued.captureId);
+      if (!cap) {
+        nextQueued.status = "failed";
+        nextQueued.errorMessage = `Capture '${nextQueued.captureId}' not found`;
+        throw new Error(nextQueued.errorMessage);
+      }
+
+      const effectiveSelection =
+        captureTranscriptionOverrides.get(cap.id) ??
+        workspaceTranscriptionDefaults.get(cap.workspaceId) ??
+        defaultTranscriptionSelection();
+
+      if (
+        effectiveSelection.backendMode === "cloud_stt" &&
+        !cloudApiKeys.get(effectiveSelection.cloudProvider)
+      ) {
+        nextQueued.status = "failed";
+        nextQueued.attempts += 1;
+        nextQueued.errorMessage = `${cloudProviderSecretName(
+          effectiveSelection.cloudProvider
+        )} is not configured`;
+        throw new Error(nextQueued.errorMessage);
+      }
+
+      const preferCpuOnly = nextQueued.preferCpuOnly;
+      const rtfX =
+        nextQueued.backendMode === "cloud_stt"
+          ? 46.8
+          : preferCpuOnly
+            ? 34.2
+            : 52.4;
+      const peakRssMib = nextQueued.backendMode === "cloud_stt" ? 64 : 684;
+
+      nextQueued.status = "succeeded";
+      nextQueued.attempts += 1;
+      nextQueued.rtfX = rtfX;
+      nextQueued.peakRssMib = peakRssMib;
+      cap.asrModel = nextQueued.modelLabel;
+
+      const rtfPrefix =
+        nextQueued.backendMode === "cloud_stt"
+          ? "Cloud"
+          : preferCpuOnly
+            ? "CPU"
+            : "Vulkan";
+      lastTranscriptionTelemetry = {
+        activeModel: nextQueued.modelLabel,
+        cpuRtfLabel: `${rtfPrefix} ${rtfX.toFixed(1)}x RTF · ${peakRssMib} MiB`,
+      };
+
+      const telemetry = buildInMemoryTelemetry(cap.workspaceId, cap.asrModel);
+      return structuredClone({
+        outcome: "processed" as const,
+        job: nextQueued,
+        capture: cap,
+        telemetry,
+      });
+    },
     setMockDetectedStreams: (streams: DetectedAudioStream[]) => {
       mockDetectedStreams = structuredClone(streams);
     },
@@ -4306,12 +4451,42 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       captures.unshift(created);
       recomputeWorkspaceCounts();
 
+      const wsSelection =
+        workspaceTranscriptionDefaults.get(created.workspaceId) ??
+        defaultTranscriptionSelection();
+      const preferCpuOnly = wsSelection.computeTarget === "cpu_only";
+      const modelLabel =
+        wsSelection.backendMode === "local_gguf"
+          ? `${wsSelection.localModelId} · Q8_0 (${
+              preferCpuOnly ? "CPU" : "Vulkan"
+            })`
+          : `${cloudProviderDisplayLabel(wsSelection.cloudProvider)} · ${
+              wsSelection.cloudModel
+            }`;
+      const queuedJobId = nextId("job");
+      transcriptionJobs.unshift({
+        id: queuedJobId,
+        workspaceId: created.workspaceId,
+        captureId: created.id,
+        captureTitle: created.title,
+        status: "queued",
+        backendMode: wsSelection.backendMode,
+        modelLabel,
+        preferCpuOnly,
+        rtfX: null,
+        peakRssMib: null,
+        errorMessage: null,
+        attempts: 0,
+        createdAt: "2026-12-15T16:30:00Z",
+        updatedAt: "2026-12-15T16:30:00Z",
+      });
+
       return structuredClone({
         capture: created,
         primaryMediaPath,
         micScratchWavPath: `/tmp/vh-scratch/${id}_mic_16k.wav`,
         appScratchWavPath: isDual ? `/tmp/vh-scratch/${id}_app_16k.wav` : null,
-        queuedJobId: nextId("job"),
+        queuedJobId,
       });
     },
     getTelemetry: async (workspaceId, activeModel) =>
@@ -4494,6 +4669,7 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
         blk.text = target.previousText;
         blk.words = interpolateWordAnchors(blk.text, blk.startMs, blk.endMs);
         blk.healedHistory = history.slice(0, idx);
+        blockEditBursts.delete(blockId);
         return structuredClone(blk);
       }
       throw new Error(`Block '${blockId}' not found`);
@@ -4648,16 +4824,16 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
     endMs: number,
     contextSentence: string,
     extraCandidates: string[] = []
-  ): void {
+  ): string | null {
     const w = wrongVariant.trim();
     const c = canonicalTerm.trim();
-    if (!w || !c || w === c) return;
+    if (!w || !c || w === c) return null;
     const alreadyExists = harnessVocabEntries.some(
       (e) =>
         e.workspaceId === workspaceId &&
         e.wrongVariant.trim().toLowerCase() === w.toLowerCase()
     );
-    if (alreadyExists) return;
+    if (alreadyExists) return null;
 
     const candidates: string[] = [c];
     for (const extra of extraCandidates) {
@@ -4673,8 +4849,9 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       }
     }
 
+    const cardId = nextId("voc");
     harnessVocabEntries.unshift({
-      id: nextId("voc"),
+      id: cardId,
       workspaceId,
       wrongVariant: w,
       canonicalTerm: c,
@@ -4689,6 +4866,7 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       candidates: candidates.slice(0, 4),
       createdAt: "2026-12-15T17:05:00Z",
     });
+    return cardId;
   }
 
   function detectBlockEditCorrectionsInMemory(
@@ -4697,10 +4875,10 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
     prevText: string,
     prevWords: WordAnchor[],
     newText: string
-  ): void {
+  ): string[] {
     const prevRaw = prevText.trim().split(/\s+/).filter(Boolean);
     const nextRaw = newText.trim().split(/\s+/).filter(Boolean);
-    if (prevRaw.length === 0 || nextRaw.length === 0) return;
+    if (prevRaw.length === 0 || nextRaw.length === 0) return [];
 
     const prevClean = prevRaw.map(stripOuterPunctInMemory);
     const nextClean = nextRaw.map(stripOuterPunctInMemory);
@@ -4708,7 +4886,7 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       prevClean.length === nextClean.length &&
       prevClean.every((t, i) => t === nextClean[i])
     ) {
-      return;
+      return [];
     }
 
     let prefix = 0;
@@ -4738,7 +4916,7 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       midOld.length > 60 ||
       midNew.length > 60
     ) {
-      return;
+      return [];
     }
 
     const m = midOld.length;
@@ -4759,7 +4937,7 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
     const totalMatched = prefix + (prevClean.length - oldEnd) + dp[0][0];
     const maxLen = Math.max(prevClean.length, nextClean.length);
     if (maxLen >= 5 && totalMatched * 2 < maxLen) {
-      return;
+      return [];
     }
 
     const matches: Array<[number, number]> = [];
@@ -4778,6 +4956,7 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
     }
     matches.push([oldEnd, newEnd]);
 
+    const createdIds: string[] = [];
     let prevO = prefix;
     let prevN = prefix;
     for (const [mo, mn] of matches) {
@@ -4827,7 +5006,7 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
               prevText,
               wrongVariant
             );
-            enqueuePendingCardInMemory(
+            const createdId = enqueuePendingCardInMemory(
               cap.workspaceId,
               wrongVariant,
               canonicalTerm,
@@ -4838,12 +5017,16 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
               snipEnd,
               sentence
             );
+            if (createdId) {
+              createdIds.push(createdId);
+            }
           }
         }
       }
       prevO = mo + 1;
       prevN = mn + 1;
     }
+    return createdIds;
   }
 
   function detectPostPolishDiscrepanciesInMemory(

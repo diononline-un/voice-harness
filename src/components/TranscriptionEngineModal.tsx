@@ -23,6 +23,7 @@ export interface TranscriptionEngineModalProps {
     updatedCapture: CaptureDetail,
     updatedTelemetry: TelemetrySnapshot
   ) => void;
+  onTranscribingStateChange?: (active: boolean) => void;
 }
 
 const CLOUD_DEFAULT_MODELS: Record<CloudSttProvider, string> = {
@@ -39,6 +40,7 @@ export function TranscriptionEngineModal({
   client,
   onClose,
   onTranscriptionCompleted,
+  onTranscribingStateChange,
 }: TranscriptionEngineModalProps): React.ReactElement | null {
   const [snapshot, setSnapshot] = useState<TranscriptionEngineSnapshot | null>(
     null
@@ -190,6 +192,7 @@ export function TranscriptionEngineModal({
   async function handleRunTranscription(): Promise<void> {
     if (!activeCapture || isRunningJob) return;
     setIsRunningJob(true);
+    onTranscribingStateChange?.(true);
     setStatusNotice(null);
     try {
       const outcome: JobProcessOutcome =
@@ -211,6 +214,7 @@ export function TranscriptionEngineModal({
       setStatusNotice(err instanceof Error ? err.message : String(err));
     } finally {
       setIsRunningJob(false);
+      onTranscribingStateChange?.(false);
     }
   }
 

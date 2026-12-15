@@ -10,13 +10,21 @@ import {
   type CompanionEngineState,
   type GroupedArchiveView,
   type PrimaryBucket,
+  type RecordingSessionStatus,
+  type RecordingSetupProposal,
   type RetentionSweepReport,
+  type StartRecordingRequest,
   type UpdateAppearanceInput,
+  type UpsertSourceRuleInput,
   type WorkspaceSummary,
 } from "../types";
 import { AppearancePopover } from "./AppearancePopover";
 import { CompanionSeal } from "./CompanionSeal";
 import { Icon } from "./Icons";
+import {
+  LiveRecordingControlBar,
+  RecordingPopover,
+} from "./RecordingPopover";
 import { RetentionPopover } from "./RetentionPopover";
 
 export interface LeftArchivePaneProps {
@@ -37,6 +45,18 @@ export interface LeftArchivePaneProps {
   pendingMemoryCards: number;
   onImportClick: () => void;
   onRecordClick: () => void;
+  showRecordingPopover: boolean;
+  recordingProposal: RecordingSetupProposal | null;
+  recordingStatus: RecordingSessionStatus;
+  onRefreshRecordingProposal: () => Promise<void>;
+  onStartRecording: (request: StartRecordingRequest) => Promise<void>;
+  onPauseRecording: () => Promise<void>;
+  onResumeRecording: () => Promise<void>;
+  onStopRecording: () => Promise<void>;
+  onToggleSourceRule: (ruleId: string, enabled: boolean) => Promise<void>;
+  onUpsertSourceRule: (input: UpsertSourceRuleInput) => Promise<void>;
+  onDeleteSourceRule: (ruleId: string) => Promise<void>;
+  onCloseRecordingPopover: () => void;
   searchQuery: string;
   onSearchChange: (q: string) => void;
   searchInputRef: React.RefObject<HTMLInputElement>;
@@ -94,6 +114,18 @@ export function LeftArchivePane({
   pendingMemoryCards,
   onImportClick,
   onRecordClick,
+  showRecordingPopover,
+  recordingProposal,
+  recordingStatus,
+  onRefreshRecordingProposal,
+  onStartRecording,
+  onPauseRecording,
+  onResumeRecording,
+  onStopRecording,
+  onToggleSourceRule,
+  onUpsertSourceRule,
+  onDeleteSourceRule,
+  onCloseRecordingPopover,
   searchQuery,
   onSearchChange,
   searchInputRef,
@@ -215,6 +247,11 @@ export function LeftArchivePane({
           <button
             type="button"
             className="btn btn-primary"
+            aria-expanded={
+              recordingStatus.state === "idle"
+                ? showRecordingPopover
+                : undefined
+            }
             onClick={onRecordClick}
           >
             <Icon name="mic" />
@@ -222,6 +259,28 @@ export function LeftArchivePane({
           </button>
         </div>
       </div>
+
+      {recordingStatus.state !== "idle" && (
+        <LiveRecordingControlBar
+          status={recordingStatus}
+          onPause={onPauseRecording}
+          onResume={onResumeRecording}
+          onStop={onStopRecording}
+        />
+      )}
+
+      {recordingStatus.state === "idle" && showRecordingPopover && (
+        <RecordingPopover
+          workspaceId={activeWorkspaceId}
+          proposal={recordingProposal}
+          onRefreshProposal={onRefreshRecordingProposal}
+          onStartRecording={onStartRecording}
+          onToggleSourceRule={onToggleSourceRule}
+          onUpsertSourceRule={onUpsertSourceRule}
+          onDeleteSourceRule={onDeleteSourceRule}
+          onClose={onCloseRecordingPopover}
+        />
+      )}
 
       {showNewWorkspace && (
         <form

@@ -56,6 +56,11 @@ pub trait AudioCaptureSource: Send + Sync {
     async fn pause_session(&self, session_id: &str) -> VhResult<()>;
     async fn resume_session(&self, session_id: &str) -> VhResult<()>;
     async fn stop_session(&self, session_id: &str) -> VhResult<CaptureSessionArtifacts>;
+
+    /// Non-blocking live `(mic_level, app_level)` meter snapshot in `0.0..=1.0`.
+    fn read_live_levels(&self, _session_id: &str) -> (f32, f32) {
+        (0.0, 0.0)
+    }
 }
 
 // ============================================================================

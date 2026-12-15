@@ -6,6 +6,7 @@ use tauri::State;
 use vh_core::calendar::{
     CalendarSourceConfig, UpcomingCalendarSnapshot, UpsertCalendarSourceInput,
 };
+use vh_core::capture::{RecordingSessionStatus, StartRecordingRequest, StoppedRecordingResult};
 use vh_core::export::{ExportedCaptureFiles, WorkspaceExportReport};
 use vh_core::http_range::BackgroundMediaServer;
 use vh_core::media::{IngestMediaRequest, IngestMediaResult, MediaProbeResult};
@@ -18,6 +19,8 @@ use vh_core::retention::{
     AreaRetentionPolicy, ManualCleanupMode, ManualCleanupOutcome, RetentionSweepReport,
 };
 use vh_core::search::SearchHit;
+use vh_core::source_rules::{RecordingSetupProposal, SourceRule, UpsertSourceRuleInput};
+use vh_core::traits::DetectedAudioStream;
 use vh_core::transcript::SplitTranscriptBlocks;
 use vh_core::{ThemeWatcherHandle, VhService};
 
@@ -511,4 +514,114 @@ pub fn manual_cleanup_capture(
         .service
         .manual_cleanup_capture(&capture_id, mode, Utc::now())
         .map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn list_capture_streams(
+    state: State<'_, AppState>,
+) -> Result<Vec<DetectedAudioStream>, String> {
+    state.service.list_capture_streams().await.map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn inspect_recording_setup(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<RecordingSetupProposal, String> {
+    state
+        .service
+        .inspect_recording_setup(&workspace_id)
+        .await
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn get_recording_status(
+    state: State<'_, AppState>,
+) -> Result<RecordingSessionStatus, String> {
+    state.service.get_recording_status().map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn start_recording_session(
+    state: State<'_, AppState>,
+    request: StartRecordingRequest,
+) -> Result<RecordingSessionStatus, String> {
+    state
+        .service
+        .start_recording_session(request, Utc::now())
+        .await
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn pause_recording_session(
+    state: State<'_, AppState>,
+) -> Result<RecordingSessionStatus, String> {
+    state
+        .service
+        .pause_recording_session()
+        .await
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn resume_recording_session(
+    state: State<'_, AppState>,
+) -> Result<RecordingSessionStatus, String> {
+    state
+        .service
+        .resume_recording_session()
+        .await
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn stop_recording_session(
+    state: State<'_, AppState>,
+) -> Result<StoppedRecordingResult, String> {
+    state
+        .service
+        .stop_recording_session(Utc::now())
+        .await
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn list_source_rules(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<Vec<SourceRule>, String> {
+    state
+        .service
+        .list_source_rules(&workspace_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn upsert_source_rule(
+    state: State<'_, AppState>,
+    input: UpsertSourceRuleInput,
+) -> Result<SourceRule, String> {
+    state
+        .service
+        .upsert_source_rule(input, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn toggle_source_rule(
+    state: State<'_, AppState>,
+    rule_id: String,
+    enabled: bool,
+) -> Result<SourceRule, String> {
+    state
+        .service
+        .toggle_source_rule(&rule_id, enabled)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn delete_source_rule(state: State<'_, AppState>, rule_id: String) -> Result<(), String> {
+    state.service.delete_source_rule(&rule_id).map_err(map_err)
 }

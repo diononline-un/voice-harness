@@ -3,6 +3,7 @@ import React from "react";
 export type IconName =
   | "play"
   | "pause"
+  | "stop"
   | "mic"
   | "pin"
   | "sliders"
@@ -27,6 +28,7 @@ export function Icon({ name }: { name: IconName }): React.ReactElement {
           <rect x="14" y="4" width="4" height="16" />
         </>
       )}
+      {name === "stop" && <rect x="6" y="6" width="12" height="12" rx="2" />}
       {name === "mic" && (
         <>
           <rect x="9" y="2" width="6" height="11" rx="3" />

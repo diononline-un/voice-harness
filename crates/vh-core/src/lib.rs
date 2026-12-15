@@ -1,13 +1,16 @@
 pub mod calendar;
+pub mod capture;
 pub mod error;
 pub mod export;
 pub mod http_range;
 pub mod media;
 pub mod models;
+pub mod pipewire_linux;
 pub mod retention;
 pub mod search;
 pub mod seed;
 pub mod service;
+pub mod source_rules;
 pub mod theme;
 pub mod traits;
 pub mod transcript;

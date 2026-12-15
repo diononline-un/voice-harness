@@ -1457,6 +1457,109 @@ textarea {
 }
 
 /* ==========================================================================
+   Top-Left Companion Recording Controls & PipeWire Setup Popover (Issue #13)
+   ========================================================================== */
+
+.recording-live-bar {
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--accent-text);
+  background: var(--surface-1);
+  backdrop-filter: blur(var(--glass-blur, 16px));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.recording-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--accent-fill);
+  flex-shrink: 0;
+}
+
+.recording-dot.is-paused {
+  background: var(--ink-muted);
+}
+
+.recording-state-label {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.recording-timer {
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.meter-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.meter-row {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) 36px;
+  align-items: center;
+  gap: 8px;
+}
+
+.level-meter-track {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+
+.level-meter-fill {
+  height: 100%;
+  border-radius: 3px;
+  background: var(--accent-fill);
+  transition: width 100ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.level-meter-fill.is-app {
+  background: var(--spk-2);
+}
+
+.matched-rule-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
+  font-size: 0.75rem;
+}
+
+.stream-choice-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 32px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  font-size: 0.8125rem;
+}
+
+.stream-choice-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  min-width: 0;
+}
+
+/* ==========================================================================
    Responsive Breakpoints: 1100 px & 760 px down to 390 px (DESIGN.md §5)
    ========================================================================== */
 

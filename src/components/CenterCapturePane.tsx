@@ -250,6 +250,10 @@ export function CenterCapturePane({
               </button>
             </form>
 
+            {activeCapture.sourceLabel && (
+              <span className="field-label">{activeCapture.sourceLabel}</span>
+            )}
+
             <span className="mono field-label">
               {formatRecordedLabel(
                 activeCapture.recordedAt,

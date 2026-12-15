@@ -10,6 +10,7 @@ import {
   type CaptureKind,
   type CaptureSummary,
   type DateGroup,
+  type DetectedAudioStream,
   type ExportedCaptureFiles,
   type GroupedArchiveView,
   type IngestMediaRequest,
@@ -22,15 +23,23 @@ import {
   type PolishOutputSummary,
   type PolishProfileSummary,
   type ProbedAudioTrack,
+  type RecordingSessionStatus,
+  type RecordingSetupProposal,
   type RetentionSweepReport,
   type SearchHit,
+  type SourceRule,
+  type SourceRuleMatchField,
+  type SourceRuleMatchResult,
   type SplitTranscriptBlocks,
+  type StartRecordingRequest,
+  type StoppedRecordingResult,
   type TaskItem,
   type TranscriptBlock,
   type UpcomingCalendarEvent,
   type UpcomingCalendarSnapshot,
   type UpdateAppearanceInput,
   type UpsertCalendarSourceInput,
+  type UpsertSourceRuleInput,
   type WordAnchor,
   type WorkbenchBootstrap,
   type WorkspaceExportReport,
@@ -127,6 +136,19 @@ export interface VhIpcClient {
     captureId: string,
     mode: ManualCleanupMode
   ): Promise<ManualCleanupOutcome>;
+  listCaptureStreams(): Promise<DetectedAudioStream[]>;
+  inspectRecordingSetup(workspaceId: string): Promise<RecordingSetupProposal>;
+  getRecordingStatus(): Promise<RecordingSessionStatus>;
+  startRecordingSession(
+    request: StartRecordingRequest
+  ): Promise<RecordingSessionStatus>;
+  pauseRecordingSession(): Promise<RecordingSessionStatus>;
+  resumeRecordingSession(): Promise<RecordingSessionStatus>;
+  stopRecordingSession(): Promise<StoppedRecordingResult>;
+  listSourceRules(workspaceId: string): Promise<SourceRule[]>;
+  upsertSourceRule(input: UpsertSourceRuleInput): Promise<SourceRule>;
+  toggleSourceRule(ruleId: string, enabled: boolean): Promise<SourceRule>;
+  deleteSourceRule(ruleId: string): Promise<void>;
 }
 
 function isTauriRuntime(): boolean {
@@ -354,6 +376,28 @@ function createTauriIpcClient(): VhIpcClient {
       call<RetentionSweepReport>("run_retention_sweep", { workspaceId }),
     manualCleanupCapture: (captureId, mode) =>
       call<ManualCleanupOutcome>("manual_cleanup_capture", { captureId, mode }),
+    listCaptureStreams: () =>
+      call<DetectedAudioStream[]>("list_capture_streams"),
+    inspectRecordingSetup: (workspaceId) =>
+      call<RecordingSetupProposal>("inspect_recording_setup", { workspaceId }),
+    getRecordingStatus: () =>
+      call<RecordingSessionStatus>("get_recording_status"),
+    startRecordingSession: (request) =>
+      call<RecordingSessionStatus>("start_recording_session", { request }),
+    pauseRecordingSession: () =>
+      call<RecordingSessionStatus>("pause_recording_session"),
+    resumeRecordingSession: () =>
+      call<RecordingSessionStatus>("resume_recording_session"),
+    stopRecordingSession: () =>
+      call<StoppedRecordingResult>("stop_recording_session"),
+    listSourceRules: (workspaceId) =>
+      call<SourceRule[]>("list_source_rules", { workspaceId }),
+    upsertSourceRule: (input) =>
+      call<SourceRule>("upsert_source_rule", { input }),
+    toggleSourceRule: (ruleId, enabled) =>
+      call<SourceRule>("toggle_source_rule", { ruleId, enabled }),
+    deleteSourceRule: (ruleId) =>
+      call<void>("delete_source_rule", { ruleId }),
   };
 }
 
@@ -385,6 +429,12 @@ export interface InMemoryVhStore extends VhIpcClient {
     events: MockCalendarFixtureEvent[]
   ): void;
   registerMockMediaFixture(path: string, config: MockMediaFixtureConfig): void;
+  setMockDetectedStreams(streams: DetectedAudioStream[]): void;
+  advanceMockRecordingClock(
+    deltaMs: number,
+    micLevel?: number,
+    appLevel?: number
+  ): void;
 }
 
 const DEFAULT_MATON_ENDPOINT =
@@ -536,12 +586,209 @@ function defaultPoliciesForWorkspace(workspaceId: string): AreaRetentionPolicy[]
   ];
 }
 
+function defaultSourceRulesForWorkspace(workspaceId: string): SourceRule[] {
+  const ts = "2026-12-15T10:00:00Z";
+  return [
+    {
+      id: `${workspaceId}-sr-discord-portal`,
+      workspaceId,
+      matchPattern: "com.discordapp.Discord",
+      matchField: "portal.app_id",
+      targetArea: "Conversations",
+      targetSubArea: null,
+      captureKind: "Capture-Meeting",
+      enabled: true,
+      priority: 100,
+      createdAt: ts,
+    },
+    {
+      id: `${workspaceId}-sr-discord-bin`,
+      workspaceId,
+      matchPattern: "discord",
+      matchField: "binary",
+      targetArea: "Conversations",
+      targetSubArea: null,
+      captureKind: "Capture-Meeting",
+      enabled: true,
+      priority: 95,
+      createdAt: ts,
+    },
+    {
+      id: `${workspaceId}-sr-brave-portal`,
+      workspaceId,
+      matchPattern: "com.brave.Browser",
+      matchField: "portal.app_id",
+      targetArea: "Meetings",
+      targetSubArea: "Work",
+      captureKind: "Capture-Meeting",
+      enabled: true,
+      priority: 65,
+      createdAt: ts,
+    },
+    {
+      id: `${workspaceId}-sr-brave-bin`,
+      workspaceId,
+      matchPattern: "brave",
+      matchField: "binary",
+      targetArea: "Meetings",
+      targetSubArea: "Work",
+      captureKind: "Capture-Meeting",
+      enabled: true,
+      priority: 60,
+      createdAt: ts,
+    },
+    {
+      id: `${workspaceId}-sr-chrome-bin`,
+      workspaceId,
+      matchPattern: "chrome",
+      matchField: "binary",
+      targetArea: "Meetings",
+      targetSubArea: "Work",
+      captureKind: "Capture-Meeting",
+      enabled: true,
+      priority: 50,
+      createdAt: ts,
+    },
+  ];
+}
+
+function normalizeBinaryBasename(raw: string): string {
+  const parts = raw.trim().split(/[/\\]/);
+  const base = (parts[parts.length - 1] ?? raw).replace(/\.exe$/i, "");
+  return base.trim().toLowerCase();
+}
+
+function prioritizeDetectedStreamsInMemory(
+  streams: DetectedAudioStream[]
+): DetectedAudioStream[] {
+  const rank = (s: DetectedAudioStream): number => {
+    if (s.hasActiveOutput && s.hasActiveMic) return 0;
+    if (s.hasActiveOutput) return 1;
+    if (s.hasActiveMic) return 2;
+    return 3;
+  };
+  return [...streams].sort((a, b) => {
+    const rDiff = rank(a) - rank(b);
+    if (rDiff !== 0) return rDiff;
+    return a.displayName.localeCompare(b.displayName);
+  });
+}
+
+function matchStreamsWithSourceRulesInMemory(
+  streams: DetectedAudioStream[],
+  rules: SourceRule[]
+): SourceRuleMatchResult | null {
+  const prioritized = prioritizeDetectedStreamsInMemory(streams);
+  const enabledRules = [...rules]
+    .filter((r) => r.enabled)
+    .sort((a, b) => b.priority - a.priority);
+  if (prioritized.length === 0 || enabledRules.length === 0) return null;
+
+  const patternMatches = (pat: string, cand: string): boolean => {
+    const p = pat.trim().toLowerCase();
+    const c = cand.trim().toLowerCase();
+    if (!p || !c) return false;
+    return p.endsWith("*") ? c.startsWith(p.slice(0, -1)) : p === c;
+  };
+
+  const formatLabel = (
+    name: string,
+    area: Area,
+    sub: string | null
+  ): string => (sub ? `${name} -> ${area} / ${sub}` : `${name} -> ${area}`);
+
+  for (const stream of prioritized) {
+    if (!stream.hasActiveOutput && !stream.hasActiveMic) continue;
+
+    if (stream.portalAppId) {
+      for (const rule of enabledRules) {
+        if (
+          (rule.matchField === "portal.app_id" || rule.matchField === "any") &&
+          patternMatches(rule.matchPattern, stream.portalAppId)
+        ) {
+          return {
+            rule,
+            matchedStream: stream,
+            matchedOnField: "portal.app_id",
+            ruleLabel: formatLabel(
+              stream.displayName,
+              rule.targetArea,
+              rule.targetSubArea
+            ),
+          };
+        }
+      }
+    }
+
+    if (stream.applicationId) {
+      for (const rule of enabledRules) {
+        if (
+          (rule.matchField === "application.id" || rule.matchField === "any") &&
+          patternMatches(rule.matchPattern, stream.applicationId)
+        ) {
+          return {
+            rule,
+            matchedStream: stream,
+            matchedOnField: "application.id",
+            ruleLabel: formatLabel(
+              stream.displayName,
+              rule.targetArea,
+              rule.targetSubArea
+            ),
+          };
+        }
+      }
+    }
+
+    if (stream.binaryName) {
+      const normBin = normalizeBinaryBasename(stream.binaryName);
+      for (const rule of enabledRules) {
+        if (rule.matchField === "binary" || rule.matchField === "any") {
+          const normPat = normalizeBinaryBasename(rule.matchPattern);
+          if (patternMatches(normPat, normBin)) {
+            return {
+              rule,
+              matchedStream: stream,
+              matchedOnField: "binary",
+              ruleLabel: formatLabel(
+                stream.displayName,
+                rule.targetArea,
+                rule.targetSubArea
+              ),
+            };
+          }
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+const IDLE_RECORDING_STATUS: RecordingSessionStatus = {
+  state: "idle",
+  sessionId: null,
+  workspaceId: null,
+  title: null,
+  elapsedMs: 0,
+  micLevel: 0,
+  appLevel: 0,
+  captureKind: "Capture-Single",
+  selectedStreams: [],
+  targetArea: "Unsorted",
+  targetSubArea: null,
+  matchedRuleLabel: null,
+};
+
 export function createInMemoryIpcClient(): InMemoryVhStore {
   let workspaces: WorkspaceSummary[] = [];
   let activeWorkspaceId = "ws-engineering";
   let captures: CaptureDetail[] = [];
   let polishProfiles: PolishProfileSummary[] = [];
   let retentionByWorkspace = new Map<string, AreaRetentionPolicy[]>();
+  let sourceRulesByWorkspace = new Map<string, SourceRule[]>();
+  let mockDetectedStreams: DetectedAudioStream[] = [];
+  let recordingStatus: RecordingSessionStatus = { ...IDLE_RECORDING_STATUS };
   const mockMediaFixtures = new Map<string, MockMediaFixtureConfig>();
   const mockSessionToken = "a1b2c3d4".repeat(8);
   let appearance: AppearanceState = {
@@ -773,6 +1020,31 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       ["ws-engineering", defaultPoliciesForWorkspace("ws-engineering")],
       ["ws-studio", defaultPoliciesForWorkspace("ws-studio")],
     ]);
+    sourceRulesByWorkspace = new Map([
+      ["ws-engineering", defaultSourceRulesForWorkspace("ws-engineering")],
+      ["ws-studio", defaultSourceRulesForWorkspace("ws-studio")],
+    ]);
+    mockDetectedStreams = [
+      {
+        nodeId: "174",
+        portalAppId: "com.discordapp.Discord",
+        applicationId: null,
+        binaryName: "discord",
+        displayName: "Discord",
+        hasActiveOutput: true,
+        hasActiveMic: true,
+      },
+      {
+        nodeId: "101",
+        portalAppId: null,
+        applicationId: null,
+        binaryName: "spotify",
+        displayName: "Spotify",
+        hasActiveOutput: true,
+        hasActiveMic: false,
+      },
+    ];
+    recordingStatus = { ...IDLE_RECORDING_STATUS };
     mockMediaFixtures.clear();
 
     captures = [
@@ -2579,6 +2851,350 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
         capture: null,
         deletedManagedMediaFile: wasManaged,
       };
+    },
+    setMockDetectedStreams: (streams: DetectedAudioStream[]) => {
+      mockDetectedStreams = structuredClone(streams);
+    },
+    advanceMockRecordingClock: (
+      deltaMs: number,
+      micLevel?: number,
+      appLevel?: number
+    ) => {
+      if (recordingStatus.state === "recording") {
+        recordingStatus.elapsedMs += Math.max(0, deltaMs);
+        if (micLevel !== undefined) recordingStatus.micLevel = micLevel;
+        if (appLevel !== undefined) recordingStatus.appLevel = appLevel;
+      }
+    },
+    listCaptureStreams: async () =>
+      structuredClone(prioritizeDetectedStreamsInMemory(mockDetectedStreams)),
+    listSourceRules: async (workspaceId: string) => {
+      const existing =
+        sourceRulesByWorkspace.get(workspaceId) ??
+        defaultSourceRulesForWorkspace(workspaceId);
+      sourceRulesByWorkspace.set(workspaceId, existing);
+      return structuredClone(
+        [...existing].sort((a, b) => b.priority - a.priority)
+      );
+    },
+    upsertSourceRule: async (input: UpsertSourceRuleInput) => {
+      const list =
+        sourceRulesByWorkspace.get(input.workspaceId) ??
+        defaultSourceRulesForWorkspace(input.workspaceId);
+      const matchField: SourceRuleMatchField = input.matchField ?? "any";
+      const targetSubArea =
+        input.targetArea === "Unsorted" ? null : input.targetSubArea ?? null;
+      const captureKind: CaptureKind =
+        input.captureKind ??
+        (input.targetArea === "Meetings" || input.targetArea === "Conversations"
+          ? "Capture-Meeting"
+          : "Capture-Single");
+      const enabled = input.enabled ?? true;
+      const priority = input.priority ?? 100;
+
+      if (input.id) {
+        const idx = list.findIndex((r) => r.id === input.id);
+        if (idx >= 0) {
+          list[idx] = {
+            ...list[idx],
+            matchPattern: input.matchPattern.trim(),
+            matchField,
+            targetArea: input.targetArea,
+            targetSubArea,
+            captureKind,
+            enabled,
+            priority,
+          };
+          sourceRulesByWorkspace.set(input.workspaceId, list);
+          return structuredClone(list[idx]);
+        }
+      }
+
+      const created: SourceRule = {
+        id: input.id ?? nextId("sr"),
+        workspaceId: input.workspaceId,
+        matchPattern: input.matchPattern.trim(),
+        matchField,
+        targetArea: input.targetArea,
+        targetSubArea,
+        captureKind,
+        enabled,
+        priority,
+        createdAt: "2026-12-15T16:00:00Z",
+      };
+      list.unshift(created);
+      sourceRulesByWorkspace.set(input.workspaceId, list);
+      return structuredClone(created);
+    },
+    toggleSourceRule: async (ruleId: string, enabled: boolean) => {
+      for (const [wsId, list] of sourceRulesByWorkspace.entries()) {
+        const idx = list.findIndex((r) => r.id === ruleId);
+        if (idx >= 0) {
+          list[idx] = { ...list[idx], enabled };
+          sourceRulesByWorkspace.set(wsId, list);
+          return structuredClone(list[idx]);
+        }
+      }
+      throw new Error(`Source Rule '${ruleId}' not found`);
+    },
+    deleteSourceRule: async (ruleId: string) => {
+      for (const [wsId, list] of sourceRulesByWorkspace.entries()) {
+        const idx = list.findIndex((r) => r.id === ruleId);
+        if (idx >= 0) {
+          list.splice(idx, 1);
+          sourceRulesByWorkspace.set(wsId, list);
+          return;
+        }
+      }
+      throw new Error(`Source Rule '${ruleId}' not found`);
+    },
+    inspectRecordingSetup: async (workspaceId: string) => {
+      const detectedStreams =
+        prioritizeDetectedStreamsInMemory(mockDetectedStreams);
+      const sourceRules =
+        sourceRulesByWorkspace.get(workspaceId) ??
+        defaultSourceRulesForWorkspace(workspaceId);
+      sourceRulesByWorkspace.set(workspaceId, sourceRules);
+      const matchedRule = matchStreamsWithSourceRulesInMemory(
+        detectedStreams,
+        sourceRules
+      );
+
+      if (matchedRule) {
+        return structuredClone({
+          detectedStreams,
+          sourceRules,
+          matchedRule,
+          preselectedStreamNodeIds:
+            matchedRule.rule.captureKind === "Capture-Meeting"
+              ? [matchedRule.matchedStream.nodeId]
+              : [],
+          suggestedCaptureKind: matchedRule.rule.captureKind,
+          suggestedArea: matchedRule.rule.targetArea,
+          suggestedSubArea: matchedRule.rule.targetSubArea,
+          autoStarted: false,
+        });
+      }
+
+      const activeCall = detectedStreams.find(
+        (s) => s.hasActiveOutput && s.hasActiveMic
+      );
+      return structuredClone({
+        detectedStreams,
+        sourceRules,
+        matchedRule: null,
+        preselectedStreamNodeIds: activeCall ? [activeCall.nodeId] : [],
+        suggestedCaptureKind: activeCall ? "Capture-Meeting" : "Capture-Single",
+        suggestedArea: "Unsorted",
+        suggestedSubArea: null,
+        autoStarted: false,
+      });
+    },
+    getRecordingStatus: async () => structuredClone(recordingStatus),
+    startRecordingSession: async (request: StartRecordingRequest) => {
+      const detectedStreams =
+        prioritizeDetectedStreamsInMemory(mockDetectedStreams);
+      const sourceRules =
+        sourceRulesByWorkspace.get(request.workspaceId) ??
+        defaultSourceRulesForWorkspace(request.workspaceId);
+      const matched = matchStreamsWithSourceRulesInMemory(
+        detectedStreams,
+        sourceRules
+      );
+      const selectedIds =
+        request.selectedStreamNodeIds ??
+        (matched && matched.rule.captureKind === "Capture-Meeting"
+          ? [matched.matchedStream.nodeId]
+          : []);
+      const selectedStreams = detectedStreams.filter((s) =>
+        selectedIds.includes(s.nodeId)
+      );
+      const captureKind: CaptureKind =
+        request.captureKind ??
+        (selectedStreams.length > 0 ? "Capture-Meeting" : "Capture-Single");
+      const lockRule = request.lockRuleDestination ?? true;
+      const targetArea: Area =
+        request.targetArea ??
+        (lockRule && matched ? matched.rule.targetArea : "Unsorted");
+      const targetSubArea: string | null =
+        targetArea === "Unsorted"
+          ? null
+          : request.targetSubArea !== undefined
+            ? request.targetSubArea
+            : lockRule && matched
+              ? matched.rule.targetSubArea
+              : null;
+
+      recordingStatus = {
+        state: "recording",
+        sessionId: nextId("rec"),
+        workspaceId: request.workspaceId,
+        title: request.title?.trim() || null,
+        elapsedMs: 1_000,
+        micLevel: 0.62,
+        appLevel:
+          captureKind === "Capture-Meeting" && selectedStreams.length > 0
+            ? 0.48
+            : 0,
+        captureKind,
+        selectedStreams:
+          captureKind === "Capture-Meeting" ? selectedStreams : [],
+        targetArea,
+        targetSubArea,
+        matchedRuleLabel: matched?.ruleLabel ?? null,
+      };
+      return structuredClone(recordingStatus);
+    },
+    pauseRecordingSession: async () => {
+      if (recordingStatus.state === "idle") {
+        throw new Error("No active recording session to pause");
+      }
+      recordingStatus = {
+        ...recordingStatus,
+        state: "paused",
+        micLevel: 0,
+        appLevel: 0,
+      };
+      return structuredClone(recordingStatus);
+    },
+    resumeRecordingSession: async () => {
+      if (recordingStatus.state === "idle") {
+        throw new Error("No active recording session to resume");
+      }
+      recordingStatus = {
+        ...recordingStatus,
+        state: "recording",
+        micLevel: 0.58,
+        appLevel:
+          recordingStatus.captureKind === "Capture-Meeting" &&
+          recordingStatus.selectedStreams.length > 0
+            ? 0.44
+            : 0,
+      };
+      return structuredClone(recordingStatus);
+    },
+    stopRecordingSession: async () => {
+      if (recordingStatus.state === "idle" || !recordingStatus.workspaceId) {
+        throw new Error("No active recording session to stop");
+      }
+      const snap = { ...recordingStatus };
+      recordingStatus = { ...IDLE_RECORDING_STATUS };
+
+      const id = nextId("cap");
+      const isDual =
+        snap.captureKind === "Capture-Meeting" &&
+        snap.selectedStreams.length > 0;
+      const appNames = snap.selectedStreams.map((s) => s.displayName);
+      const defaultTitle =
+        snap.title ||
+        (snap.captureKind === "Capture-Meeting"
+          ? appNames[0]
+            ? `${appNames[0]} Session`
+            : "Dual-Track Session"
+          : "Voice Note");
+      const durationMs = Math.max(4_000, snap.elapsedMs);
+      const primaryMediaPath = `~/.local/share/voice-harness/media/${id}.opus`;
+
+      const speakers =
+        snap.captureKind === "Capture-Meeting"
+          ? [
+              {
+                id: `${id}-spk-you`,
+                slotId: "spk-you",
+                name: "You (Mic)",
+                isSelf: true,
+                colorVar: "--spk-1",
+                talkMs: Math.floor(durationMs * 0.5),
+                sharePct: 50,
+              },
+              {
+                id: `${id}-spk-app`,
+                slotId: "spk-app",
+                name: appNames[0] ?? "App / Speakers",
+                isSelf: false,
+                colorVar: "--spk-2",
+                talkMs: durationMs - Math.floor(durationMs * 0.5),
+                sharePct: 50,
+              },
+            ]
+          : [];
+
+      const created: CaptureDetail = {
+        id,
+        workspaceId: snap.workspaceId ?? activeWorkspaceId,
+        title: defaultTitle,
+        captureKind: snap.captureKind,
+        area: snap.targetArea,
+        subArea: snap.targetSubArea,
+        folder: null,
+        pinned: false,
+        mediaType: "audio",
+        mediaStorageKind: "managed",
+        mediaPath: primaryMediaPath,
+        sourceLabel: isDual
+          ? `${appNames.join(" + ")} + Mic · Dual-track 48 kHz (.opus)`
+          : "Default Mic · Mono 48 kHz (.opus)",
+        asrModel: "parakeet-ultra · Q8_0 (CPU)",
+        durationMs,
+        waveformPeaks20hz: [38, 64, 92, 118, 86, 72, 104, 132, 96, 58, 74, 88],
+        waveformChannels: isDual ? 2 : 1,
+        suggestedDestination:
+          snap.targetArea === "Unsorted" && snap.matchedRuleLabel
+            ? {
+                area: "Conversations",
+                subArea: null,
+                rule: snap.matchedRuleLabel,
+              }
+            : null,
+        tags: [],
+        recordedAt: "2026-12-15T16:30:00Z",
+        dateGroup: "Today",
+        speakers,
+        timelineSegments:
+          speakers.length === 2
+            ? [
+                {
+                  speakerId: speakers[0].id,
+                  startMs: 0,
+                  endMs: Math.floor(durationMs * 0.5),
+                  startPct: 0,
+                  widthPct: 50,
+                },
+                {
+                  speakerId: speakers[1].id,
+                  startMs: Math.floor(durationMs * 0.5),
+                  endMs: durationMs,
+                  startPct: 50,
+                  widthPct: 50,
+                },
+              ]
+            : [],
+        blocks: [
+          {
+            id: nextId("blk"),
+            captureId: id,
+            seq: 0,
+            startMs: 0,
+            endMs: durationMs,
+            speakerId: speakers[0]?.id ?? null,
+            text: "Queued for local CPU transcription.",
+            editorNote: null,
+          },
+        ],
+        polishOutputs: [],
+        tasks: [],
+      };
+
+      captures.unshift(created);
+      recomputeWorkspaceCounts();
+
+      return structuredClone({
+        capture: created,
+        primaryMediaPath,
+        micScratchWavPath: `/tmp/vh-scratch/${id}_mic_16k.wav`,
+        appScratchWavPath: isDual ? `/tmp/vh-scratch/${id}_app_16k.wav` : null,
+        queuedJobId: nextId("job"),
+      });
     },
   };
 

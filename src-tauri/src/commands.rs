@@ -1,14 +1,19 @@
 use chrono::Utc;
+use std::env;
+use std::path::PathBuf;
 use std::sync::Mutex;
 use tauri::State;
 use vh_core::calendar::{
     CalendarSourceConfig, UpcomingCalendarSnapshot, UpsertCalendarSourceInput,
 };
+use vh_core::export::{ExportedCaptureFiles, WorkspaceExportReport};
 use vh_core::models::{
     AppearanceState, Area, CaptureDetail, CaptureFilter, GroupedArchiveView, NewCaptureInput,
     PolishOutputSummary, TaskItem, TranscriptBlock, UpdateAppearanceInput, WorkbenchBootstrap,
     WorkspaceSummary,
 };
+use vh_core::search::SearchHit;
+use vh_core::transcript::SplitTranscriptBlocks;
 use vh_core::{ThemeWatcherHandle, VhService};
 
 pub struct AppState {
@@ -27,6 +32,27 @@ impl AppState {
 
 fn map_err(err: vh_core::VhError) -> String {
     err.to_string()
+}
+
+fn resolve_export_dir(service: &VhService, raw_dir: Option<String>) -> PathBuf {
+    let trimmed = raw_dir.unwrap_or_default().trim().to_string();
+    if trimmed.is_empty() {
+        return service.config_dir().join("exports");
+    }
+    if let Some(rest) = trimmed.strip_prefix("~/") {
+        if let Ok(home) = env::var("HOME") {
+            if !home.trim().is_empty() {
+                return PathBuf::from(home).join(rest);
+            }
+        }
+    } else if trimmed == "~" {
+        if let Ok(home) = env::var("HOME") {
+            if !home.trim().is_empty() {
+                return PathBuf::from(home);
+            }
+        }
+    }
+    PathBuf::from(trimmed)
 }
 
 #[tauri::command]
@@ -174,6 +200,120 @@ pub fn update_transcript_block_text(
     state
         .service
         .update_transcript_block_text(&block_id, &text)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn split_transcript_block(
+    state: State<'_, AppState>,
+    block_id: String,
+    char_offset: usize,
+) -> Result<SplitTranscriptBlocks, String> {
+    state
+        .service
+        .split_transcript_block(&block_id, char_offset)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn merge_transcript_blocks(
+    state: State<'_, AppState>,
+    first_block_id: String,
+    second_block_id: String,
+) -> Result<TranscriptBlock, String> {
+    state
+        .service
+        .merge_transcript_blocks(&first_block_id, &second_block_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn rename_speaker(
+    state: State<'_, AppState>,
+    capture_id: String,
+    speaker_id: String,
+    new_name: String,
+) -> Result<CaptureDetail, String> {
+    state
+        .service
+        .rename_speaker(&capture_id, &speaker_id, &new_name)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn merge_speakers(
+    state: State<'_, AppState>,
+    capture_id: String,
+    source_speaker_id: String,
+    target_speaker_id: String,
+) -> Result<CaptureDetail, String> {
+    state
+        .service
+        .merge_speakers(&capture_id, &source_speaker_id, &target_speaker_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn upsert_editor_note(
+    state: State<'_, AppState>,
+    block_id: String,
+    text: String,
+) -> Result<TranscriptBlock, String> {
+    state
+        .service
+        .upsert_editor_note(&block_id, &text)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn delete_editor_note(
+    state: State<'_, AppState>,
+    block_id: String,
+) -> Result<TranscriptBlock, String> {
+    state
+        .service
+        .delete_editor_note(&block_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn search_workspace(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<SearchHit>, String> {
+    state
+        .service
+        .search_workspace(&workspace_id, &query, limit.unwrap_or(24))
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn export_capture(
+    state: State<'_, AppState>,
+    capture_id: String,
+    dest_dir: Option<String>,
+    include_audio: bool,
+) -> Result<ExportedCaptureFiles, String> {
+    let dest = resolve_export_dir(&state.service, dest_dir);
+    state
+        .service
+        .export_capture(&capture_id, dest, include_audio)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn export_workspace(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    dest_dir: Option<String>,
+    include_audio: bool,
+) -> Result<WorkspaceExportReport, String> {
+    let dest = resolve_export_dir(&state.service, dest_dir);
+    state
+        .service
+        .export_workspace(&workspace_id, dest, include_audio)
         .map_err(map_err)
 }
 

@@ -329,6 +329,14 @@ pub struct TimelineSegment {
     pub width_pct: f64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WordAnchor {
+    pub text: String,
+    pub start_ms: i64,
+    pub end_ms: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TranscriptBlock {
@@ -340,6 +348,8 @@ pub struct TranscriptBlock {
     pub speaker_id: Option<String>,
     pub text: String,
     pub editor_note: Option<String>,
+    #[serde(default)]
+    pub words: Vec<WordAnchor>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -1,6 +1,6 @@
-import React from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { formatDurationMs } from "../lib/ipc";
-import type { CaptureDetail } from "../types";
+import type { CaptureDetail, TranscriptBlock } from "../types";
 
 export interface TranscriptSurfaceProps {
   capture: CaptureDetail;
@@ -8,6 +8,18 @@ export interface TranscriptSurfaceProps {
   speakerFilterId: string | null;
   onSeekMs: (targetMs: number) => void;
   onUpdateBlockText: (blockId: string, nextText: string) => void;
+  onSplitBlock: (blockId: string, charOffset: number) => Promise<string | null> | void;
+  onMergeBlocks: (
+    firstBlockId: string,
+    secondBlockId: string
+  ) => Promise<void> | void;
+  onRenameSpeaker: (speakerId: string, newName: string) => Promise<void> | void;
+  onMergeSpeakers: (
+    sourceSpeakerId: string,
+    targetSpeakerId: string
+  ) => Promise<void> | void;
+  onUpsertEditorNote: (blockId: string, text: string) => Promise<void> | void;
+  onDeleteEditorNote: (blockId: string) => Promise<void> | void;
 }
 
 export function TranscriptSurface({
@@ -16,7 +28,31 @@ export function TranscriptSurface({
   speakerFilterId,
   onSeekMs,
   onUpdateBlockText,
+  onSplitBlock,
+  onMergeBlocks,
+  onRenameSpeaker,
+  onMergeSpeakers,
+  onUpsertEditorNote,
+  onDeleteEditorNote,
 }: TranscriptSurfaceProps): React.ReactElement {
+  const [managingSpeakerBlockId, setManagingSpeakerBlockId] = useState<
+    string | null
+  >(null);
+  const [speakerNameDraft, setSpeakerNameDraft] = useState<string>("");
+  const [mergeTargetId, setMergeTargetId] = useState<string>("");
+
+  const [editingNoteBlockId, setEditingNoteBlockId] = useState<string | null>(
+    null
+  );
+  const [noteDraft, setNoteDraft] = useState<string>("");
+
+  const textareaRefs = useRef<Record<string, HTMLTextAreaElement | null>>({});
+
+  useEffect(() => {
+    setManagingSpeakerBlockId(null);
+    setEditingNoteBlockId(null);
+  }, [capture.id]);
+
   let activeBlockId = capture.blocks[0]?.id ?? null;
   for (const blk of capture.blocks) {
     if (currentTimeMs >= blk.startMs) {
@@ -31,38 +67,240 @@ export function TranscriptSurface({
         )
       : capture.blocks;
 
+  function openSpeakerControls(blk: TranscriptBlock): void {
+    if (!blk.speakerId) return;
+    if (managingSpeakerBlockId === blk.id) {
+      setManagingSpeakerBlockId(null);
+      return;
+    }
+    const currentSpk = capture.speakers.find((s) => s.id === blk.speakerId);
+    const otherSpks = capture.speakers.filter((s) => s.id !== blk.speakerId);
+    setManagingSpeakerBlockId(blk.id);
+    setSpeakerNameDraft(currentSpk?.name ?? "");
+    setMergeTargetId(otherSpks[0]?.id ?? "");
+  }
+
+  async function handleRenameSubmit(
+    e: React.FormEvent,
+    speakerId: string
+  ): Promise<void> {
+    e.preventDefault();
+    const trimmed = speakerNameDraft.trim();
+    if (!trimmed) return;
+    await onRenameSpeaker(speakerId, trimmed);
+    setManagingSpeakerBlockId(null);
+  }
+
+  async function handleMergeClick(sourceSpeakerId: string): Promise<void> {
+    if (!mergeTargetId || mergeTargetId === sourceSpeakerId) return;
+    await onMergeSpeakers(sourceSpeakerId, mergeTargetId);
+    setManagingSpeakerBlockId(null);
+  }
+
+  function openNoteEditor(blk: TranscriptBlock): void {
+    setEditingNoteBlockId(blk.id);
+    setNoteDraft(blk.editorNote ?? "");
+  }
+
+  async function handleSaveNote(blockId: string): Promise<void> {
+    await onUpsertEditorNote(blockId, noteDraft);
+    setEditingNoteBlockId(null);
+    setNoteDraft("");
+  }
+
+  async function handleRemoveNote(blockId: string): Promise<void> {
+    await onDeleteEditorNote(blockId);
+    if (editingNoteBlockId === blockId) {
+      setEditingNoteBlockId(null);
+      setNoteDraft("");
+    }
+  }
+
+  async function handleProseKeyDown(
+    e: React.KeyboardEvent<HTMLTextAreaElement>,
+    blk: TranscriptBlock
+  ): Promise<void> {
+    if (
+      e.key === "Enter" &&
+      !e.shiftKey &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey
+    ) {
+      const offset = e.currentTarget.selectionStart ?? 0;
+      const before = blk.text.slice(0, offset).trim();
+      const after = blk.text.slice(offset).trim();
+      if (before.length > 0 && after.length > 0) {
+        e.preventDefault();
+        const createdId = await onSplitBlock(blk.id, offset);
+        if (createdId) {
+          window.setTimeout(() => {
+            const el = textareaRefs.current[createdId];
+            if (el) {
+              el.focus();
+              el.setSelectionRange(0, 0);
+            }
+          }, 0);
+        }
+      }
+      return;
+    }
+
+    if (
+      e.key === "Backspace" &&
+      !e.shiftKey &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey &&
+      e.currentTarget.selectionStart === 0 &&
+      e.currentTarget.selectionEnd === 0
+    ) {
+      const fullIdx = capture.blocks.findIndex((b) => b.id === blk.id);
+      if (fullIdx > 0) {
+        e.preventDefault();
+        const prevBlk = capture.blocks[fullIdx - 1];
+        const joinCursor = prevBlk.text.trimEnd().length;
+        await onMergeBlocks(prevBlk.id, blk.id);
+        window.setTimeout(() => {
+          const el = textareaRefs.current[prevBlk.id];
+          if (el) {
+            el.focus();
+            const pos = Math.min(el.value.length, joinCursor);
+            el.setSelectionRange(pos, pos);
+          }
+        }, 0);
+      }
+    }
+  }
+
+  function renderEditorNoteSection(blk: TranscriptBlock): React.ReactElement | null {
+    const ts = formatDurationMs(blk.startMs);
+    if (editingNoteBlockId === blk.id) {
+      return (
+        <div
+          className="editor-note-box"
+          role="region"
+          aria-label={`Editor Note editor at ${ts}`}
+        >
+          <span className="editor-note-badge">Editor Note</span>
+          <textarea
+            className="editor-note-input"
+            rows={2}
+            aria-label={`Editor Note input at ${ts}`}
+            placeholder="Add high-priority Editor Note (kept separate from spoken Transcript)…"
+            value={noteDraft}
+            onChange={(e) => setNoteDraft(e.target.value)}
+          />
+          <div className="field-inline">
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => void handleSaveNote(blk.id)}
+            >
+              Save note
+            </button>
+            <button
+              type="button"
+              className="quiet-tab"
+              onClick={() => {
+                setEditingNoteBlockId(null);
+                setNoteDraft("");
+              }}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    if (blk.editorNote) {
+      return (
+        <aside
+          className="editor-note-box"
+          aria-label={`Editor Note at ${ts}`}
+        >
+          <div className="quiet-header-row">
+            <span className="editor-note-badge">Editor Note</span>
+            <div className="field-inline">
+              <button
+                type="button"
+                className="quiet-tab"
+                aria-label={`Edit Editor Note at ${ts}`}
+                onClick={() => openNoteEditor(blk)}
+              >
+                Edit note
+              </button>
+              <button
+                type="button"
+                className="quiet-tab"
+                aria-label={`Remove Editor Note at ${ts}`}
+                onClick={() => void handleRemoveNote(blk.id)}
+              >
+                Remove note
+              </button>
+            </div>
+          </div>
+          <p className="editor-note-text">{blk.editorNote}</p>
+        </aside>
+      );
+    }
+
+    return null;
+  }
+
   if (capture.captureKind === "Capture-Single") {
     return (
       <div
         className="transcript-single"
         aria-label="Continuous Capture-Single Transcript"
       >
-        {visibleBlocks.map((blk) => (
-          <article
-            key={blk.id}
-            className={`single-paragraph${
-              activeBlockId === blk.id ? " is-current" : ""
-            }`}
-          >
-            <button
-              type="button"
-              className="ts-btn mono"
-              aria-label={`Jump to ${formatDurationMs(blk.startMs)}`}
-              onClick={() => onSeekMs(blk.startMs)}
+        {visibleBlocks.map((blk) => {
+          const ts = formatDurationMs(blk.startMs);
+          return (
+            <article
+              key={blk.id}
+              className={`single-paragraph${
+                activeBlockId === blk.id ? " is-current" : ""
+              }`}
             >
-              {formatDurationMs(blk.startMs)}
-            </button>
-            <textarea
-              className="block-prose"
-              rows={Math.max(2, Math.ceil(blk.text.length / 68))}
-              aria-label={`Transcript paragraph at ${formatDurationMs(
-                blk.startMs
-              )}`}
-              value={blk.text}
-              onChange={(e) => onUpdateBlockText(blk.id, e.target.value)}
-            />
-          </article>
-        ))}
+              <div className="field-stack">
+                <button
+                  type="button"
+                  className="ts-btn mono"
+                  aria-label={`Jump to ${ts}`}
+                  onClick={() => onSeekMs(blk.startMs)}
+                >
+                  {ts}
+                </button>
+                {!blk.editorNote && editingNoteBlockId !== blk.id && (
+                  <button
+                    type="button"
+                    className="quiet-tab"
+                    aria-label={`Add Editor Note at ${ts}`}
+                    onClick={() => openNoteEditor(blk)}
+                  >
+                    + Note
+                  </button>
+                )}
+              </div>
+              <div className="single-prose-stack">
+                <textarea
+                  ref={(el) => {
+                    textareaRefs.current[blk.id] = el;
+                  }}
+                  className="block-prose"
+                  rows={Math.max(2, Math.ceil(blk.text.length / 68))}
+                  aria-label={`Transcript paragraph at ${ts}`}
+                  value={blk.text}
+                  onChange={(e) => onUpdateBlockText(blk.id, e.target.value)}
+                  onKeyDown={(e) => void handleProseKeyDown(e, blk)}
+                />
+                {renderEditorNoteSection(blk)}
+              </div>
+            </article>
+          );
+        })}
       </div>
     );
   }
@@ -76,9 +314,17 @@ export function TranscriptSurface({
         const speaker = capture.speakers.find(
           (s) => s.id === blk.speakerId
         ) ?? {
+          id: "",
           name: "You (Mic)",
           colorVar: "--spk-1",
         };
+        const ts = formatDurationMs(blk.startMs);
+        const otherSpeakers = capture.speakers.filter(
+          (s) => s.id !== blk.speakerId
+        );
+        const isManagingSpeaker =
+          Boolean(blk.speakerId) && managingSpeakerBlockId === blk.id;
+
         return (
           <article
             key={blk.id}
@@ -87,31 +333,118 @@ export function TranscriptSurface({
             }`}
           >
             <div className="block-header">
-              <span className="speaker-label">
-                <span
-                  className="spk-dot"
-                  style={{ background: `var(${speaker.colorVar})` }}
-                />
-                <span>{speaker.name}</span>
-              </span>
-              <button
-                type="button"
-                className="ts-btn mono"
-                aria-label={`Jump to ${formatDurationMs(blk.startMs)}`}
-                onClick={() => onSeekMs(blk.startMs)}
-              >
-                {formatDurationMs(blk.startMs)}
-              </button>
+              <div className="field-inline">
+                <span className="speaker-label">
+                  <span
+                    className="spk-dot"
+                    style={{ background: `var(${speaker.colorVar})` }}
+                  />
+                  <span>{speaker.name}</span>
+                </span>
+                {blk.speakerId && (
+                  <button
+                    type="button"
+                    className="quiet-tab"
+                    aria-expanded={isManagingSpeaker}
+                    aria-label={`Manage speaker ${speaker.name} at ${ts}`}
+                    onClick={() => openSpeakerControls(blk)}
+                  >
+                    Speaker
+                  </button>
+                )}
+              </div>
+
+              <div className="field-inline">
+                {!blk.editorNote && editingNoteBlockId !== blk.id && (
+                  <button
+                    type="button"
+                    className="quiet-tab"
+                    aria-label={`Add Editor Note at ${ts}`}
+                    onClick={() => openNoteEditor(blk)}
+                  >
+                    + Note
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="ts-btn mono"
+                  aria-label={`Jump to ${ts}`}
+                  onClick={() => onSeekMs(blk.startMs)}
+                >
+                  {ts}
+                </button>
+              </div>
             </div>
+
+            {isManagingSpeaker && blk.speakerId && (
+              <div
+                className="speaker-manage-bar"
+                role="group"
+                aria-label={`Speaker controls for ${speaker.name}`}
+              >
+                <form
+                  className="field-inline"
+                  onSubmit={(e) => void handleRenameSubmit(e, blk.speakerId!)}
+                >
+                  <label className="sr-only" htmlFor={`spk-rename-${blk.id}`}>
+                    New speaker name
+                  </label>
+                  <input
+                    id={`spk-rename-${blk.id}`}
+                    className="text-input"
+                    type="text"
+                    aria-label="New speaker name"
+                    value={speakerNameDraft}
+                    onChange={(e) => setSpeakerNameDraft(e.target.value)}
+                  />
+                  <button type="submit" className="btn">
+                    Rename speaker
+                  </button>
+                </form>
+
+                {otherSpeakers.length > 0 && (
+                  <div className="field-inline">
+                    <label className="sr-only" htmlFor={`spk-merge-${blk.id}`}>
+                      Merge into speaker
+                    </label>
+                    <select
+                      id={`spk-merge-${blk.id}`}
+                      className="select-control"
+                      aria-label="Merge into speaker"
+                      value={mergeTargetId}
+                      onChange={(e) => setMergeTargetId(e.target.value)}
+                    >
+                      {otherSpeakers.map((other) => (
+                        <option key={other.id} value={other.id}>
+                          {other.name}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => void handleMergeClick(blk.speakerId!)}
+                    >
+                      Merge speaker
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
             <textarea
+              ref={(el) => {
+                textareaRefs.current[blk.id] = el;
+              }}
               className="block-prose"
               rows={Math.max(2, Math.ceil(blk.text.length / 68))}
-              aria-label={`Spoken turn by ${speaker.name} at ${formatDurationMs(
-                blk.startMs
-              )}`}
+              aria-label={`Spoken turn by ${speaker.name} at ${ts}`}
               value={blk.text}
               onChange={(e) => onUpdateBlockText(blk.id, e.target.value)}
+              onKeyDown={(e) => void handleProseKeyDown(e, blk)}
             />
+
+            {renderEditorNoteSection(blk)}
           </article>
         );
       })}

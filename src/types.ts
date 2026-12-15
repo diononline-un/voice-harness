@@ -81,6 +81,12 @@ export interface TimelineSegment {
   widthPct: number;
 }
 
+export interface WordAnchor {
+  text: string;
+  startMs: number;
+  endMs: number;
+}
+
 export interface TranscriptBlock {
   id: string;
   captureId: string;
@@ -90,6 +96,51 @@ export interface TranscriptBlock {
   speakerId: string | null;
   text: string;
   editorNote: string | null;
+  words?: WordAnchor[];
+}
+
+export interface SplitTranscriptBlocks {
+  first: TranscriptBlock;
+  second: TranscriptBlock;
+}
+
+export type SearchEntityKind =
+  | "capture"
+  | "block"
+  | "editor_note"
+  | "polish_output"
+  | "tag"
+  | "speaker";
+
+export interface SearchHit {
+  entityKind: SearchEntityKind;
+  entityId: string;
+  captureId: string;
+  captureTitle: string;
+  area: Area;
+  subArea: string | null;
+  snippet: string;
+  startMs: number;
+  jumpMs: number;
+  rank: number;
+}
+
+export interface ExportedCaptureFiles {
+  captureId: string;
+  title: string;
+  slug: string;
+  markdownPath: string;
+  metaJsonPath: string;
+  audioPath: string | null;
+  markdownPreview: string;
+}
+
+export interface WorkspaceExportReport {
+  workspaceId: string;
+  workspaceName: string;
+  destDir: string;
+  workspaceIndexPath: string;
+  captures: ExportedCaptureFiles[];
 }
 
 export interface PolishProfileSummary {

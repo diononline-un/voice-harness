@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
@@ -15,12 +15,14 @@ use crate::models::{
     SuggestedDestination, TaskItem, TelemetrySnapshot, ThemeKey, TimelineSegment, TranscriptBlock,
     UpdateAppearanceInput, WorkbenchBootstrap, WorkspaceSummary,
 };
+use crate::search::{ensure_fts_triggers, rebuild_capture_fts, search_capture_ids_fts_and_like};
 use crate::seed;
 use crate::theme::{
     ensure_theme_css_file, read_theme_css, theme_css_path, watch_theme_css, write_theme_css,
     ThemeWatcherHandle,
 };
 use crate::traits::SecretStore;
+use crate::transcript::{interpolate_word_anchors, parse_or_interpolate_words};
 
 #[derive(Clone)]
 pub struct VhService {
@@ -48,6 +50,7 @@ impl VhService {
              PRAGMA busy_timeout = 5000;",
         )?;
         conn.execute_batch(include_str!("schema.sql"))?;
+        ensure_fts_triggers(&conn)?;
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -318,9 +321,11 @@ impl VhService {
                 } else {
                     None
                 };
+                let words = interpolate_word_anchors(&blk.text, blk.start_ms, blk.end_ms);
+                let words_json = serde_json::to_string(&words)?;
                 tx.execute(
-                    "INSERT INTO transcript_blocks (id, capture_id, seq, start_ms, end_ms, speaker_id, text)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    "INSERT INTO transcript_blocks (id, capture_id, seq, start_ms, end_ms, speaker_id, text, words_json)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                     params![
                         blk_id,
                         id,
@@ -329,6 +334,7 @@ impl VhService {
                         blk.end_ms,
                         speaker_id,
                         blk.text,
+                        words_json,
                     ],
                 )?;
             }
@@ -356,7 +362,7 @@ impl VhService {
         self.load_capture_detail_in_conn(&conn, capture_id, now)
     }
 
-    fn load_capture_detail_in_conn(
+    pub(crate) fn load_capture_detail_in_conn(
         &self,
         conn: &Connection,
         capture_id: &str,
@@ -417,9 +423,9 @@ impl VhService {
 
         let tags = load_capture_tags(conn, capture_id)?;
 
-        // Blocks + optional Editor Notes
+        // Blocks + optional Editor Notes + word anchors
         let mut blk_stmt = conn.prepare(
-            "SELECT b.id, b.capture_id, b.seq, b.start_ms, b.end_ms, b.speaker_id, b.text, n.text
+            "SELECT b.id, b.capture_id, b.seq, b.start_ms, b.end_ms, b.speaker_id, b.text, n.text, b.words_json
              FROM transcript_blocks b
              LEFT JOIN editor_notes n ON n.block_id = b.id
              WHERE b.capture_id = ?1
@@ -427,19 +433,26 @@ impl VhService {
         )?;
         let blocks: Vec<TranscriptBlock> = blk_stmt
             .query_map(params![capture_id], |r| {
+                let start_ms: i64 = r.get(3)?;
+                let end_ms: i64 = r.get(4)?;
+                let text: String = r.get(6)?;
+                let words_json: Option<String> = r.get(8)?;
+                let words =
+                    parse_or_interpolate_words(words_json.as_deref(), &text, start_ms, end_ms);
                 Ok(TranscriptBlock {
                     id: r.get(0)?,
                     capture_id: r.get(1)?,
                     seq: r.get(2)?,
-                    start_ms: r.get(3)?,
-                    end_ms: r.get(4)?,
+                    start_ms,
+                    end_ms,
                     speaker_id: if capture_kind == CaptureKind::CaptureMeeting {
                         r.get(5)?
                     } else {
                         None
                     },
-                    text: r.get(6)?,
+                    text,
                     editor_note: r.get(7)?,
+                    words,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -835,51 +848,9 @@ impl VhService {
     }
 
     // ========================================================================
-    // Transcript Editing, Polish Profiles, Tasks & Telemetry
+    // Polish Profiles, Tasks & Telemetry
+    // (Transcript editing, speaker ops & Editor Notes live in transcript.rs)
     // ========================================================================
-
-    pub fn update_transcript_block_text(
-        &self,
-        block_id: &str,
-        new_text: &str,
-    ) -> VhResult<TranscriptBlock> {
-        let conn = self.lock_conn()?;
-        let capture_id: String = conn
-            .query_row(
-                "SELECT capture_id FROM transcript_blocks WHERE id = ?1",
-                params![block_id],
-                |r| r.get(0),
-            )
-            .optional()?
-            .ok_or_else(|| VhError::NotFound(format!("Block '{block_id}' not found")))?;
-
-        conn.execute(
-            "UPDATE transcript_blocks SET text = ?1 WHERE id = ?2",
-            params![new_text, block_id],
-        )?;
-        rebuild_capture_fts(&conn, &capture_id)?;
-
-        let blk = conn.query_row(
-            "SELECT b.id, b.capture_id, b.seq, b.start_ms, b.end_ms, b.speaker_id, b.text, n.text
-             FROM transcript_blocks b
-             LEFT JOIN editor_notes n ON n.block_id = b.id
-             WHERE b.id = ?1",
-            params![block_id],
-            |r| {
-                Ok(TranscriptBlock {
-                    id: r.get(0)?,
-                    capture_id: r.get(1)?,
-                    seq: r.get(2)?,
-                    start_ms: r.get(3)?,
-                    end_ms: r.get(4)?,
-                    speaker_id: r.get(5)?,
-                    text: r.get(6)?,
-                    editor_note: r.get(7)?,
-                })
-            },
-        )?;
-        Ok(blk)
-    }
 
     pub fn ensure_builtin_profiles(&self, now: DateTime<Utc>) -> VhResult<()> {
         let conn = self.lock_conn()?;
@@ -1498,7 +1469,7 @@ fn attach_tag_in_conn(
     Ok(())
 }
 
-fn load_capture_tags(conn: &Connection, capture_id: &str) -> VhResult<Vec<String>> {
+pub(crate) fn load_capture_tags(conn: &Connection, capture_id: &str) -> VhResult<Vec<String>> {
     let mut stmt = conn.prepare(
         "SELECT t.name
          FROM tags t
@@ -1656,134 +1627,4 @@ fn compute_meeting_speakers_and_timeline(
     }
 
     Ok((speakers, timeline_segments))
-}
-
-fn rebuild_capture_fts(conn: &Connection, capture_id: &str) -> VhResult<()> {
-    conn.execute(
-        "DELETE FROM archive_fts WHERE capture_id = ?1",
-        params![capture_id],
-    )?;
-
-    let Some((workspace_id, title)): Option<(String, String)> = conn
-        .query_row(
-            "SELECT workspace_id, title FROM captures WHERE id = ?1",
-            params![capture_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?
-    else {
-        return Ok(());
-    };
-
-    let tags_joined = load_capture_tags(conn, capture_id)?.join(" ");
-
-    conn.execute(
-        "INSERT INTO archive_fts (entity_kind, entity_id, capture_id, workspace_id, start_ms, title, body, tags, speaker_name)
-         VALUES ('capture', ?1, ?1, ?2, 0, ?3, '', ?4, '')",
-        params![capture_id, workspace_id, title, tags_joined],
-    )?;
-
-    let mut blk_stmt = conn.prepare(
-        "SELECT b.id, b.start_ms, b.text, COALESCE(s.name, '')
-         FROM transcript_blocks b
-         LEFT JOIN speakers s ON s.id = b.speaker_id
-         WHERE b.capture_id = ?1",
-    )?;
-    let blk_rows: Vec<(String, i64, String, String)> = blk_stmt
-        .query_map(params![capture_id], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    for (bid, start_ms, text, spk_name) in blk_rows {
-        conn.execute(
-            "INSERT INTO archive_fts (entity_kind, entity_id, capture_id, workspace_id, start_ms, title, body, tags, speaker_name)
-             VALUES ('block', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![bid, capture_id, workspace_id, start_ms, title, text, tags_joined, spk_name],
-        )?;
-    }
-
-    let mut note_stmt = conn.prepare(
-        "SELECT n.block_id, COALESCE(b.start_ms, 0), n.text
-         FROM editor_notes n
-         LEFT JOIN transcript_blocks b ON b.id = n.block_id
-         WHERE n.capture_id = ?1",
-    )?;
-    let note_rows: Vec<(String, i64, String)> = note_stmt
-        .query_map(params![capture_id], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    for (nid, start_ms, text) in note_rows {
-        conn.execute(
-            "INSERT INTO archive_fts (entity_kind, entity_id, capture_id, workspace_id, start_ms, title, body, tags, speaker_name)
-             VALUES ('editor_note', ?1, ?2, ?3, ?4, ?5, ?6, ?7, '')",
-            params![nid, capture_id, workspace_id, start_ms, title, text, tags_joined],
-        )?;
-    }
-
-    let mut po_stmt = conn.prepare(
-        "SELECT id, profile_name, summary, content_md FROM polish_outputs WHERE capture_id = ?1",
-    )?;
-    let po_rows: Vec<(String, String, String, String)> = po_stmt
-        .query_map(params![capture_id], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    for (pid, prof_name, summary, content_md) in po_rows {
-        let combined = format!("{summary}\n{content_md}");
-        conn.execute(
-            "INSERT INTO archive_fts (entity_kind, entity_id, capture_id, workspace_id, start_ms, title, body, tags, speaker_name)
-             VALUES ('polish_output', ?1, ?2, ?3, 0, ?4, ?5, ?6, '')",
-            params![pid, capture_id, workspace_id, prof_name, combined, tags_joined],
-        )?;
-    }
-
-    Ok(())
-}
-
-fn search_capture_ids_fts_and_like(
-    conn: &Connection,
-    workspace_id: &str,
-    raw_query: &str,
-) -> VhResult<HashSet<String>> {
-    let mut matched = HashSet::new();
-
-    // Build safe FTS5 token prefix expression from alphanumeric terms
-    let tokens: Vec<String> = raw_query
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|tok| !tok.is_empty())
-        .map(|tok| format!("\"{}\"*", tok.replace('"', "")))
-        .collect();
-
-    if !tokens.is_empty() {
-        let fts_expr = tokens.join(" AND ");
-        let mut stmt = conn.prepare(
-            "SELECT DISTINCT capture_id
-             FROM archive_fts
-             WHERE workspace_id = ?1 AND archive_fts MATCH ?2",
-        )?;
-        if let Ok(rows) = stmt.query_map(params![workspace_id, fts_expr], |r| r.get::<_, String>(0))
-        {
-            for id in rows.flatten() {
-                matched.insert(id);
-            }
-        };
-    }
-
-    // Substring fallback for punctuation-heavy queries (e.g. #e1-spec, Q8_0)
-    let like_pat = format!("%{}%", raw_query.trim_start_matches('#').to_lowercase());
-    let mut fallback_stmt = conn.prepare(
-        "SELECT DISTINCT capture_id
-         FROM archive_fts
-         WHERE workspace_id = ?1
-           AND (LOWER(title) LIKE ?2 OR LOWER(body) LIKE ?2 OR LOWER(tags) LIKE ?2 OR LOWER(speaker_name) LIKE ?2)",
-    )?;
-    for id in fallback_stmt
-        .query_map(params![workspace_id, like_pat], |r| r.get::<_, String>(0))?
-        .flatten()
-    {
-        matched.insert(id);
-    }
-
-    Ok(matched)
 }

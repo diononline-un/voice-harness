@@ -6,6 +6,7 @@ use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
+use crate::calendar::EnvOrMemorySecretStore;
 use crate::error::{VhError, VhResult};
 use crate::models::{
     AccentKey, AppearanceState, Area, CaptureDetail, CaptureFilter, CaptureKind, CaptureSummary,
@@ -19,11 +20,13 @@ use crate::theme::{
     ensure_theme_css_file, read_theme_css, theme_css_path, watch_theme_css, write_theme_css,
     ThemeWatcherHandle,
 };
+use crate::traits::SecretStore;
 
 #[derive(Clone)]
 pub struct VhService {
     conn: Arc<Mutex<Connection>>,
     config_dir: PathBuf,
+    secret_store: Arc<dyn SecretStore>,
 }
 
 impl VhService {
@@ -49,14 +52,24 @@ impl VhService {
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             config_dir,
+            secret_store: Arc::new(EnvOrMemorySecretStore::new()),
         })
+    }
+
+    pub fn with_secret_store(mut self, secret_store: Arc<dyn SecretStore>) -> Self {
+        self.secret_store = secret_store;
+        self
+    }
+
+    pub fn secret_store(&self) -> &Arc<dyn SecretStore> {
+        &self.secret_store
     }
 
     pub fn config_dir(&self) -> &Path {
         &self.config_dir
     }
 
-    fn lock_conn(&self) -> VhResult<std::sync::MutexGuard<'_, Connection>> {
+    pub(crate) fn lock_conn(&self) -> VhResult<std::sync::MutexGuard<'_, Connection>> {
         self.conn
             .lock()
             .map_err(|_| VhError::Concurrency("SQLite connection mutex poisoned".into()))

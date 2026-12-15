@@ -10,11 +10,12 @@ import type {
   CaptureDetail,
   CompanionEngineState,
   GroupedArchiveView,
-  HorizonEvent,
   PolishProfileSummary,
   PrimaryBucket,
   TaskItem,
   TelemetrySnapshot,
+  UpcomingCalendarEvent,
+  UpcomingCalendarSnapshot,
   UpdateAppearanceInput,
   WorkspaceSummary,
 } from "./types";
@@ -83,7 +84,18 @@ export function App({
     []
   );
   const [workspaceOpenTasks, setWorkspaceOpenTasks] = useState<TaskItem[]>([]);
-  const [horizonEvents, setHorizonEvents] = useState<HorizonEvent[]>([]);
+  const [upcomingCalendar, setUpcomingCalendar] =
+    useState<UpcomingCalendarSnapshot>({
+      workspaceId: "",
+      events: [],
+      sources: [],
+      hasMatonApiKey: false,
+      syncState: "unconfigured",
+      statusNotice: null,
+      lastSyncedAt: null,
+    });
+  const [isCalendarRefreshing, setIsCalendarRefreshing] =
+    useState<boolean>(false);
   const [telemetry, setTelemetry] =
     useState<TelemetrySnapshot>(DEFAULT_TELEMETRY);
 
@@ -112,9 +124,19 @@ export function App({
       setActiveCapture(boot.activeCapture);
       setPolishProfiles(boot.polishProfiles);
       setWorkspaceOpenTasks(boot.workspaceOpenTasks);
-      setHorizonEvents(boot.horizonEvents);
       setTelemetry(boot.telemetry);
       setCurrentTimeMs(boot.activeCapture?.blocks[0]?.startMs ?? 0);
+
+      void client
+        .listUpcomingCalendar(boot.activeWorkspaceId, false)
+        .then((snap) => {
+          if (!cancelled) {
+            setUpcomingCalendar(snap);
+          }
+        })
+        .catch(() => {
+          // Non-blocking offline-first startup: never throw intrusive modals
+        });
     });
 
     let unlisten: (() => void) | null = null;
@@ -215,6 +237,10 @@ export function App({
     setWorkspaceOpenTasks(boot.workspaceOpenTasks);
     setTelemetry(boot.telemetry);
     setCurrentTimeMs(boot.activeCapture?.blocks[0]?.startMs ?? 0);
+    void client
+      .listUpcomingCalendar(boot.activeWorkspaceId, false)
+      .then((snap) => setUpcomingCalendar(snap))
+      .catch(() => {});
   }
 
   async function handleCreateWorkspace(name: string): Promise<void> {
@@ -444,6 +470,91 @@ export function App({
     setTelemetry((prev) => ({ ...prev, activeModel: detail.asrModel }));
   }
 
+  async function handleRefreshCalendar(forceRefresh = true): Promise<void> {
+    if (!activeWorkspaceId) return;
+    setIsCalendarRefreshing(true);
+    try {
+      const snap = await client.listUpcomingCalendar(
+        activeWorkspaceId,
+        forceRefresh
+      );
+      setUpcomingCalendar(snap);
+    } catch {
+      setUpcomingCalendar((prev) => ({
+        ...prev,
+        syncState: "offlineCached",
+        statusNotice:
+          prev.events.length > 0
+            ? "Offline · showing cached schedule"
+            : "Calendar unreachable · working offline",
+      }));
+    } finally {
+      setIsCalendarRefreshing(false);
+    }
+  }
+
+  async function handleSaveMatonKey(apiKey: string): Promise<void> {
+    if (!activeWorkspaceId) return;
+    await client.setMatonApiKey(apiKey);
+    await client.upsertCalendarSource({
+      workspaceId: activeWorkspaceId,
+      provider: "maton_google",
+      enabled: true,
+    });
+    await handleRefreshCalendar(true);
+  }
+
+  async function handleClearMatonKey(): Promise<void> {
+    if (!activeWorkspaceId) return;
+    await client.clearMatonApiKey();
+    await handleRefreshCalendar(true);
+  }
+
+  async function handleAddIcsSource(
+    provider: "ics_file" | "ics_url",
+    endpointOrPath: string
+  ): Promise<void> {
+    if (!activeWorkspaceId) return;
+    await client.upsertCalendarSource({
+      workspaceId: activeWorkspaceId,
+      provider,
+      endpointOrPath,
+      enabled: true,
+    });
+    await handleRefreshCalendar(true);
+  }
+
+  async function handleRemoveCalendarSource(sourceId: string): Promise<void> {
+    if (!activeWorkspaceId) return;
+    await client.removeCalendarSource(sourceId);
+    await handleRefreshCalendar(false);
+  }
+
+  async function handleSelectCalendarEvent(
+    event: UpcomingCalendarEvent
+  ): Promise<void> {
+    if (!activeWorkspaceId) return;
+    const created = await client.prepareCaptureFromEvent(
+      activeWorkspaceId,
+      event.id,
+      event.suggestedSubArea
+    );
+    setActiveBucket("Meetings");
+    setActiveSubArea("All");
+    setActiveTag(null);
+    setSearchQuery("");
+    setIsPlaying(false);
+    await refreshArchive(
+      activeWorkspaceId,
+      "Meetings",
+      "All",
+      null,
+      "",
+      created.id
+    );
+    setCurrentTimeMs(0);
+  }
+
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent): void {
       const target = e.target as HTMLElement | null;
@@ -533,10 +644,18 @@ export function App({
           />
 
           <RightHorizonPane
-            horizonEvents={horizonEvents}
+            upcomingCalendar={upcomingCalendar}
+            isCalendarRefreshing={isCalendarRefreshing}
+            onRefreshCalendar={() => void handleRefreshCalendar(true)}
+            onSaveMatonKey={(key) => handleSaveMatonKey(key)}
+            onClearMatonKey={() => handleClearMatonKey()}
+            onAddIcsSource={(prov, target) => handleAddIcsSource(prov, target)}
+            onRemoveCalendarSource={(srcId) =>
+              handleRemoveCalendarSource(srcId)
+            }
+            onSelectCalendarEvent={(ev) => handleSelectCalendarEvent(ev)}
             activeCapture={activeCapture}
             workspaceOpenTasks={workspaceOpenTasks}
-            onRecordLiveEvent={() => void handleRecordQuickCapture()}
             onToggleTask={(tid, done) => void handleToggleTask(tid, done)}
             onSeekCurrentCaptureMs={(ms) => setCurrentTimeMs(ms)}
             onJumpToCaptureMs={(cid, ms) => void handleJumpToCaptureMs(cid, ms)}

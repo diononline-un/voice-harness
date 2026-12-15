@@ -6,12 +6,17 @@ license.workspace = true
 rust-version.workspace = true
 description = "Core SQLite archive, domain models, theme canvas watcher, and boundary traits for Voice Harness"
 
+[features]
+default = ["pipewire-linux"]
+pipewire-linux = ["dep:pipewire"]
+
 [dependencies]
 async-trait.workspace = true
 chrono.workspace = true
 getrandom.workspace = true
 libc.workspace = true
 notify.workspace = true
+opusic-sys.workspace = true
 rubato.workspace = true
 rusqlite.workspace = true
 reqwest.workspace = true
@@ -23,6 +28,9 @@ symphonia-adapter-libopus.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 uuid.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+pipewire = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

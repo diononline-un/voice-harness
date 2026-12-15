@@ -6,6 +6,7 @@ use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
+use crate::capture::RecordingOrchestrator;
 use crate::error::{VhError, VhResult};
 use crate::models::{
     AccentKey, AppearanceState, Area, CaptureDetail, CaptureFilter, CaptureKind, CaptureSummary,
@@ -14,13 +15,15 @@ use crate::models::{
     SuggestedDestination, TaskItem, TelemetrySnapshot, ThemeKey, TimelineSegment, TranscriptBlock,
     UpdateAppearanceInput, WorkbenchBootstrap, WorkspaceSummary,
 };
+use crate::pipewire_linux::default_platform_capture_source;
 pub(crate) use crate::search::{ensure_fts_triggers, rebuild_capture_fts, search_capture_ids_fts_and_like};
 use crate::seed;
+use crate::source_rules::seed_default_source_rules_in_conn;
 use crate::theme::{
     ensure_theme_css_file, read_theme_css, theme_css_path, watch_theme_css, write_theme_css,
     ThemeWatcherHandle,
 };
-use crate::traits::SecretStore;
+use crate::traits::{AudioCaptureSource, SecretStore};
 use crate::transcript::{interpolate_word_anchors, parse_or_interpolate_words};
 use crate::transcription::TranscriptionRuntimeState;
 
@@ -32,6 +35,8 @@ pub struct VhService {
     scratch_dir: PathBuf,
     secret_store: Arc<dyn SecretStore>,
     pub(crate) transcription_runtime: Arc<TranscriptionRuntimeState>,
+    capture_source: Arc<dyn AudioCaptureSource>,
+    recording_orchestrator: Arc<RecordingOrchestrator>,
 }
 
 impl VhService {
@@ -69,6 +74,8 @@ impl VhService {
             scratch_dir,
             secret_store: Arc::new(crate::secrets::SystemSecretStore::new()),
             transcription_runtime: Arc::new(TranscriptionRuntimeState::default()),
+            capture_source: default_platform_capture_source(),
+            recording_orchestrator: Arc::new(RecordingOrchestrator::new()),
         })
     }
 
@@ -77,8 +84,21 @@ impl VhService {
         self
     }
 
+    pub fn with_capture_source(mut self, capture_source: Arc<dyn AudioCaptureSource>) -> Self {
+        self.capture_source = capture_source;
+        self
+    }
+
     pub fn secret_store(&self) -> &Arc<dyn SecretStore> {
         &self.secret_store
+    }
+
+    pub fn capture_source(&self) -> &Arc<dyn AudioCaptureSource> {
+        &self.capture_source
+    }
+
+    pub(crate) fn recording_orchestrator(&self) -> &Arc<RecordingOrchestrator> {
+        &self.recording_orchestrator
     }
 
     pub fn config_dir(&self) -> &Path {
@@ -132,6 +152,9 @@ impl VhService {
                 params![id, area, retain_days, created_at],
             )?;
         }
+
+        // Seed default toggleable PipeWire Source Rules for this Workspace
+        seed_default_source_rules_in_conn(&conn, &id, &created_at)?;
 
         // If no active workspace is selected yet, set this workspace active
         let current_active: Option<String> = conn

@@ -242,6 +242,7 @@ struct PersistedTranscriptionSettings {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct StoredJobPayload {
+    #[serde(default)]
     selection: TranscriptionTargetSelection,
     mic_scratch_wav_path: PathBuf,
     app_scratch_wav_path: Option<PathBuf>,
@@ -834,7 +835,7 @@ impl VhService {
                     j.updated_at
              FROM jobs j
              LEFT JOIN captures c ON c.id = j.capture_id
-             WHERE j.job_kind = ?1
+             WHERE j.job_kind IN (?1, 'transcribe_capture')
                AND (?2 IS NULL OR j.workspace_id = ?2)
              ORDER BY j.created_at DESC, j.rowid DESC",
         )?;
@@ -911,7 +912,7 @@ impl VhService {
                 .query_row(
                     "SELECT id, workspace_id, capture_id, payload_json
                      FROM jobs
-                     WHERE job_kind = ?1 AND status = 'queued'
+                     WHERE job_kind IN (?1, 'transcribe_capture') AND status = 'queued'
                      ORDER BY priority DESC, created_at ASC, rowid ASC
                      LIMIT 1",
                     params![TRANSCRIPTION_JOB_KIND],

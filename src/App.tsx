@@ -26,14 +26,18 @@ import type {
   ManualCleanupMode,
   PolishProfileSummary,
   PrimaryBucket,
+  RecordingSessionStatus,
+  RecordingSetupProposal,
   RetentionSweepReport,
   SearchHit,
+  StartRecordingRequest,
   TaskItem,
   TelemetrySnapshot,
   UpcomingCalendarEvent,
   UpcomingCalendarSnapshot,
   UpdateAppearanceInput,
   UpdatePolishProfileInput,
+  UpsertSourceRuleInput,
   WorkspaceSummary,
 } from "./types";
 
@@ -80,6 +84,21 @@ const DEFAULT_TELEMETRY: TelemetrySnapshot = {
   pendingMemoryCards: 0,
 };
 
+const DEFAULT_RECORDING_STATUS: RecordingSessionStatus = {
+  state: "idle",
+  sessionId: null,
+  workspaceId: null,
+  title: null,
+  elapsedMs: 0,
+  micLevel: 0,
+  appLevel: 0,
+  captureKind: "Capture-Single",
+  selectedStreams: [],
+  targetArea: "Unsorted",
+  targetSubArea: null,
+  matchedRuleLabel: null,
+};
+
 export function App({
   client = vhIpc,
   pendingMemoryCardsOverride,
@@ -123,7 +142,12 @@ export function App({
 
   const [currentTimeMs, setCurrentTimeMs] = useState<number>(94_000);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
-  const [isRecording, setIsRecording] = useState<boolean>(false);
+  const [showRecordingPopover, setShowRecordingPopover] =
+    useState<boolean>(false);
+  const [recordingProposal, setRecordingProposal] =
+    useState<RecordingSetupProposal | null>(null);
+  const [recordingStatus, setRecordingStatus] =
+    useState<RecordingSessionStatus>(DEFAULT_RECORDING_STATUS);
   const [isPolishing, setIsPolishing] = useState<boolean>(false);
   const [polishError, setPolishError] = useState<string | null>(null);
   const [llmSettings, setLlmSettings] = useState<LlmSettingsSnapshot | null>(
@@ -181,6 +205,13 @@ export function App({
         .listLlmProviders()
         .then((snap) => {
           if (!cancelled) setLlmSettings(snap);
+        })
+        .catch(() => {});
+
+      void client
+        .getRecordingStatus()
+        .then((status) => {
+          if (!cancelled) setRecordingStatus(status);
         })
         .catch(() => {});
     });
@@ -404,27 +435,129 @@ export function App({
     setTelemetry((prev) => ({ ...prev, activeModel: detail.asrModel }));
   }
 
-  const handleRecordQuickCapture = useCallback(async () => {
-    if (!activeWorkspaceId) return;
-    setIsRecording(true);
-    try {
-      const created = await client.createQuickUnsortedNote(activeWorkspaceId);
-      setActiveBucket("Unsorted");
-      setActiveSubArea("All");
-      setActiveTag(null);
-      await refreshArchive(
-        activeWorkspaceId,
-        "Unsorted",
-        "All",
-        null,
-        "",
-        created.id
-      );
-      setCurrentTimeMs(0);
-    } finally {
-      setIsRecording(false);
+  const refreshRecordingProposal = useCallback(
+    async (wsId?: string): Promise<void> => {
+      const targetWs = wsId ?? activeWorkspaceId;
+      if (!targetWs) return;
+      const proposal = await client.inspectRecordingSetup(targetWs);
+      setRecordingProposal(proposal);
+    },
+    [activeWorkspaceId, client]
+  );
+
+  useEffect(() => {
+    if (recordingStatus.state !== "recording") return;
+    let cancelled = false;
+    const timer = window.setInterval(() => {
+      void client
+        .getRecordingStatus()
+        .then((next) => {
+          if (!cancelled) setRecordingStatus(next);
+        })
+        .catch(() => {});
+    }, 250);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [client, recordingStatus.state]);
+
+  const handleToggleRecordPopover = useCallback(async () => {
+    if (!activeWorkspaceId || recordingStatus.state !== "idle") return;
+    if (showRecordingPopover) {
+      setShowRecordingPopover(false);
+      return;
     }
-  }, [activeWorkspaceId, client, refreshArchive]);
+    setShowRecordingPopover(true);
+    await refreshRecordingProposal(activeWorkspaceId);
+  }, [
+    activeWorkspaceId,
+    recordingStatus.state,
+    refreshRecordingProposal,
+    showRecordingPopover,
+  ]);
+
+  const handleStartRecording = useCallback(
+    async (request: StartRecordingRequest): Promise<void> => {
+      const status = await client.startRecordingSession(request);
+      setRecordingStatus(status);
+      setShowRecordingPopover(false);
+    },
+    [client]
+  );
+
+  const handlePauseRecording = useCallback(async (): Promise<void> => {
+    const status = await client.pauseRecordingSession();
+    setRecordingStatus(status);
+  }, [client]);
+
+  const handleResumeRecording = useCallback(async (): Promise<void> => {
+    const status = await client.resumeRecordingSession();
+    setRecordingStatus(status);
+  }, [client]);
+
+  const handleStopRecording = useCallback(async (): Promise<void> => {
+    const stopped = await client.stopRecordingSession();
+    setRecordingStatus(DEFAULT_RECORDING_STATUS);
+    setShowRecordingPopover(false);
+
+    const nextBucket: PrimaryBucket =
+      activeBucket === "All" ? "All" : stopped.capture.area;
+    const nextSub =
+      nextBucket === "Meetings" ? stopped.capture.subArea ?? "All" : "All";
+    setActiveBucket(nextBucket);
+    setActiveSubArea(nextSub);
+    setActiveTag(null);
+    setSearchQuery("");
+    setIsPlaying(false);
+    await refreshArchive(
+      activeWorkspaceId,
+      nextBucket,
+      nextSub,
+      null,
+      "",
+      stopped.capture.id
+    );
+    setCurrentTimeMs(0);
+  }, [activeBucket, activeWorkspaceId, client, refreshArchive]);
+
+  const handleHotkeyRecordToggle = useCallback(async () => {
+    if (!activeWorkspaceId) return;
+    if (recordingStatus.state !== "idle") {
+      await handleStopRecording();
+    } else {
+      await handleStartRecording({ workspaceId: activeWorkspaceId });
+    }
+  }, [
+    activeWorkspaceId,
+    handleStartRecording,
+    handleStopRecording,
+    recordingStatus.state,
+  ]);
+
+  const handleToggleSourceRule = useCallback(
+    async (ruleId: string, enabled: boolean): Promise<void> => {
+      await client.toggleSourceRule(ruleId, enabled);
+      await refreshRecordingProposal(activeWorkspaceId);
+    },
+    [activeWorkspaceId, client, refreshRecordingProposal]
+  );
+
+  const handleUpsertSourceRule = useCallback(
+    async (input: UpsertSourceRuleInput): Promise<void> => {
+      await client.upsertSourceRule(input);
+      await refreshRecordingProposal(activeWorkspaceId);
+    },
+    [activeWorkspaceId, client, refreshRecordingProposal]
+  );
+
+  const handleDeleteSourceRule = useCallback(
+    async (ruleId: string): Promise<void> => {
+      await client.deleteSourceRule(ruleId);
+      await refreshRecordingProposal(activeWorkspaceId);
+    },
+    [activeWorkspaceId, client, refreshRecordingProposal]
+  );
 
   async function handleTogglePin(): Promise<void> {
     if (!activeCapture) return;
@@ -879,7 +1012,7 @@ export function App({
       }
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "r") {
         e.preventDefault();
-        void handleRecordQuickCapture();
+        void handleHotkeyRecordToggle();
         return;
       }
       if (!isEditable && e.code === "Space") {
@@ -890,13 +1023,14 @@ export function App({
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleRecordQuickCapture]);
+  }, [handleHotkeyRecordToggle]);
 
-  const engineState: CompanionEngineState = isRecording
-    ? "recording"
-    : isPolishing
-      ? "polishing"
-      : "idle";
+  const engineState: CompanionEngineState =
+    recordingStatus.state === "recording"
+      ? "recording"
+      : isPolishing
+        ? "polishing"
+        : "idle";
 
   const pendingCards =
     pendingMemoryCardsOverride ?? telemetry.pendingMemoryCards;
@@ -921,7 +1055,19 @@ export function App({
             engineState={engineState}
             pendingMemoryCards={pendingCards}
             onImportClick={() => setShowImportModal(true)}
-            onRecordClick={() => void handleRecordQuickCapture()}
+            onRecordClick={() => void handleToggleRecordPopover()}
+            showRecordingPopover={showRecordingPopover}
+            recordingProposal={recordingProposal}
+            recordingStatus={recordingStatus}
+            onRefreshRecordingProposal={() => refreshRecordingProposal()}
+            onStartRecording={handleStartRecording}
+            onPauseRecording={handlePauseRecording}
+            onResumeRecording={handleResumeRecording}
+            onStopRecording={handleStopRecording}
+            onToggleSourceRule={handleToggleSourceRule}
+            onUpsertSourceRule={handleUpsertSourceRule}
+            onDeleteSourceRule={handleDeleteSourceRule}
+            onCloseRecordingPopover={() => setShowRecordingPopover(false)}
             searchQuery={searchQuery}
             onSearchChange={(q) => void handleSearchChange(q)}
             searchInputRef={searchInputRef}

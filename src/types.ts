@@ -665,3 +665,97 @@ export interface TranscriptionEngineSnapshot {
   telemetry: TelemetrySnapshot;
 }
 
+export interface DetectedAudioStream {
+  nodeId: string;
+  portalAppId: string | null;
+  applicationId: string | null;
+  binaryName: string | null;
+  displayName: string;
+  hasActiveOutput: boolean;
+  hasActiveMic: boolean;
+}
+
+export type SourceRuleMatchField =
+  | "portal.app_id"
+  | "application.id"
+  | "binary"
+  | "any";
+
+export interface SourceRule {
+  id: string;
+  workspaceId: string;
+  matchPattern: string;
+  matchField: SourceRuleMatchField;
+  targetArea: Area;
+  targetSubArea: string | null;
+  captureKind: CaptureKind;
+  enabled: boolean;
+  priority: number;
+  createdAt: string;
+}
+
+export interface UpsertSourceRuleInput {
+  id?: string | null;
+  workspaceId: string;
+  matchPattern: string;
+  matchField?: SourceRuleMatchField | null;
+  targetArea: Area;
+  targetSubArea?: string | null;
+  captureKind?: CaptureKind | null;
+  enabled?: boolean | null;
+  priority?: number | null;
+}
+
+export interface SourceRuleMatchResult {
+  rule: SourceRule;
+  matchedStream: DetectedAudioStream;
+  matchedOnField: string;
+  ruleLabel: string;
+}
+
+export interface RecordingSetupProposal {
+  detectedStreams: DetectedAudioStream[];
+  sourceRules: SourceRule[];
+  matchedRule: SourceRuleMatchResult | null;
+  preselectedStreamNodeIds: string[];
+  suggestedCaptureKind: CaptureKind;
+  suggestedArea: Area;
+  suggestedSubArea: string | null;
+  autoStarted: boolean;
+}
+
+export type RecordingLifecycleState = "idle" | "recording" | "paused";
+
+export interface RecordingSessionStatus {
+  state: RecordingLifecycleState;
+  sessionId: string | null;
+  workspaceId: string | null;
+  title: string | null;
+  elapsedMs: number;
+  micLevel: number;
+  appLevel: number;
+  captureKind: CaptureKind;
+  selectedStreams: DetectedAudioStream[];
+  targetArea: Area;
+  targetSubArea: string | null;
+  matchedRuleLabel: string | null;
+}
+
+export interface StartRecordingRequest {
+  workspaceId: string;
+  title?: string | null;
+  captureKind?: CaptureKind | null;
+  selectedStreamNodeIds?: string[] | null;
+  micDeviceId?: string | null;
+  targetArea?: Area | null;
+  targetSubArea?: string | null;
+  lockRuleDestination?: boolean | null;
+}
+
+export interface StoppedRecordingResult {
+  capture: CaptureDetail;
+  primaryMediaPath: string;
+  micScratchWavPath: string;
+  appScratchWavPath: string | null;
+  queuedJobId: string;
+}

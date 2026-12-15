@@ -123,6 +123,17 @@ pub fn run() {
             commands::enqueue_transcription_job,
             commands::process_next_transcription_job,
             commands::enqueue_and_run_transcription,
+            commands::list_capture_streams,
+            commands::inspect_recording_setup,
+            commands::get_recording_status,
+            commands::start_recording_session,
+            commands::pause_recording_session,
+            commands::resume_recording_session,
+            commands::stop_recording_session,
+            commands::list_source_rules,
+            commands::upsert_source_rule,
+            commands::toggle_source_rule,
+            commands::delete_source_rule,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Voice Harness Tauri application");

@@ -46,8 +46,8 @@ ink-dark: #eceef2 #b3bac6 #959ead #f1f4f9 #bcc6d6 #9aa7bc #edf1f7 #b2bfd1 #94a4b
 accent-dark: #ee9b63
 on-accent-dark: #1b1008
 color: #0f6a5e #1d4ed8 #3dd6be #5eead4 #7aa7f7 #8ab4f8 #f6ad7b #0b1413 #091322 #6ee7b7 #065f46 #fcd34d #92400e #0f766e #b45309 #93c5fd #fdba74
-radius: 0 2 3 4 6 8 12
-spacing: 0 2 4 8 12 16 20 24 28 32 48 64
+radius: 0 2 3 4 6 8 12 16 20 24 999
+spacing: 0 2 4 6 8 10 12 16 20 24 28 32 40 48 64
 fonts: "VH Inter" Inter "JetBrains Mono" "DejaVu Sans Mono"
 allow: backdrop-filter
 -->

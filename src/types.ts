@@ -680,6 +680,16 @@ export type JobProcessOutcome =
       telemetry: TelemetrySnapshot;
     };
 
+export interface NativeRuntimeStatus {
+  installed: boolean;
+  version: string | null;
+  runtimeDir: string | null;
+  loadedModelPath: string | null;
+  loadedBackend: string | null;
+  lastLoadMs: number | null;
+  downloadUrl: string;
+}
+
 export interface TranscriptionEngineSnapshot {
   workspaceId: string;
   captureId: string | null;
@@ -692,6 +702,8 @@ export interface TranscriptionEngineSnapshot {
   isRecordingActive: boolean;
   activeRunningJobs: number;
   telemetry: TelemetrySnapshot;
+  runtime?: NativeRuntimeStatus;
+  detectedLocale?: string;
 }
 
 export interface DetectedAudioStream {
@@ -970,5 +982,28 @@ export interface CaptureWorkbenchPrefs {
   autoMeetingMonitor: boolean;
   autoStartOnRuleMatch: boolean;
   copyDictationToClipboard: boolean;
+}
+
+export type NotionParentKind = "page" | "database";
+
+export interface NotionConnectorConfig {
+  parentKind: NotionParentKind;
+  parentId: string;
+  apiBaseUrl: string | null;
+  hasApiKey: boolean;
+}
+
+export interface UpdateNotionConfigInput {
+  parentKind?: NotionParentKind;
+  parentId?: string;
+  apiBaseUrl?: string;
+}
+
+export interface NotionExportResult {
+  captureId: string;
+  pageId: string;
+  url: string;
+  title: string;
+  blocksSent: number;
 }
 

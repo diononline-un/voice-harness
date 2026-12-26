@@ -48,6 +48,9 @@ import {
   type MediaType,
   type MeetingProgressSummary,
   type ModelDownloadProgress,
+  type NativeRuntimeStatus,
+  type NotionConnectorConfig,
+  type NotionExportResult,
   type PolishOutputSummary,
   type PolishProfileSummary,
   type ProbedAudioTrack,
@@ -76,6 +79,7 @@ import {
   type UpcomingCalendarEvent,
   type UpcomingCalendarSnapshot,
   type UpdateAppearanceInput,
+  type UpdateNotionConfigInput,
   type UpdatePolishProfileInput,
   type UpdateTrackingSettingsInput,
   type UpsertCalendarSourceInput,
@@ -301,6 +305,15 @@ export interface VhIpcClient {
   updateCaptureWorkbenchPrefs(
     prefs: CaptureWorkbenchPrefs
   ): Promise<CaptureWorkbenchPrefs>;
+  installNativeRuntime(): Promise<NativeRuntimeStatus>;
+  warmupTranscriptionModel(workspaceId: string): Promise<NativeRuntimeStatus>;
+  getNotionConfig(): Promise<NotionConnectorConfig>;
+  updateNotionConfig(
+    input: UpdateNotionConfigInput
+  ): Promise<NotionConnectorConfig>;
+  setNotionApiKey(apiKey: string): Promise<NotionConnectorConfig>;
+  clearNotionApiKey(): Promise<NotionConnectorConfig>;
+  exportCaptureToNotion(captureId: string): Promise<NotionExportResult>;
 }
 
 function isTauriRuntime(): boolean {
@@ -729,6 +742,19 @@ function createTauriIpcClient(): VhIpcClient {
       call<CaptureWorkbenchPrefs>("get_capture_workbench_prefs"),
     updateCaptureWorkbenchPrefs: (prefs) =>
       call<CaptureWorkbenchPrefs>("update_capture_workbench_prefs", { prefs }),
+    installNativeRuntime: () =>
+      call<NativeRuntimeStatus>("install_native_runtime"),
+    warmupTranscriptionModel: (workspaceId) =>
+      call<NativeRuntimeStatus>("warmup_transcription_model", { workspaceId }),
+    getNotionConfig: () => call<NotionConnectorConfig>("get_notion_config"),
+    updateNotionConfig: (input) =>
+      call<NotionConnectorConfig>("update_notion_config", { input }),
+    setNotionApiKey: (apiKey) =>
+      call<NotionConnectorConfig>("set_notion_api_key", { apiKey }),
+    clearNotionApiKey: () =>
+      call<NotionConnectorConfig>("clear_notion_api_key"),
+    exportCaptureToNotion: (captureId) =>
+      call<NotionExportResult>("export_capture_to_notion", { captureId }),
   };
 }
 
@@ -1209,6 +1235,12 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
     autoMeetingMonitor: false,
     autoStartOnRuleMatch: false,
     copyDictationToClipboard: false,
+  };
+  let mockNotionConfig: NotionConnectorConfig = {
+    parentKind: "page",
+    parentId: "",
+    apiBaseUrl: null,
+    hasApiKey: false,
   };
   const blockEditBursts = new Map<
     string,
@@ -3964,6 +3996,19 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
         isRecordingActive: mockRecordingActive,
         activeRunningJobs: 0,
         telemetry: buildInMemoryTelemetry(workspaceId, null),
+        runtime: {
+          installed: true,
+          version: "0.6.0",
+          runtimeDir: "~/.local/share/voice-harness/runtime",
+          loadedModelPath:
+            mockModels.find((m) => m.role === "asr" && m.localPath)?.localPath ??
+            null,
+          loadedBackend: mockHardwareProfile.hasVulkan ? "Vulkan0" : "CPU",
+          lastLoadMs: 420,
+          downloadUrl:
+            "https://github.com/handy-computer/transcribe.cpp/releases/download/v0.6.0/transcribe-native-0.6.0-linux-x86_64-cpu-vulkan.tar.gz",
+        },
+        detectedLocale: "de",
       });
     },
     setWorkspaceTranscriptionSelection: async (workspaceId, selection) => {
@@ -4924,6 +4969,62 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       };
       return structuredClone(captureWorkbenchPrefs);
     },
+    installNativeRuntime: async () => ({
+      installed: true,
+      version: "0.6.0",
+      runtimeDir: "~/.local/share/voice-harness/runtime",
+      loadedModelPath: null,
+      loadedBackend: "Vulkan0",
+      lastLoadMs: 310,
+      downloadUrl:
+        "https://github.com/handy-computer/transcribe.cpp/releases/download/v0.6.0/transcribe-native-0.6.0-linux-x86_64-cpu-vulkan.tar.gz",
+    }),
+    warmupTranscriptionModel: async () => ({
+      installed: true,
+      version: "0.6.0",
+      runtimeDir: "~/.local/share/voice-harness/runtime",
+      loadedModelPath: "~/.local/share/com.pais.handy/models/parakeet-ultra-Q8_0.gguf",
+      loadedBackend: mockHardwareProfile.hasVulkan ? "Vulkan0" : "CPU",
+      lastLoadMs: 380,
+      downloadUrl:
+        "https://github.com/handy-computer/transcribe.cpp/releases/download/v0.6.0/transcribe-native-0.6.0-linux-x86_64-cpu-vulkan.tar.gz",
+    }),
+    getNotionConfig: async () => structuredClone(mockNotionConfig),
+    updateNotionConfig: async (input) => {
+      mockNotionConfig = {
+        ...mockNotionConfig,
+        parentKind: input.parentKind ?? mockNotionConfig.parentKind,
+        parentId: (input.parentId ?? mockNotionConfig.parentId).trim(),
+        apiBaseUrl:
+          input.apiBaseUrl !== undefined
+            ? input.apiBaseUrl.trim() || null
+            : mockNotionConfig.apiBaseUrl,
+      };
+      return structuredClone(mockNotionConfig);
+    },
+    setNotionApiKey: async (apiKey) => {
+      if (!apiKey.trim()) throw new Error("Notion API key cannot be empty");
+      mockNotionConfig = { ...mockNotionConfig, hasApiKey: true };
+      return structuredClone(mockNotionConfig);
+    },
+    clearNotionApiKey: async () => {
+      mockNotionConfig = { ...mockNotionConfig, hasApiKey: false };
+      return structuredClone(mockNotionConfig);
+    },
+    exportCaptureToNotion: async (captureId) => {
+      const cap = captures.find((c) => c.id === captureId);
+      if (!cap) throw new Error(`Capture '${captureId}' not found`);
+      if (!mockNotionConfig.hasApiKey || !mockNotionConfig.parentId) {
+        throw new Error("Configure Notion API token and target Page/Database ID first.");
+      }
+      return {
+        captureId: cap.id,
+        pageId: `notion-${cap.id}`,
+        url: `https://www.notion.so/${encodeURIComponent(cap.title.replace(/\s+/g, "-"))}`,
+        title: cap.title,
+        blocksSent: Math.max(3, cap.blocks.length + 2),
+      };
+    },
   };
 
   function normalizeCalendarEndpointUrl(raw: string): string {
@@ -5104,8 +5205,12 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       else if (propName === "LOCATION") location = value || null;
       else if (propName === "RRULE") rrule = value;
       else if (propName === "ATTENDEE") {
-        const cleaned = value.replace(/^mailto:/i, "").trim();
-        if (cleaned) attendees.push(cleaned);
+        const rawHeader = line.slice(0, colonIdx);
+        const cnMatch = rawHeader.match(/;CN=([^;]+)/i);
+        const cnName = cnMatch ? cnMatch[1].replace(/^"|"$/g, "").trim() : "";
+        const email = value.replace(/^mailto:/i, "").trim();
+        const formatted = cnName || email;
+        if (formatted) attendees.push(formatted);
       } else if (propName === "EXDATE") {
         for (const item of value.split(",")) {
           const exMs = parseIcsDateTime(item);

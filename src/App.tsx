@@ -1,59 +1,80 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
-import { CenterCapturePane } from "./components/CenterCapturePane";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ExportModal } from "./components/ExportModal";
 import {
-  HarnessMemoryModal,
-  type HarnessMemoryTab,
-} from "./components/HarnessMemoryModal";
+  IconCalendar,
+  IconMic,
+  IconNote,
+  IconSettings,
+  IconSunMoon,
+} from "./components/Icons";
 import { ImportMediaModal } from "./components/ImportMediaModal";
-import { LeftArchivePane } from "./components/LeftArchivePane";
-import {
-  PolishProvidersModal,
-  type PolishModalTab,
-} from "./components/PolishProvidersModal";
-import { RightHorizonPane } from "./components/RightHorizonPane";
+import { MinimalCalendarView } from "./components/MinimalCalendarView";
+import { MinimalSidebar } from "./components/MinimalSidebar";
+import { PlayerWaveform } from "./components/PlayerWaveform";
 import { SearchModal } from "./components/SearchModal";
-import { TelemetryStatusBar } from "./components/TelemetryStatusBar";
-import { TranscriptionEngineModal } from "./components/TranscriptionEngineModal";
+import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
+import { SpeakerBar } from "./components/SpeakerBar";
+import { TranscriptSurface } from "./components/TranscriptSurface";
+import { playRecordStartChime, playRecordStopChime } from "./lib/chime";
 import { vhIpc, type VhIpcClient } from "./lib/ipc";
 import type {
   AppearanceState,
-  Area,
-  AreaRetentionPolicy,
   CaptureDetail,
   CaptureSortRule,
+  CaptureSummary,
   CaptureWorkbenchPrefs,
-  CompanionEngineState,
-  ConfigureLlmProviderInput,
-  CreatePolishProfileInput,
   GroupedArchiveView,
   IngestMediaRequest,
   LlmSettingsSnapshot,
-  ManualCleanupMode,
   McpConnectorStatus,
-  PolishProfileSummary,
-  PrimaryBucket,
+  NotionConnectorConfig,
+  NotionParentKind,
   RecordingSessionStatus,
-  RecordingSetupProposal,
-  RetentionSweepReport,
   SearchHit,
-  SourceRuleMatchResult,
-  StartRecordingRequest,
-  TaskItem,
-  TelemetrySnapshot,
+  TranscriptionEngineSnapshot,
   UpcomingCalendarEvent,
   UpcomingCalendarSnapshot,
   UpdateAppearanceInput,
-  UpdatePolishProfileInput,
-  UpsertSourceRuleInput,
   WorkspaceSummary,
   WorkspaceTrackingSnapshot,
 } from "./types";
 
 export interface AppProps {
   client?: VhIpcClient;
-  pendingMemoryCardsOverride?: number;
+  initialView?: AppMode;
 }
+
+export type AppMode = "home" | "notes" | "calendar";
+
+const DEFAULT_APPEARANCE: AppearanceState = {
+  theme: "smoke-glass",
+  accent: "cobalt",
+  tileOpacity: 0.78,
+  glassBlur: 20,
+  customCss: "",
+  themeCssPath: "~/.config/voice-harness/theme.css",
+};
+
+const DEFAULT_RECORDING: RecordingSessionStatus = {
+  state: "idle",
+  sessionId: null,
+  workspaceId: null,
+  title: null,
+  elapsedMs: 0,
+  micLevel: 0,
+  appLevel: 0,
+  captureKind: "Capture-Single",
+  selectedStreams: [],
+  targetArea: "Unsorted",
+  targetSubArea: null,
+  matchedRuleLabel: null,
+};
+
+const DEFAULT_PREFS: CaptureWorkbenchPrefs = {
+  autoMeetingMonitor: false,
+  autoStartOnRuleMatch: false,
+  copyDictationToClipboard: false,
+};
 
 function applyAppearanceToDom(appearance: AppearanceState): void {
   const root = document.documentElement;
@@ -69,1684 +90,1130 @@ function applyAppearanceToDom(appearance: AppearanceState): void {
     styleEl = document.createElement("style");
     styleEl.id = "vh-user-theme-css";
     document.head.appendChild(styleEl);
-  } else if (document.head.lastElementChild !== styleEl) {
-    document.head.appendChild(styleEl);
   }
   styleEl.textContent = appearance.customCss;
 }
 
-const DEFAULT_APPEARANCE: AppearanceState = {
-  theme: "carbon",
-  accent: "copper",
-  tileOpacity: 0.76,
-  glassBlur: 16,
-  customCss: "",
-  themeCssPath: "~/.config/voice-harness/theme.css",
-};
+function formatElapsed(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
 
-const DEFAULT_TELEMETRY: TelemetrySnapshot = {
-  activeModel: "cohere-transcribe-2.0 · Q8_0 (CPU)",
-  cpuRtfLabel: "CPU 38x RTF · 612 MiB",
-  sessionPolishTokens: 0,
-  vocabTermCount: 0,
-  contextSourceCount: 0,
-  pendingMemoryCards: 0,
-};
-
-const DEFAULT_RECORDING_STATUS: RecordingSessionStatus = {
-  state: "idle",
-  sessionId: null,
-  workspaceId: null,
-  title: null,
-  elapsedMs: 0,
-  micLevel: 0,
-  appLevel: 0,
-  captureKind: "Capture-Single",
-  selectedStreams: [],
-  targetArea: "Unsorted",
-  targetSubArea: null,
-  matchedRuleLabel: null,
-};
-
-const DEFAULT_CAPTURE_PREFS: CaptureWorkbenchPrefs = {
-  autoMeetingMonitor: false,
-  autoStartOnRuleMatch: false,
-  copyDictationToClipboard: false,
-};
+function flattenArchive(archive: GroupedArchiveView | null): CaptureSummary[] {
+  if (!archive) return [];
+  const seen = new Set<string>();
+  const out: CaptureSummary[] = [];
+  const add = (items: CaptureSummary[]) => {
+    for (const c of items) {
+      if (!seen.has(c.id)) {
+        seen.add(c.id);
+        out.push(c);
+      }
+    }
+  };
+  add(archive.pinned);
+  for (const g of archive.historyGroups) add(g.captures);
+  for (const f of archive.folders) add(f.captures);
+  return out;
+}
 
 export function App({
   client = vhIpc,
-  pendingMemoryCardsOverride,
+  initialView = "home",
 }: AppProps): React.ReactElement {
+  const [mode, setMode] = useState<AppMode>(initialView);
+  const [loading, setLoading] = useState(true);
+  const [modelWarmStatus, setModelWarmStatus] = useState<string>("Checking local model…");
+
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>("");
-  const [appearance, setAppearance] =
-    useState<AppearanceState>(DEFAULT_APPEARANCE);
-  const [archive, setArchive] = useState<GroupedArchiveView>({
-    pinned: [],
-    folders: [],
-    historyGroups: [],
-  });
-  const [workspaceTags, setWorkspaceTags] = useState<string[]>([]);
-  const [activeCapture, setActiveCapture] = useState<CaptureDetail | null>(
-    null
-  );
-  const [polishProfiles, setPolishProfiles] = useState<PolishProfileSummary[]>(
-    []
-  );
-  const [workspaceOpenTasks, setWorkspaceOpenTasks] = useState<TaskItem[]>([]);
-  const [upcomingCalendar, setUpcomingCalendar] =
-    useState<UpcomingCalendarSnapshot>({
-      workspaceId: "",
-      events: [],
-      sources: [],
-      hasMatonApiKey: false,
-      syncState: "unconfigured",
-      statusNotice: null,
-      lastSyncedAt: null,
-    });
-  const [isCalendarRefreshing, setIsCalendarRefreshing] =
-    useState<boolean>(false);
-  const [telemetry, setTelemetry] =
-    useState<TelemetrySnapshot>(DEFAULT_TELEMETRY);
-
-  const [activeBucket, setActiveBucket] = useState<PrimaryBucket>("All");
-  const [activeSubArea, setActiveSubArea] = useState<string>("All");
-  const [activeTag, setActiveTag] = useState<string | null>(null);
-  const [searchQuery, setSearchQuery] = useState<string>("");
-  const [sortRules, setSortRules] = useState<CaptureSortRule[]>([]);
-  const [archiveViewMode, setArchiveViewMode] = useState<"grouped" | "sorted">(
-    "grouped"
-  );
-
-  const [currentTimeMs, setCurrentTimeMs] = useState<number>(94_000);
-  const [isPlaying, setIsPlaying] = useState<boolean>(false);
-  const [showRecordingPopover, setShowRecordingPopover] =
-    useState<boolean>(false);
-  const [recordingProposal, setRecordingProposal] =
-    useState<RecordingSetupProposal | null>(null);
-  const [recordingStatus, setRecordingStatus] =
-    useState<RecordingSessionStatus>(DEFAULT_RECORDING_STATUS);
-  const [capturePrefs, setCapturePrefs] =
-    useState<CaptureWorkbenchPrefs>(DEFAULT_CAPTURE_PREFS);
-  const [matchedMeetingBanner, setMatchedMeetingBanner] =
-    useState<SourceRuleMatchResult | null>(null);
-  const [isTranscribing, setIsTranscribing] = useState<boolean>(false);
-  const [isPolishing, setIsPolishing] = useState<boolean>(false);
-  const [polishError, setPolishError] = useState<string | null>(null);
-  const [llmSettings, setLlmSettings] = useState<LlmSettingsSnapshot | null>(
-    null
-  );
-  const [mcpStatus, setMcpStatus] = useState<McpConnectorStatus | null>(null);
-  const [trackingSnapshot, setTrackingSnapshot] =
-    useState<WorkspaceTrackingSnapshot | null>(null);
-  const [polishModalTab, setPolishModalTab] = useState<PolishModalTab | null>(
-    null
-  );
-  const [isSearchModalOpen, setIsSearchModalOpen] = useState<boolean>(false);
-  const [isExportModalOpen, setIsExportModalOpen] = useState<boolean>(false);
-  const [isEngineModalOpen, setIsEngineModalOpen] = useState<boolean>(false);
-  const [memoryModalTab, setMemoryModalTab] =
-    useState<HarnessMemoryTab | null>(null);
-  const [showImportModal, setShowImportModal] = useState<boolean>(false);
+  const [archive, setArchive] = useState<GroupedArchiveView | null>(null);
+  const [activeCapture, setActiveCapture] = useState<CaptureDetail | null>(null);
   const [mediaStreamUrl, setMediaStreamUrl] = useState<string | null>(null);
-  const [retentionPolicies, setRetentionPolicies] = useState<
-    AreaRetentionPolicy[]
-  >([]);
+  const [appearance, setAppearance] = useState<AppearanceState>(DEFAULT_APPEARANCE);
 
-  const searchInputRef = useRef<HTMLInputElement>(null);
-  const mediaClockDrivingRef = useRef<boolean>(false);
-  const blockEditSeqRef = useRef<Record<string, number>>({});
-  const dismissedMatchKeyRef = useRef<string | null>(null);
-  const autoStartedMatchKeyRef = useRef<string | null>(null);
+  const [recordingStatus, setRecordingStatus] =
+    useState<RecordingSessionStatus>(DEFAULT_RECORDING);
+  const [capturePrefs, setCapturePrefs] =
+    useState<CaptureWorkbenchPrefs>(DEFAULT_PREFS);
+  const [chimeEnabled, setChimeEnabled] = useState<boolean>(true);
+  const [isTranscribing, setIsTranscribing] = useState(false);
 
-  useEffect(() => {
-    let cancelled = false;
-    client.bootstrapWorkbench().then((boot) => {
-      if (cancelled) return;
-      setWorkspaces(boot.workspaces);
-      setActiveWorkspaceId(boot.activeWorkspaceId);
-      setAppearance(boot.appearance);
-      applyAppearanceToDom(boot.appearance);
-      setArchive(boot.archive);
-      setWorkspaceTags(boot.workspaceTags);
-      setActiveCapture(boot.activeCapture);
-      setPolishProfiles(boot.polishProfiles);
-      setWorkspaceOpenTasks(boot.workspaceOpenTasks);
-      setTelemetry(boot.telemetry);
-      setCurrentTimeMs(boot.activeCapture?.blocks[0]?.startMs ?? 0);
+  const [transcription, setTranscription] =
+    useState<TranscriptionEngineSnapshot | null>(null);
+  const [calendar, setCalendar] = useState<UpcomingCalendarSnapshot | null>(null);
+  const [notionConfig, setNotionConfig] = useState<NotionConnectorConfig | null>(null);
+  const [mcpStatus, setMcpStatus] = useState<McpConnectorStatus | null>(null);
+  const [llmSettings, setLlmSettings] = useState<LlmSettingsSnapshot | null>(null);
+  const [tracking, setTracking] = useState<WorkspaceTrackingSnapshot | null>(null);
 
-      void client
-        .listUpcomingCalendar(boot.activeWorkspaceId, false)
-        .then((snap) => {
-          if (!cancelled) {
-            setUpcomingCalendar(snap);
-          }
-        })
-        .catch(() => {
-          // Non-blocking offline-first startup: never throw intrusive modals
-        });
+  const [sortRules, setSortRules] = useState<CaptureSortRule[]>([]);
+  const [customFolders, setCustomFolders] = useState<string[]>(() => {
+    try {
+      const saved = window.localStorage.getItem("vh-custom-folders");
+      return saved ? (JSON.parse(saved) as string[]) : ["Work", "Private", "Selbstständigkeit"];
+    } catch {
+      return ["Work", "Private", "Selbstständigkeit"];
+    }
+  });
+  const [knownSpeakersByCapture, setKnownSpeakersByCapture] = useState<
+    Record<string, string[]>
+  >({});
 
-      void client
-        .listRetentionPolicies(boot.activeWorkspaceId)
-        .then((policies) => {
-          if (!cancelled) setRetentionPolicies(policies);
-        })
-        .catch(() => {});
+  // Playback & surface state
+  const [currentTimeMs, setCurrentTimeMs] = useState(0);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [speakerFilterId, setSpeakerFilterId] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [editingFolder, setEditingFolder] = useState(false);
+  const [folderDraft, setFolderDraft] = useState("");
+  const [tagDraft, setTagDraft] = useState("");
 
-      void client
-        .listLlmProviders()
-        .then((snap) => {
-          if (!cancelled) setLlmSettings(snap);
-        })
-        .catch(() => {});
+  // Modals
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("models");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
 
-      void client
-        .getRecordingStatus()
-        .then((status) => {
-          if (!cancelled) setRecordingStatus(status);
-        })
-        .catch(() => {});
+  const toastTimerRef = useRef<number | null>(null);
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 4200);
+  }, []);
 
-      void client
-        .getCaptureWorkbenchPrefs()
-        .then((prefs) => {
-          if (!cancelled) setCapturePrefs(prefs);
-        })
-        .catch(() => {});
-
-      void client
-        .getMcpConnectorStatus()
-        .then((status) => {
-          if (!cancelled) setMcpStatus(status);
-        })
-        .catch(() => {});
-    });
-
-    let unlisten: (() => void) | null = null;
-    client.subscribeThemeCss((newCss) => {
-      if (cancelled) return;
-      setAppearance((prev) => {
-        const next = { ...prev, customCss: newCss };
-        applyAppearanceToDom(next);
-        return next;
-      });
-    }).then((fn) => {
-      if (cancelled) fn();
-      else unlisten = fn;
-    });
-
-    return () => {
-      cancelled = true;
-      if (unlisten) unlisten();
-    };
-  }, [client]);
-
-  const refreshTrackingSnapshot = useCallback(
-    async (wsId: string, captureId: string | null): Promise<void> => {
-      if (!wsId) return;
-      try {
-        const snap = await client.getTrackingSnapshot(wsId, captureId);
-        setTrackingSnapshot(snap);
-      } catch {
-        // Non-blocking optional tracking load
-      }
+  const openCapture = useCallback(
+    async (captureId: string, jumpMs = 0) => {
+      const detail = await client.getCaptureDetail(captureId);
+      setActiveCapture(detail);
+      setCurrentTimeMs(jumpMs);
+      setIsPlaying(false);
+      setSpeakerFilterId(null);
+      setKnownSpeakersByCapture((prev) => ({
+        ...prev,
+        [detail.id]: detail.speakers.filter((s) => !s.isSelf).map((s) => s.name),
+      }));
+      const url = await client.getMediaStreamUrl(captureId).catch(() => null);
+      setMediaStreamUrl(url);
     },
     [client]
   );
 
-  useEffect(() => {
-    if (!activeWorkspaceId) {
-      setTrackingSnapshot(null);
-      return;
-    }
-    let cancelled = false;
-    void client
-      .getTrackingSnapshot(activeWorkspaceId, activeCapture?.id ?? null)
-      .then((snap) => {
-        if (!cancelled) {
-          setTrackingSnapshot(snap);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [client, activeWorkspaceId, activeCapture?.id]);
-
   const refreshArchive = useCallback(
-    async (
-      wsId: string,
-      bucket: PrimaryBucket,
-      subArea: string,
-      tag: string | null,
-      query: string,
-      preferredCaptureId?: string | null,
-      rules: CaptureSortRule[] = sortRules
-    ) => {
-      if (!wsId) return;
-      const [nextArchive, nextWorkspaces, nextTags, nextOpenTasks] =
-        await Promise.all([
-          client.listGroupedArchive({
-            workspaceId: wsId,
-            bucket,
-            subArea: bucket === "Meetings" ? subArea : null,
-            tag,
-            searchQuery: query || null,
-            sortRules: rules,
-          }),
-          client.listWorkspaces(),
-          client.listWorkspaceTags(wsId),
-          client.listWorkspaceOpenTasks(wsId),
-        ]);
-      setArchive(nextArchive);
-      setWorkspaces(nextWorkspaces);
-      setWorkspaceTags(nextTags);
-      setWorkspaceOpenTasks(nextOpenTasks);
-
-      const allVisibleIds = [
-        ...nextArchive.pinned.map((c) => c.id),
-        ...nextArchive.historyGroups.flatMap((g) =>
-          g.captures.map((c) => c.id)
-        ),
-      ];
-
-      const fallbackId =
-        (rules.length > 0 ? nextArchive.sortedCaptures?.[0]?.id : undefined) ??
-        allVisibleIds[0] ??
-        null;
-
-      const targetId =
-        preferredCaptureId && allVisibleIds.includes(preferredCaptureId)
-          ? preferredCaptureId
-          : fallbackId;
-
-      if (targetId) {
-        const detail = await client.getCaptureDetail(targetId);
-        setActiveCapture(detail);
-        setTelemetry((prev) => ({ ...prev, activeModel: detail.asrModel }));
-      } else {
-        setActiveCapture(null);
-      }
+    async (wsId: string, rules: CaptureSortRule[] = sortRules) => {
+      const next = await client.listGroupedArchive({
+        workspaceId: wsId,
+        sortRules: rules.length > 0 ? rules : undefined,
+      });
+      setArchive(next);
+      return next;
     },
     [client, sortRules]
   );
 
-  useEffect(() => {
-    mediaClockDrivingRef.current = false;
-  }, [activeCapture?.id, isPlaying]);
-
-  useEffect(() => {
-    if (!isPlaying || !activeCapture) return;
-    const timer = window.setInterval(() => {
-      if (mediaClockDrivingRef.current) return;
-      setCurrentTimeMs((prev) => {
-        if (prev + 250 >= activeCapture.durationMs) {
-          setIsPlaying(false);
-          return 0;
-        }
-        return prev + 250;
-      });
-    }, 250);
-    return () => window.clearInterval(timer);
-  }, [isPlaying, activeCapture]);
-
-  async function handleSelectWorkspace(workspaceId: string): Promise<void> {
-    setActiveBucket("All");
-    setActiveSubArea("All");
-    setActiveTag(null);
-    setSearchQuery("");
-    const [boot, nextPolicies] = await Promise.all([
-      client.setActiveWorkspace(workspaceId),
-      client.listRetentionPolicies(workspaceId),
-    ]);
-    setWorkspaces(boot.workspaces);
-    setActiveWorkspaceId(boot.activeWorkspaceId);
-    setRetentionPolicies(nextPolicies);
-    setArchive(boot.archive);
-    setWorkspaceTags(boot.workspaceTags);
-    setActiveCapture(boot.activeCapture);
-    setWorkspaceOpenTasks(boot.workspaceOpenTasks);
-    setTelemetry(boot.telemetry);
-    setCurrentTimeMs(boot.activeCapture?.blocks[0]?.startMs ?? 0);
-    if (sortRules.length > 0) {
-      void client
-        .listGroupedArchive({
-          workspaceId: boot.activeWorkspaceId,
-          bucket: "All",
-          subArea: null,
-          tag: null,
-          searchQuery: null,
-          sortRules,
-        })
-        .then((sortedArchive) => setArchive(sortedArchive))
-        .catch(() => {});
-    }
-    void client
-      .listUpcomingCalendar(boot.activeWorkspaceId, false)
-      .then((snap) => setUpcomingCalendar(snap))
-      .catch(() => {});
-  }
-
-  useEffect(() => {
-    let cancelled = false;
-    if (!activeCapture || activeCapture.mediaStorageKind === "removed") {
-      setMediaStreamUrl(null);
-      return () => {
-        cancelled = true;
-      };
-    }
-    client
-      .getMediaStreamUrl(activeCapture.id)
-      .then((url) => {
-        if (!cancelled) setMediaStreamUrl(url);
-      })
-      .catch(() => {
-        if (!cancelled) setMediaStreamUrl(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [client, activeCapture?.id, activeCapture?.mediaStorageKind]);
-
-  async function handleCreateWorkspace(name: string): Promise<void> {
-    const created = await client.createWorkspace(name);
-    await handleSelectWorkspace(created.id);
-  }
-
-  async function handleUpdateAppearance(
-    update: UpdateAppearanceInput
-  ): Promise<void> {
-    setAppearance((prev) => {
-      const optimistic: AppearanceState = {
-        ...prev,
-        ...(update.theme !== undefined ? { theme: update.theme } : {}),
-        ...(update.accent !== undefined ? { accent: update.accent } : {}),
-        ...(update.tileOpacity !== undefined
-          ? { tileOpacity: update.tileOpacity }
-          : {}),
-        ...(update.glassBlur !== undefined
-          ? { glassBlur: update.glassBlur }
-          : {}),
-        ...(update.customCss !== undefined
-          ? { customCss: update.customCss }
-          : {}),
-      };
-      applyAppearanceToDom(optimistic);
-      return optimistic;
-    });
-    const next = await client.updateAppearance(update);
-    setAppearance(next);
-    applyAppearanceToDom(next);
-  }
-
-  async function handleSelectBucket(bucket: PrimaryBucket): Promise<void> {
-    const nextSub = "All";
-    setActiveBucket(bucket);
-    setActiveSubArea(nextSub);
-    await refreshArchive(
-      activeWorkspaceId,
-      bucket,
-      nextSub,
-      activeTag,
-      searchQuery,
-      activeCapture?.id
-    );
-  }
-
-  async function handleSelectSubArea(subArea: string): Promise<void> {
-    setActiveSubArea(subArea);
-    await refreshArchive(
-      activeWorkspaceId,
-      activeBucket,
-      subArea,
-      activeTag,
-      searchQuery,
-      activeCapture?.id
-    );
-  }
-
-  async function handleToggleTagFilter(tag: string): Promise<void> {
-    const nextTag = activeTag === tag ? null : tag;
-    setActiveTag(nextTag);
-    await refreshArchive(
-      activeWorkspaceId,
-      activeBucket,
-      activeSubArea,
-      nextTag,
-      searchQuery,
-      activeCapture?.id
-    );
-  }
-
-  async function handleSearchChange(q: string): Promise<void> {
-    setSearchQuery(q);
-    await refreshArchive(
-      activeWorkspaceId,
-      activeBucket,
-      activeSubArea,
-      activeTag,
-      q,
-      activeCapture?.id
-    );
-  }
-
-  async function handleChangeSortRules(
-    nextRules: CaptureSortRule[]
-  ): Promise<void> {
-    setSortRules(nextRules);
-    await refreshArchive(
-      activeWorkspaceId,
-      activeBucket,
-      activeSubArea,
-      activeTag,
-      searchQuery,
-      activeCapture?.id,
-      nextRules
-    );
-  }
-
-  async function handleSelectCapture(captureId: string): Promise<void> {
-    const detail = await client.getCaptureDetail(captureId);
-    setActiveCapture(detail);
-    setIsPlaying(false);
-    setCurrentTimeMs(detail.blocks[0]?.startMs ?? 0);
-    setTelemetry((prev) => ({ ...prev, activeModel: detail.asrModel }));
-  }
-
-  const refreshRecordingProposal = useCallback(
-    async (wsId?: string): Promise<void> => {
-      const targetWs = wsId ?? activeWorkspaceId;
-      if (!targetWs) return;
-      const proposal = await client.inspectRecordingSetup(targetWs);
-      setRecordingProposal(proposal);
+  const refreshAuxiliary = useCallback(
+    async (wsId: string, capId?: string | null) => {
+      const [tr, cal, notion, mcp, llm, trk, prefs] = await Promise.all([
+        client.getTranscriptionEngineSnapshot(wsId, capId).catch(() => null),
+        client.listCalendarView(wsId, 7, false).catch(() => null),
+        client.getNotionConfig().catch(() => null),
+        client.getMcpConnectorStatus().catch(() => null),
+        client.listLlmProviders().catch(() => null),
+        client.getTrackingSnapshot(wsId, capId).catch(() => null),
+        client.getCaptureWorkbenchPrefs().catch(() => DEFAULT_PREFS),
+      ]);
+      if (tr) setTranscription(tr);
+      if (cal) setCalendar(cal);
+      if (notion) setNotionConfig(notion);
+      if (mcp) setMcpStatus(mcp);
+      if (llm) setLlmSettings(llm);
+      if (trk) setTracking(trk);
+      setCapturePrefs(prefs);
+      return tr;
     },
-    [activeWorkspaceId, client]
+    [client]
   );
 
+  // Initial bootstrap + background model warmup ("Loading model into RAM…")
   useEffect(() => {
-    if (recordingStatus.state !== "recording") return;
     let cancelled = false;
-    const timer = window.setInterval(() => {
-      void client
-        .getRecordingStatus()
-        .then((next) => {
-          if (!cancelled) setRecordingStatus(next);
-        })
-        .catch(() => {});
-    }, 250);
+    (async () => {
+      try {
+        const boot = await client.bootstrapWorkbench();
+        if (cancelled) return;
+        setWorkspaces(boot.workspaces);
+        setActiveWorkspaceId(boot.activeWorkspaceId);
+        setArchive(boot.archive);
+        const initialApp =
+          boot.appearance.theme === "carbon"
+            ? { ...boot.appearance, theme: "smoke-glass" as const }
+            : boot.appearance;
+        setAppearance(initialApp);
+        applyAppearanceToDom(initialApp);
+        if (boot.activeCapture) {
+          setActiveCapture(boot.activeCapture);
+          setKnownSpeakersByCapture((prev) => ({
+            ...prev,
+            [boot.activeCapture!.id]: boot.activeCapture!.speakers
+              .filter((s) => !s.isSelf)
+              .map((s) => s.name),
+          }));
+          const url = await client
+            .getMediaStreamUrl(boot.activeCapture.id)
+            .catch(() => null);
+          if (!cancelled) setMediaStreamUrl(url);
+        }
+        setLoading(false);
+
+        const trSnap = await refreshAuxiliary(
+          boot.activeWorkspaceId,
+          boot.activeCapture?.id
+        );
+        if (cancelled) return;
+
+        const hasRuntime = trSnap?.runtime?.installed ?? false;
+        const readyAsr = trSnap?.models.find(
+          (m) => m.role === "asr" && m.availability !== "downloadable"
+        );
+        if (!hasRuntime || !readyAsr) {
+          setModelWarmStatus("Setup needed · Choose speech model");
+        } else {
+          setModelWarmStatus(`Loading ${readyAsr.displayName} into RAM…`);
+          try {
+            const warmed = await client.warmupTranscriptionModel(
+              boot.activeWorkspaceId
+            );
+            if (!cancelled) {
+              setModelWarmStatus(
+                warmed.loadedBackend
+                  ? `${readyAsr.displayName} ready · ${warmed.loadedBackend}${
+                      warmed.lastLoadMs ? ` (${warmed.lastLoadMs}ms)` : ""
+                    }`
+                  : `${readyAsr.displayName} ready`
+              );
+              const refreshed = await client
+                .getTranscriptionEngineSnapshot(
+                  boot.activeWorkspaceId,
+                  boot.activeCapture?.id
+                )
+                .catch(() => null);
+              if (refreshed && !cancelled) setTranscription(refreshed);
+            }
+          } catch {
+            if (!cancelled) setModelWarmStatus(`${readyAsr.displayName} ready`);
+          }
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setLoading(false);
+          showToast(err instanceof Error ? err.message : "Failed to bootstrap");
+        }
+      }
+    })();
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
     };
+  }, [client, refreshAuxiliary, showToast]);
+
+  // Poll live recording elapsed timer while recording
+  useEffect(() => {
+    if (recordingStatus.state !== "recording" && recordingStatus.state !== "paused") {
+      return;
+    }
+    const id = window.setInterval(async () => {
+      const st = await client.getRecordingStatus().catch(() => null);
+      if (st) setRecordingStatus(st);
+    }, 350);
+    return () => window.clearInterval(id);
   }, [client, recordingStatus.state]);
 
-  const handleToggleRecordPopover = useCallback(async () => {
-    if (!activeWorkspaceId || recordingStatus.state !== "idle") return;
-    if (showRecordingPopover) {
-      setShowRecordingPopover(false);
-      return;
-    }
-    setShowRecordingPopover(true);
-    await refreshRecordingProposal(activeWorkspaceId);
-  }, [
-    activeWorkspaceId,
-    recordingStatus.state,
-    refreshRecordingProposal,
-    showRecordingPopover,
-  ]);
-
-  const handleStartRecording = useCallback(
-    async (request: StartRecordingRequest): Promise<void> => {
-      const status = await client.startRecordingSession(request);
-      setRecordingStatus(status);
-      setShowRecordingPopover(false);
-      setMatchedMeetingBanner(null);
-    },
-    [client]
-  );
-
-  const handleStartDictation = useCallback(async (): Promise<void> => {
-    if (!activeWorkspaceId || recordingStatus.state !== "idle" || isTranscribing) {
-      return;
-    }
-    const status = await client.startRecordingSession({
-      workspaceId: activeWorkspaceId,
-      captureKind: "Capture-Single",
-      selectedStreamNodeIds: [],
-      targetArea: "Recordings",
-      targetSubArea: null,
-      lockRuleDestination: false,
-    });
-    setRecordingStatus(status);
-    setShowRecordingPopover(false);
-    setMatchedMeetingBanner(null);
-  }, [activeWorkspaceId, client, isTranscribing, recordingStatus.state]);
-
-  const handleUpdateCapturePrefs = useCallback(
-    async (nextPrefs: CaptureWorkbenchPrefs): Promise<void> => {
-      setCapturePrefs(nextPrefs);
-      if (!nextPrefs.autoMeetingMonitor) {
-        dismissedMatchKeyRef.current = null;
-        autoStartedMatchKeyRef.current = null;
-        setMatchedMeetingBanner(null);
-      }
+  const handleInstantRecordToggle = useCallback(async () => {
+    if (!activeWorkspaceId) return;
+    if (recordingStatus.state === "recording" || recordingStatus.state === "paused") {
+      if (chimeEnabled) playRecordStopChime();
+      setIsTranscribing(true);
       try {
-        const saved = await client.updateCaptureWorkbenchPrefs(nextPrefs);
-        setCapturePrefs(saved);
-      } catch {
-        // Keep optimistic state if persistence fails transiently
-      }
-    },
-    [client]
-  );
-
-  const handleToggleAutoMeetingMonitor = useCallback(
-    async (enabled: boolean): Promise<void> => {
-      await handleUpdateCapturePrefs({
-        ...capturePrefs,
-        autoMeetingMonitor: enabled,
-      });
-    },
-    [capturePrefs, handleUpdateCapturePrefs]
-  );
-
-  const handleStartDetectedMeeting = useCallback(async (): Promise<void> => {
-    if (
-      !activeWorkspaceId ||
-      !matchedMeetingBanner ||
-      recordingStatus.state !== "idle" ||
-      isTranscribing
-    ) {
-      return;
-    }
-    await handleStartRecording({
-      workspaceId: activeWorkspaceId,
-      captureKind: matchedMeetingBanner.rule.captureKind,
-      selectedStreamNodeIds: [matchedMeetingBanner.matchedStream.nodeId],
-      targetArea: matchedMeetingBanner.rule.targetArea,
-      targetSubArea: matchedMeetingBanner.rule.targetSubArea,
-      lockRuleDestination: true,
-    });
-  }, [
-    activeWorkspaceId,
-    handleStartRecording,
-    isTranscribing,
-    matchedMeetingBanner,
-    recordingStatus.state,
-  ]);
-
-  const handleDismissMeetingBanner = useCallback((): void => {
-    if (!matchedMeetingBanner) return;
-    dismissedMatchKeyRef.current = `${matchedMeetingBanner.rule.id}:${matchedMeetingBanner.matchedStream.nodeId}`;
-    setMatchedMeetingBanner(null);
-  }, [matchedMeetingBanner]);
-
-  useEffect(() => {
-    if (
-      !capturePrefs.autoMeetingMonitor ||
-      !activeWorkspaceId ||
-      recordingStatus.state !== "idle" ||
-      isTranscribing
-    ) {
-      return;
-    }
-    let cancelled = false;
-    const pollForMeeting = async (): Promise<void> => {
-      try {
-        const proposal = await client.inspectRecordingSetup(activeWorkspaceId);
-        if (cancelled) return;
-        const match = proposal.matchedRule;
-        const isDuplexMatch =
-          match !== null &&
-          match.rule.enabled &&
-          match.matchedStream.hasActiveOutput &&
-          match.matchedStream.hasActiveMic;
-
-        if (!isDuplexMatch || !match) {
-          autoStartedMatchKeyRef.current = null;
-          setMatchedMeetingBanner(null);
-          return;
+        const stopped = await client.stopRecordingSession();
+        setRecordingStatus(DEFAULT_RECORDING);
+        setMode("notes");
+        let finalCapture = stopped.capture;
+        try {
+          const outcome = await client.processNextTranscriptionJob();
+          if (outcome.outcome === "processed") {
+            finalCapture = outcome.capture;
+          }
+        } catch (transcribeErr) {
+          showToast(
+            transcribeErr instanceof Error
+              ? transcribeErr.message
+              : "Transcription failed — check Settings → Models"
+          );
         }
-
-        const matchKey = `${match.rule.id}:${match.matchedStream.nodeId}`;
-        if (dismissedMatchKeyRef.current === matchKey) {
-          setMatchedMeetingBanner(null);
-          return;
-        }
-
-        if (capturePrefs.autoStartOnRuleMatch) {
-          if (autoStartedMatchKeyRef.current === matchKey) return;
-          autoStartedMatchKeyRef.current = matchKey;
-          await handleStartRecording({
-            workspaceId: activeWorkspaceId,
-            captureKind: match.rule.captureKind,
-            selectedStreamNodeIds: [match.matchedStream.nodeId],
-            targetArea: match.rule.targetArea,
-            targetSubArea: match.rule.targetSubArea,
-            lockRuleDestination: true,
-          });
-          return;
-        }
-
-        setMatchedMeetingBanner(match);
-      } catch {
-        // Non-blocking background monitor
-      }
-    };
-
-    void pollForMeeting();
-    const timer = window.setInterval(() => {
-      void pollForMeeting();
-    }, 3000);
-
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [
-    activeWorkspaceId,
-    capturePrefs.autoMeetingMonitor,
-    capturePrefs.autoStartOnRuleMatch,
-    client,
-    handleStartRecording,
-    isTranscribing,
-    recordingStatus.state,
-  ]);
-
-  const handlePauseRecording = useCallback(async (): Promise<void> => {
-    const status = await client.pauseRecordingSession();
-    setRecordingStatus(status);
-  }, [client]);
-
-  const handleResumeRecording = useCallback(async (): Promise<void> => {
-    const status = await client.resumeRecordingSession();
-    setRecordingStatus(status);
-  }, [client]);
-
-  const handleStopRecording = useCallback(async (): Promise<void> => {
-    const stopped = await client.stopRecordingSession();
-    setRecordingStatus(DEFAULT_RECORDING_STATUS);
-    setShowRecordingPopover(false);
-
-    const nextBucket: PrimaryBucket =
-      activeBucket === "All" ? "All" : stopped.capture.area;
-    const nextSub =
-      nextBucket === "Meetings" ? stopped.capture.subArea ?? "All" : "All";
-    setActiveBucket(nextBucket);
-    setActiveSubArea(nextSub);
-    setActiveTag(null);
-    setSearchQuery("");
-    setIsPlaying(false);
-    await refreshArchive(
-      activeWorkspaceId,
-      nextBucket,
-      nextSub,
-      null,
-      "",
-      stopped.capture.id
-    );
-    setCurrentTimeMs(0);
-
-    setIsTranscribing(true);
-    try {
-      const outcome = await client.processNextTranscriptionJob();
-      if (outcome.outcome === "processed") {
-        setActiveCapture(outcome.capture);
-        setTelemetry(outcome.telemetry);
-        if (
-          capturePrefs.copyDictationToClipboard &&
-          outcome.capture.captureKind === "Capture-Single"
-        ) {
-          const text = outcome.capture.blocks
-            .map((b) => b.text.trim())
-            .filter(Boolean)
-            .join("\n\n");
-          if (
-            text &&
-            typeof navigator !== "undefined" &&
-            navigator.clipboard?.writeText
-          ) {
-            try {
-              await navigator.clipboard.writeText(text);
-            } catch {
-              // Ignore clipboard permission errors in headless environments
-            }
+        await refreshArchive(activeWorkspaceId);
+        await openCapture(finalCapture.id);
+        if (capturePrefs.copyDictationToClipboard && finalCapture.blocks.length > 0) {
+          const plain = finalCapture.blocks.map((b) => b.text).join("\n").trim();
+          if (plain && navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(plain).catch(() => {});
+            showToast("Transcribed & copied to clipboard.");
           }
         }
-        void refreshTrackingSnapshot(
-          outcome.capture.workspaceId,
-          outcome.capture.id
-        );
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Failed to stop recording");
+      } finally {
+        setIsTranscribing(false);
       }
-    } catch {
-      // Queued job stays available for inspection/retry in Engine modal if unconfigured
-    } finally {
-      setIsTranscribing(false);
+      return;
+    }
+
+    // Start instant recording cleanly in-app (no intrusive OS overlay)
+    if (chimeEnabled) playRecordStartChime();
+    try {
+      const streams = await client.listCaptureStreams().catch(() => []);
+      const activeAppStream = streams.find((s) => s.hasActiveOutput);
+      const isMeeting = Boolean(activeAppStream);
+      const started = await client.startRecordingSession({
+        workspaceId: activeWorkspaceId,
+        captureKind: isMeeting ? "Capture-Meeting" : "Capture-Single",
+        selectedStreamNodeIds: activeAppStream ? [activeAppStream.nodeId] : [],
+        targetArea: isMeeting ? "Meetings" : "Unsorted",
+        targetSubArea: isMeeting ? "Work" : null,
+      });
+      setRecordingStatus(started);
+      if (mode === "home") setMode("notes");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not start recording");
     }
   }, [
-    activeBucket,
     activeWorkspaceId,
     capturePrefs.copyDictationToClipboard,
+    chimeEnabled,
     client,
-    refreshArchive,
-    refreshTrackingSnapshot,
-  ]);
-
-  const handleHotkeyRecordToggle = useCallback(async () => {
-    if (!activeWorkspaceId) return;
-    if (recordingStatus.state !== "idle") {
-      await handleStopRecording();
-    } else {
-      await handleStartRecording({ workspaceId: activeWorkspaceId });
-    }
-  }, [
-    activeWorkspaceId,
-    handleStartRecording,
-    handleStopRecording,
+    mode,
+    openCapture,
     recordingStatus.state,
+    refreshArchive,
+    showToast,
   ]);
 
-  const handleToggleSourceRule = useCallback(
-    async (ruleId: string, enabled: boolean): Promise<void> => {
-      await client.toggleSourceRule(ruleId, enabled);
-      await refreshRecordingProposal(activeWorkspaceId);
-    },
-    [activeWorkspaceId, client, refreshRecordingProposal]
-  );
+  // Global in-app shortcuts: Ctrl+Shift+D (Instant Record), Cmd/Ctrl+K (Search)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "d") {
+        e.preventDefault();
+        void handleInstantRecordToggle();
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setSearchOpen(true);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleInstantRecordToggle]);
 
-  const handleUpsertSourceRule = useCallback(
-    async (input: UpsertSourceRuleInput): Promise<void> => {
-      await client.upsertSourceRule(input);
-      await refreshRecordingProposal(activeWorkspaceId);
-    },
-    [activeWorkspaceId, client, refreshRecordingProposal]
-  );
+  const handleToggleGlassLook = async () => {
+    const nextTheme =
+      appearance.theme === "white-glass" ? "smoke-glass" : "white-glass";
+    const updated = await client.updateAppearance({ theme: nextTheme });
+    setAppearance(updated);
+    applyAppearanceToDom(updated);
+  };
 
-  const handleDeleteSourceRule = useCallback(
-    async (ruleId: string): Promise<void> => {
-      await client.deleteSourceRule(ruleId);
-      await refreshRecordingProposal(activeWorkspaceId);
-    },
-    [activeWorkspaceId, client, refreshRecordingProposal]
-  );
-
-  async function handleTogglePin(): Promise<void> {
+  const handleSendToNotion = async () => {
     if (!activeCapture) return;
-    await client.setCapturePinned(activeCapture.id, !activeCapture.pinned);
-    await refreshArchive(
-      activeWorkspaceId,
-      activeBucket,
-      activeSubArea,
-      activeTag,
-      searchQuery,
-      activeCapture.id
-    );
-  }
-
-  async function handleUpdateOrganization(
-    area: Area,
-    subArea: string | null,
-    folder: string | null
-  ): Promise<void> {
-    if (!activeCapture) return;
-    const updated = await client.updateCaptureOrganization(
-      activeCapture.id,
-      area,
-      subArea,
-      folder
-    );
-    setActiveCapture(updated);
-    await refreshArchive(
-      activeWorkspaceId,
-      activeBucket,
-      activeSubArea,
-      activeTag,
-      searchQuery,
-      updated.id
-    );
-  }
-
-  async function handleAttachTag(tag: string): Promise<void> {
-    if (!activeCapture) return;
-    await client.attachTag(activeCapture.id, tag);
-    await refreshArchive(
-      activeWorkspaceId,
-      activeBucket,
-      activeSubArea,
-      activeTag,
-      searchQuery,
-      activeCapture.id
-    );
-  }
-
-  async function handleDetachTag(tag: string): Promise<void> {
-    if (!activeCapture) return;
-    await client.detachTag(activeCapture.id, tag);
-    await refreshArchive(
-      activeWorkspaceId,
-      activeBucket,
-      activeSubArea,
-      activeTag,
-      searchQuery,
-      activeCapture.id
-    );
-  }
-
-  async function handleUpdateBlockText(
-    blockId: string,
-    nextText: string
-  ): Promise<void> {
-    if (!activeCapture) return;
-    const reqSeq = (blockEditSeqRef.current[blockId] ?? 0) + 1;
-    blockEditSeqRef.current[blockId] = reqSeq;
-
-    setActiveCapture((prev) =>
-      prev
-        ? {
-            ...prev,
-            blocks: prev.blocks.map((b) =>
-              b.id === blockId ? { ...b, text: nextText } : b
-            ),
-          }
-        : prev
-    );
-    const updatedBlk = await client.updateTranscriptBlockText(
-      blockId,
-      nextText
-    );
-    if (blockEditSeqRef.current[blockId] !== reqSeq) {
+    if (!notionConfig?.hasApiKey || !notionConfig.parentId) {
+      setSettingsTab("connectors");
+      setSettingsOpen(true);
+      showToast("Add your Notion token & target Page/Database ID in Connectors.");
       return;
     }
-    setActiveCapture((prev) =>
-      prev
-        ? {
-            ...prev,
-            blocks: prev.blocks.map((b) =>
-              b.id === blockId ? updatedBlk : b
-            ),
-          }
-        : prev
-    );
-    if (activeWorkspaceId) {
-      const nextTelem = await client.getTelemetry(
-        activeWorkspaceId,
-        activeCapture.asrModel
-      );
-      if (blockEditSeqRef.current[blockId] === reqSeq) {
-        setTelemetry(nextTelem);
-      }
-    }
-  }
-
-  async function handleRevertBlockHeal(
-    blockId: string,
-    healId?: string | null
-  ): Promise<void> {
-    if (!activeCapture) return;
-    const revertedBlk = await client.revertTranscriptBlockHeal(
-      blockId,
-      healId ?? null
-    );
-    setActiveCapture((prev) =>
-      prev
-        ? {
-            ...prev,
-            blocks: prev.blocks.map((b) =>
-              b.id === blockId ? revertedBlk : b
-            ),
-          }
-        : prev
-    );
-  }
-
-  async function handleMemoryMutated(
-    nextTelemetry: TelemetrySnapshot
-  ): Promise<void> {
-    setTelemetry((prev) => ({
-      ...nextTelemetry,
-      activeModel: activeCapture?.asrModel ?? nextTelemetry.activeModel ?? prev.activeModel,
-    }));
-    if (activeCapture) {
-      const reloaded = await client.getCaptureDetail(activeCapture.id);
-      setActiveCapture(reloaded);
-    }
-  }
-
-  async function handleSplitBlock(
-    blockId: string,
-    charOffset: number
-  ): Promise<string | null> {
-    if (!activeCapture) return null;
-    const splitRes = await client.splitTranscriptBlock(blockId, charOffset);
-    const reloaded = await client.getCaptureDetail(activeCapture.id);
-    setActiveCapture(reloaded);
-    return splitRes.second.id;
-  }
-
-  async function handleMergeBlocks(
-    firstBlockId: string,
-    secondBlockId: string
-  ): Promise<void> {
-    if (!activeCapture) return;
-    await client.mergeTranscriptBlocks(firstBlockId, secondBlockId);
-    const reloaded = await client.getCaptureDetail(activeCapture.id);
-    setActiveCapture(reloaded);
-  }
-
-  async function handleRenameSpeaker(
-    speakerId: string,
-    newName: string
-  ): Promise<void> {
-    if (!activeCapture) return;
-    const updated = await client.renameSpeaker(
-      activeCapture.id,
-      speakerId,
-      newName
-    );
-    setActiveCapture(updated);
-  }
-
-  async function handleMergeSpeakers(
-    sourceSpeakerId: string,
-    targetSpeakerId: string
-  ): Promise<void> {
-    if (!activeCapture) return;
-    const updated = await client.mergeSpeakers(
-      activeCapture.id,
-      sourceSpeakerId,
-      targetSpeakerId
-    );
-    setActiveCapture(updated);
-  }
-
-  async function handleUpsertEditorNote(
-    blockId: string,
-    text: string
-  ): Promise<void> {
-    if (!activeCapture) return;
-    const updatedBlk = await client.upsertEditorNote(blockId, text);
-    setActiveCapture((prev) =>
-      prev
-        ? {
-            ...prev,
-            blocks: prev.blocks.map((b) =>
-              b.id === blockId ? updatedBlk : b
-            ),
-          }
-        : prev
-    );
-  }
-
-  async function handleDeleteEditorNote(blockId: string): Promise<void> {
-    if (!activeCapture) return;
-    const updatedBlk = await client.deleteEditorNote(blockId);
-    setActiveCapture((prev) =>
-      prev
-        ? {
-            ...prev,
-            blocks: prev.blocks.map((b) =>
-              b.id === blockId ? updatedBlk : b
-            ),
-          }
-        : prev
-    );
-  }
-
-  async function handleSelectSearchHit(hit: SearchHit): Promise<void> {
-    setIsSearchModalOpen(false);
-    await handleJumpToCaptureMs(hit.captureId, hit.jumpMs);
-  }
-
-  async function executePolish(
-    profileId: string,
-    providerOverride?: string | null,
-    modelOverride?: string | null
-  ): Promise<void> {
-    if (!activeCapture || isPolishing) return;
-    setIsPolishing(true);
-    setPolishError(null);
+    setBusyAction("notion");
     try {
-      const res = await client.runPolishProfile({
-        captureId: activeCapture.id,
-        profileId,
-        providerOverride: providerOverride ?? null,
-        modelOverride: modelOverride ?? null,
-      });
-      const [reloaded, nextOpenTasks, nextTelem] = await Promise.all([
-        client.getCaptureDetail(activeCapture.id),
-        activeWorkspaceId
-          ? client.listWorkspaceOpenTasks(activeWorkspaceId)
-          : Promise.resolve([]),
-        activeWorkspaceId
-          ? client.getTelemetry(activeWorkspaceId, activeCapture.asrModel)
-          : Promise.resolve(null),
-      ]);
-      setActiveCapture(reloaded);
-      setWorkspaceOpenTasks(nextOpenTasks);
-      if (nextTelem) {
-        setTelemetry({
-          ...nextTelem,
-          sessionPolishTokens: Math.max(
-            nextTelem.sessionPolishTokens,
-            res.sessionPolishTokens
-          ),
+      const res = await client.exportCaptureToNotion(activeCapture.id);
+      showToast(`Sent "${res.title}" to Notion (${res.blocksSent} blocks).`);
+      if (res.url && typeof window !== "undefined") {
+        window.open(res.url, "_blank", "noopener,noreferrer");
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Notion export failed");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleSummarizeCapture = async () => {
+    if (!activeCapture) return;
+    setBusyAction("summarize");
+    try {
+      const profiles = await client.listPolishProfiles(activeWorkspaceId);
+      const profile = profiles[0];
+      if (profile) {
+        await client.runPolishProfile({
+          captureId: activeCapture.id,
+          profileId: profile.id,
         });
       } else {
-        setTelemetry((prev) => ({
-          ...prev,
-          sessionPolishTokens: Math.max(
-            prev.sessionPolishTokens + res.output.tokensUsed,
-            res.sessionPolishTokens
-          ),
-        }));
+        await client.runStarterPolish(activeCapture.id, "starter-meeting-brief");
       }
-    } finally {
-      setIsPolishing(false);
-    }
-  }
-
-  async function handleRunPolish(
-    profileId: string,
-    providerOverride?: string | null,
-    modelOverride?: string | null
-  ): Promise<void> {
-    try {
-      await executePolish(profileId, providerOverride, modelOverride);
+      await openCapture(activeCapture.id, currentTimeMs);
+      showToast("Summary & action items generated.");
     } catch (err) {
-      setPolishError(err instanceof Error ? err.message : String(err));
-    }
-  }
-
-  async function handleSaveProviderApiKey(
-    providerId: string,
-    apiKey: string
-  ): Promise<void> {
-    await client.setLlmProviderApiKey(providerId, apiKey);
-    const snap = await client.listLlmProviders();
-    setLlmSettings(snap);
-    setPolishError(null);
-  }
-
-  async function handleClearProviderApiKey(providerId: string): Promise<void> {
-    await client.clearLlmProviderApiKey(providerId);
-    const snap = await client.listLlmProviders();
-    setLlmSettings(snap);
-  }
-
-  async function handleConfigureLlmProvider(
-    input: ConfigureLlmProviderInput
-  ): Promise<void> {
-    await client.configureLlmProvider(input);
-    const snap = await client.listLlmProviders();
-    setLlmSettings(snap);
-  }
-
-  async function handleCreatePolishProfile(
-    input: CreatePolishProfileInput
-  ): Promise<void> {
-    await client.createPolishProfile(input);
-    const next = await client.listPolishProfiles(activeWorkspaceId || null);
-    setPolishProfiles(next);
-  }
-
-  async function handleUpdatePolishProfile(
-    input: UpdatePolishProfileInput
-  ): Promise<void> {
-    await client.updatePolishProfile(input);
-    const next = await client.listPolishProfiles(activeWorkspaceId || null);
-    setPolishProfiles(next);
-  }
-
-  async function handleDeletePolishProfile(profileId: string): Promise<void> {
-    await client.deletePolishProfile(profileId);
-    const next = await client.listPolishProfiles(activeWorkspaceId || null);
-    setPolishProfiles(next);
-  }
-
-  async function handleToggleTask(taskId: string, done: boolean): Promise<void> {
-    await client.toggleTask(taskId, done);
-    if (activeCapture) {
-      const reloaded = await client.getCaptureDetail(activeCapture.id);
-      setActiveCapture(reloaded);
-    }
-    if (activeWorkspaceId) {
-      const nextOpen = await client.listWorkspaceOpenTasks(activeWorkspaceId);
-      setWorkspaceOpenTasks(nextOpen);
-    }
-  }
-
-  async function handleJumpToCaptureMs(
-    captureId: string,
-    targetMs: number
-  ): Promise<void> {
-    const detail = await client.getCaptureDetail(captureId);
-    setActiveCapture(detail);
-    setCurrentTimeMs(targetMs);
-    setIsPlaying(false);
-    setTelemetry((prev) => ({ ...prev, activeModel: detail.asrModel }));
-  }
-
-  async function handleRefreshCalendar(forceRefresh = true): Promise<void> {
-    if (!activeWorkspaceId) return;
-    setIsCalendarRefreshing(true);
-    try {
-      const snap = await client.listUpcomingCalendar(
-        activeWorkspaceId,
-        forceRefresh
-      );
-      setUpcomingCalendar(snap);
-    } catch {
-      setUpcomingCalendar((prev) => ({
-        ...prev,
-        syncState: "offlineCached",
-        statusNotice:
-          prev.events.length > 0
-            ? "Offline · showing cached schedule"
-            : "Calendar unreachable · working offline",
-      }));
+      showToast(err instanceof Error ? err.message : "Summary failed");
     } finally {
-      setIsCalendarRefreshing(false);
+      setBusyAction(null);
     }
-  }
+  };
 
-  async function handleSaveMatonKey(apiKey: string): Promise<void> {
-    if (!activeWorkspaceId) return;
-    await client.setMatonApiKey(apiKey);
-    await client.upsertCalendarSource({
-      workspaceId: activeWorkspaceId,
-      provider: "maton_google",
-      enabled: true,
-    });
-    await handleRefreshCalendar(true);
-  }
-
-  async function handleClearMatonKey(): Promise<void> {
-    if (!activeWorkspaceId) return;
-    await client.clearMatonApiKey();
-    await handleRefreshCalendar(true);
-  }
-
-  async function handleAddIcsSource(
-    provider: "ics_file" | "ics_url",
-    endpointOrPath: string
-  ): Promise<void> {
-    if (!activeWorkspaceId) return;
-    await client.upsertCalendarSource({
-      workspaceId: activeWorkspaceId,
-      provider,
-      endpointOrPath,
-      enabled: true,
-    });
-    await handleRefreshCalendar(true);
-  }
-
-  async function handleRemoveCalendarSource(sourceId: string): Promise<void> {
-    if (!activeWorkspaceId) return;
-    await client.removeCalendarSource(sourceId);
-    await handleRefreshCalendar(false);
-  }
-
-  async function handleImportIcsContent(
-    label: string | null,
-    rawIcs: string
-  ): Promise<void> {
-    if (!activeWorkspaceId) return;
-    await client.importIcsContent(activeWorkspaceId, label, rawIcs);
-    await handleRefreshCalendar(true);
-  }
-
-  async function handleLoadCalendarView(
-    horizonDays: number,
-    forceRefresh: boolean
-  ): Promise<UpcomingCalendarSnapshot> {
-    if (!activeWorkspaceId) return upcomingCalendar;
-    return client.listCalendarView(activeWorkspaceId, horizonDays, forceRefresh);
-  }
-
-  async function handleCaptureUpdated(): Promise<void> {
+  const handleRetranscribe = async () => {
     if (!activeCapture) return;
-    const [reloaded, nextOpenTasks, nextTelem] = await Promise.all([
-      client.getCaptureDetail(activeCapture.id),
-      activeWorkspaceId
-        ? client.listWorkspaceOpenTasks(activeWorkspaceId)
-        : Promise.resolve([]),
-      activeWorkspaceId
-        ? client.getTelemetry(activeWorkspaceId, activeCapture.asrModel)
-        : Promise.resolve(null),
-    ]);
-    setActiveCapture(reloaded);
-    setWorkspaceOpenTasks(nextOpenTasks);
-    if (nextTelem) {
-      setTelemetry(nextTelem);
-    }
-  }
-
-  const handleOpenAgentWorker = useCallback(() => {
-    const section = document.querySelector<HTMLElement>(
-      'section[aria-label="Agent Worker"]'
-    );
-    if (!section) return;
-    if (typeof section.scrollIntoView === "function") {
-      section.scrollIntoView({ behavior: "smooth", block: "nearest" });
-    }
-    const focusTarget = section.querySelector<HTMLElement>(
-      'button, select, input, [tabindex]:not([tabindex="-1"])'
-    );
-    focusTarget?.focus();
-  }, []);
-
-  async function handleSelectCalendarEvent(
-    event: UpcomingCalendarEvent
-  ): Promise<void> {
-    if (!activeWorkspaceId) return;
-    const created = await client.prepareCaptureFromEvent(
-      activeWorkspaceId,
-      event.id,
-      event.suggestedSubArea
-    );
-    setActiveBucket("Meetings");
-    setActiveSubArea("All");
-    setActiveTag(null);
-    setSearchQuery("");
-    setIsPlaying(false);
-    await refreshArchive(
-      activeWorkspaceId,
-      "Meetings",
-      "All",
-      null,
-      "",
-      created.id
-    );
-    setCurrentTimeMs(0);
-  }
-
-  async function handleSubmitMediaImport(
-    request: IngestMediaRequest
-  ): Promise<void> {
-    const res = await client.ingestMediaFile(request);
-    const targetBucket: PrimaryBucket =
-      activeBucket === "All" ? "All" : res.capture.area;
-    const targetSub =
-      targetBucket === "Meetings" ? res.capture.subArea ?? "All" : "All";
-    setActiveBucket(targetBucket);
-    setActiveSubArea(targetSub);
-    setActiveTag(null);
-    setSearchQuery("");
-    await refreshArchive(
-      activeWorkspaceId,
-      targetBucket,
-      targetSub,
-      null,
-      "",
-      res.capture.id
-    );
-    setCurrentTimeMs(0);
-    setIsPlaying(false);
-
     setIsTranscribing(true);
     try {
       const outcome = await client.enqueueAndRunTranscription({
-        captureId: res.capture.id,
-        micScratchWavPath: res.micScratchWavPath,
-        appScratchWavPath: res.appScratchWavPath,
+        captureId: activeCapture.id,
       });
       if (outcome.outcome === "processed") {
-        setActiveCapture(outcome.capture);
-        setTelemetry(outcome.telemetry);
-        void refreshTrackingSnapshot(
-          outcome.capture.workspaceId,
-          outcome.capture.id
-        );
+        await openCapture(outcome.capture.id);
+        await refreshArchive(activeWorkspaceId);
+        showToast("Transcript updated.");
       }
-    } catch {
-      // Keep imported Capture accessible even if local worker or Cloud STT key is not yet configured
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Transcription failed");
     } finally {
       setIsTranscribing(false);
     }
-  }
+  };
 
-  async function handleUpdateRetentionPolicy(
-    area: Area,
-    retainDays: number | null,
-    enabled: boolean
-  ): Promise<void> {
-    if (!activeWorkspaceId) return;
-    await client.updateRetentionPolicy(
-      activeWorkspaceId,
-      area,
-      retainDays,
-      enabled
-    );
-    const updated = await client.listRetentionPolicies(activeWorkspaceId);
-    setRetentionPolicies(updated);
-  }
+  const recentCaptures = useMemo(() => flattenArchive(archive), [archive]);
+  const activeWorkspace = useMemo(
+    () => workspaces.find((w) => w.id === activeWorkspaceId) ?? null,
+    [workspaces, activeWorkspaceId]
+  );
 
-  async function handleRunRetentionSweep(): Promise<RetentionSweepReport> {
-    const report = await client.runRetentionSweep(activeWorkspaceId);
-    await refreshArchive(
-      activeWorkspaceId,
-      activeBucket,
-      activeSubArea,
-      activeTag,
-      searchQuery,
-      activeCapture?.id
-    );
-    return report;
-  }
+  const isRecording =
+    recordingStatus.state === "recording" || recordingStatus.state === "paused";
+  const needsSetup =
+    transcription !== null &&
+    (!(transcription.runtime?.installed ?? false) ||
+      !transcription.models.some(
+        (m) => m.role === "asr" && m.availability !== "downloadable"
+      ));
 
-  async function handleManualCleanup(mode: ManualCleanupMode): Promise<void> {
-    if (!activeCapture) return;
-    setIsPlaying(false);
-    const outcome = await client.manualCleanupCapture(activeCapture.id, mode);
-    await refreshArchive(
-      activeWorkspaceId,
-      activeBucket,
-      activeSubArea,
-      activeTag,
-      searchQuery,
-      outcome.capture?.id ?? null
-    );
-  }
-
-  useEffect(() => {
-    function onKeyDown(e: KeyboardEvent): void {
-      const target = e.target as HTMLElement | null;
-      const ceAttr = target?.getAttribute?.("contenteditable");
-      const isEditable = Boolean(
-        target &&
-          (target.tagName === "INPUT" ||
-            target.tagName === "TEXTAREA" ||
-            target.tagName === "SELECT" ||
-            target.isContentEditable ||
-            ceAttr === "" ||
-            ceAttr === "true" ||
-            ceAttr === "plaintext-only")
-      );
-
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        setIsSearchModalOpen((prev) => !prev);
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "r") {
-        e.preventDefault();
-        void handleHotkeyRecordToggle();
-        return;
-      }
-      if (
-        !isEditable &&
-        (e.ctrlKey || e.metaKey) &&
-        e.shiftKey &&
-        e.key.toLowerCase() === "d"
-      ) {
-        e.preventDefault();
-        if (recordingStatus.state === "idle" && !isTranscribing) {
-          void handleStartDictation();
-        }
-        return;
-      }
-      if (!isEditable && e.code === "Space") {
-        e.preventDefault();
-        setIsPlaying((prev) => !prev);
-      }
-    }
-
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [
-    handleHotkeyRecordToggle,
-    handleStartDictation,
-    isTranscribing,
-    recordingStatus.state,
-  ]);
-
-  const engineState: CompanionEngineState =
-    recordingStatus.state === "recording"
-      ? "recording"
-      : isTranscribing
-        ? "transcribing"
-        : isPolishing
-          ? "polishing"
-          : "idle";
-
-  const pendingCards =
-    pendingMemoryCardsOverride ?? telemetry.pendingMemoryCards;
-
-  const activeWorkspace =
-    workspaces.find((w) => w.id === activeWorkspaceId) ?? null;
+  const isHome = mode === "home";
 
   return (
-    <div className="vh-shell">
-      <div className="vh-scroll-stage">
-        <div className="vh-workbench">
-          <LeftArchivePane
+    <div
+      className={`vh-v11-root ${isHome ? "is-home" : "is-workspace"}`}
+      data-glass-mode={appearance.theme}
+    >
+      {/* Top Centered Action Pill Bar — slides cleanly from center on Home to top-center in Workspace */}
+      <header className={`vh-action-dock ${isHome ? "is-launcher" : "is-docked"}`}>
+        {!isHome && (
+          <button
+            type="button"
+            className="vh-brand-pill"
+            onClick={() => setMode("home")}
+            title="Return to Home"
+          >
+            Voice Harness
+          </button>
+        )}
+
+        {isHome && (
+          <div className="vh-home-hero">
+            <h1 className="vh-home-title">Voice Harness</h1>
+            <p className="vh-home-status" role="status">
+              <span
+                className={`vh-status-dot ${
+                  needsSetup ? "is-warn" : isRecording ? "is-rec" : "is-ready"
+                }`}
+              />
+              <span>{modelWarmStatus}</span>
+            </p>
+          </div>
+        )}
+
+        <nav className="vh-primary-pills" aria-label="Primary actions">
+          <button
+            type="button"
+            className={`vh-hero-pill vh-hero-pill-record ${
+              isRecording ? "is-recording" : ""
+            }`}
+            onClick={() => void handleInstantRecordToggle()}
+            aria-pressed={isRecording}
+          >
+            <IconMic size={17} />
+            <span>
+              {isRecording
+                ? `Stop · ${formatElapsed(recordingStatus.elapsedMs)}`
+                : "Instant Record"}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            className={`vh-hero-pill ${mode === "calendar" ? "is-active" : ""}`}
+            onClick={() => setMode("calendar")}
+          >
+            <IconCalendar size={17} />
+            <span>Calendar</span>
+          </button>
+
+          <button
+            type="button"
+            className={`vh-hero-pill ${mode === "notes" ? "is-active" : ""}`}
+            onClick={() => setMode("notes")}
+          >
+            <IconNote size={17} />
+            <span>Notes</span>
+          </button>
+        </nav>
+
+        <div className="vh-dock-right">
+          <button
+            type="button"
+            className="vh-icon-pill"
+            onClick={() => void handleToggleGlassLook()}
+            aria-label="Toggle Light Glassy and Smoky Glassy"
+            title={
+              appearance.theme === "white-glass"
+                ? "Switch to Smoky Glassy"
+                : "Switch to Light Glassy"
+            }
+          >
+            <IconSunMoon size={16} />
+          </button>
+          <button
+            type="button"
+            className="vh-icon-pill"
+            onClick={() => {
+              setSettingsTab("models");
+              setSettingsOpen(true);
+            }}
+            aria-label="Open Settings"
+            title="Settings"
+          >
+            <IconSettings size={16} />
+          </button>
+        </div>
+      </header>
+
+      {/* Subtle in-app top recording / transcribing banner (no intrusive OS overlay) */}
+      {(isRecording || isTranscribing) && (
+        <div className="vh-live-banner" role="status" aria-live="polite">
+          <span className="vh-live-dot" />
+          <span>
+            {isTranscribing
+              ? "Transcribing locally…"
+              : `Recording ${
+                  recordingStatus.captureKind === "Capture-Meeting"
+                    ? "Meeting (Mic + System)"
+                    : "Dictation"
+                } · ${formatElapsed(recordingStatus.elapsedMs)}`}
+          </span>
+          {isRecording && (
+            <button
+              type="button"
+              className="vh-ghost-pill"
+              onClick={() => void handleInstantRecordToggle()}
+            >
+              Finish &amp; Transcribe
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* First-run / missing-model gentle Setup card on Home */}
+      {isHome && needsSetup && (
+        <section className="vh-setup-banner" aria-label="First-run speech setup">
+          <div>
+            <h2>Choose your local speech model</h2>
+            <p className="vh-muted-copy">
+              System language detected:{" "}
+              <strong>{(transcription?.detectedLocale ?? "de").toUpperCase()}</strong>.
+              Recommended: <strong>Parakeet Ultra (Q8_0)</strong> + native engine (~22 MB).
+            </p>
+          </div>
+          <button
+            type="button"
+            className="vh-pill-btn vh-pill-btn-primary"
+            onClick={() => {
+              setSettingsTab("models");
+              setSettingsOpen(true);
+            }}
+          >
+            Open Setup
+          </button>
+        </section>
+      )}
+
+      {/* Calm Home Shortcut Hints */}
+      {isHome && !loading && (
+        <div className="vh-home-footer-hints">
+          <span>
+            Press <kbd>Ctrl+Shift+D</kbd> anywhere in-app to dictate
+          </span>
+          <span>·</span>
+          <span>
+            <kbd>Ctrl+K</kbd> to search
+          </span>
+        </div>
+      )}
+
+      {/* Clean 2-Column Workspace (Left Sidebar + Center Focus; Right Clean & Open) */}
+      {!isHome && (
+        <div className="vh-workspace-grid">
+          <MinimalSidebar
             workspaces={workspaces}
             activeWorkspaceId={activeWorkspaceId}
-            onSelectWorkspace={(wsId) => void handleSelectWorkspace(wsId)}
-            onCreateWorkspace={(name) => void handleCreateWorkspace(name)}
-            appearance={appearance}
-            onUpdateAppearance={(upd) => void handleUpdateAppearance(upd)}
-            retentionPolicies={retentionPolicies}
-            onUpdateRetentionPolicy={handleUpdateRetentionPolicy}
-            onRunRetentionSweep={handleRunRetentionSweep}
-            engineState={engineState}
-            pendingMemoryCards={pendingCards}
-            onImportClick={() => setShowImportModal(true)}
-            onRecordClick={() => void handleToggleRecordPopover()}
-            onStartDictation={() => void handleStartDictation()}
-            activeModelLabel={telemetry.activeModel}
-            autoMeetingMonitor={capturePrefs.autoMeetingMonitor}
-            onToggleAutoMeetingMonitor={(enabled) =>
-              void handleToggleAutoMeetingMonitor(enabled)
-            }
-            matchedMeetingBanner={matchedMeetingBanner}
-            onStartDetectedMeeting={() => void handleStartDetectedMeeting()}
-            onDismissMeetingBanner={handleDismissMeetingBanner}
-            showRecordingPopover={showRecordingPopover}
-            recordingProposal={recordingProposal}
-            recordingStatus={recordingStatus}
-            onRefreshRecordingProposal={() => refreshRecordingProposal()}
-            onStartRecording={handleStartRecording}
-            onPauseRecording={handlePauseRecording}
-            onResumeRecording={handleResumeRecording}
-            onStopRecording={handleStopRecording}
-            onToggleSourceRule={handleToggleSourceRule}
-            onUpsertSourceRule={handleUpsertSourceRule}
-            onDeleteSourceRule={handleDeleteSourceRule}
-            onCloseRecordingPopover={() => setShowRecordingPopover(false)}
-            searchQuery={searchQuery}
-            onSearchChange={(q) => void handleSearchChange(q)}
-            searchInputRef={searchInputRef}
-            activeBucket={activeBucket}
-            onSelectBucket={(b) => void handleSelectBucket(b)}
-            activeSubArea={activeSubArea}
-            onSelectSubArea={(s) => void handleSelectSubArea(s)}
-            workspaceTags={workspaceTags}
-            activeTag={activeTag}
-            onToggleTagFilter={(t) => void handleToggleTagFilter(t)}
             archive={archive}
-            selectedCaptureId={activeCapture?.id ?? null}
-            onSelectCapture={(id) => void handleSelectCapture(id)}
-            onOpenSearchModal={() => setIsSearchModalOpen(true)}
-            onOpenExport={() => setIsExportModalOpen(true)}
-            onOpenMemory={() => setMemoryModalTab("cards")}
-            sortRules={sortRules}
-            onChangeSortRules={(rules) => void handleChangeSortRules(rules)}
-            archiveViewMode={archiveViewMode}
-            onChangeArchiveViewMode={setArchiveViewMode}
-            capturePrefs={capturePrefs}
-            onUpdateCapturePrefs={(next) => void handleUpdateCapturePrefs(next)}
-          />
-
-          <CenterCapturePane
-            capture={activeCapture}
-            mediaStreamUrl={mediaStreamUrl}
-            currentTimeMs={currentTimeMs}
-            isPlaying={isPlaying}
-            isPolishing={isPolishing}
-            polishProfiles={polishProfiles}
-            onTogglePlay={() => setIsPlaying((prev) => !prev)}
-            onSeekMs={(ms) => setCurrentTimeMs(ms)}
-            onPlaybackTimeUpdate={(ms) => {
-              mediaClockDrivingRef.current = true;
-              setCurrentTimeMs(ms);
-            }}
-            onPlaybackEnded={() => {
-              mediaClockDrivingRef.current = false;
-              setIsPlaying(false);
-              setCurrentTimeMs(0);
-            }}
-            onTogglePin={() => void handleTogglePin()}
-            onUpdateOrganization={(area, sub, folder) =>
-              void handleUpdateOrganization(area, sub, folder)
-            }
-            onAttachTag={(tag) => void handleAttachTag(tag)}
-            onDetachTag={(tag) => void handleDetachTag(tag)}
-            onUpdateBlockText={(blkId, txt) =>
-              void handleUpdateBlockText(blkId, txt)
-            }
-            onSplitBlock={(blkId, offset) => handleSplitBlock(blkId, offset)}
-            onMergeBlocks={(firstId, secondId) =>
-              handleMergeBlocks(firstId, secondId)
-            }
-            onRenameSpeaker={(spkId, name) => handleRenameSpeaker(spkId, name)}
-            onMergeSpeakers={(srcId, tgtId) =>
-              handleMergeSpeakers(srcId, tgtId)
-            }
-            onUpsertEditorNote={(blkId, txt) =>
-              handleUpsertEditorNote(blkId, txt)
-            }
-            onDeleteEditorNote={(blkId) => handleDeleteEditorNote(blkId)}
-            onRevertBlockHeal={(blkId, healId) =>
-              handleRevertBlockHeal(blkId, healId)
-            }
-            onRunPolish={(profId, provOverride, modOverride) =>
-              void handleRunPolish(profId, provOverride, modOverride)
-            }
-            llmSettings={llmSettings}
-            polishError={polishError}
-            onDismissPolishError={() => setPolishError(null)}
-            onOpenPolishModal={(tab) => setPolishModalTab(tab)}
-            onManualCleanup={(mode) => void handleManualCleanup(mode)}
-            onOpenEngine={() => setIsEngineModalOpen(true)}
-            onOpenAgentWorker={handleOpenAgentWorker}
-          />
-
-          <RightHorizonPane
-            upcomingCalendar={upcomingCalendar}
-            isCalendarRefreshing={isCalendarRefreshing}
-            onRefreshCalendar={() => void handleRefreshCalendar(true)}
-            onSaveMatonKey={(key) => handleSaveMatonKey(key)}
-            onClearMatonKey={() => handleClearMatonKey()}
-            onAddIcsSource={(prov, target) => handleAddIcsSource(prov, target)}
-            onRemoveCalendarSource={(srcId) =>
-              handleRemoveCalendarSource(srcId)
-            }
-            onSelectCalendarEvent={(ev) => handleSelectCalendarEvent(ev)}
+            activeCaptureId={activeCapture?.id ?? null}
             activeCapture={activeCapture}
-            workspaceOpenTasks={workspaceOpenTasks}
-            onToggleTask={(tid, done) => void handleToggleTask(tid, done)}
-            onSeekCurrentCaptureMs={(ms) => setCurrentTimeMs(ms)}
-            onJumpToCaptureMs={(cid, ms) => void handleJumpToCaptureMs(cid, ms)}
-            workspaceId={activeWorkspaceId}
-            client={client}
-            onImportIcsContent={handleImportIcsContent}
-            onLoadCalendarView={handleLoadCalendarView}
-            llmSettings={llmSettings}
-            polishProfiles={polishProfiles}
-            isPolishing={isPolishing}
-            onRunPolish={executePolish}
-            onCaptureUpdated={handleCaptureUpdated}
-            onOpenProvidersModal={() => setPolishModalTab("providers")}
-            mcpStatus={mcpStatus}
-            onMcpStatusChange={setMcpStatus}
-            trackingSnapshot={trackingSnapshot}
-            onTrackingSnapshotChange={setTrackingSnapshot}
+            knownSpeakersByCapture={knownSpeakersByCapture}
+            customFolders={customFolders}
+            sortRules={sortRules}
+            onSelectCapture={(id) => {
+              setMode("notes");
+              void openCapture(id);
+            }}
+            onSelectWorkspace={async (wsId) => {
+              const boot = await client.setActiveWorkspace(wsId);
+              setActiveWorkspaceId(boot.activeWorkspaceId);
+              setArchive(boot.archive);
+              if (boot.activeCapture) {
+                await openCapture(boot.activeCapture.id);
+              } else {
+                setActiveCapture(null);
+              }
+              await refreshAuxiliary(boot.activeWorkspaceId, boot.activeCapture?.id);
+            }}
+            onCreateWorkspace={async (name) => {
+              const ws = await client.createWorkspace(name);
+              const boot = await client.setActiveWorkspace(ws.id);
+              setWorkspaces(boot.workspaces);
+              setActiveWorkspaceId(boot.activeWorkspaceId);
+              setArchive(boot.archive);
+              setActiveCapture(boot.activeCapture);
+            }}
+            onCreateCustomFolder={(folderPath) => {
+              setCustomFolders((prev) => {
+                if (prev.includes(folderPath)) return prev;
+                const next = [...prev, folderPath];
+                try {
+                  window.localStorage.setItem(
+                    "vh-custom-folders",
+                    JSON.stringify(next)
+                  );
+                } catch {
+                  // ignore storage errors
+                }
+                return next;
+              });
+              showToast(`Folder "${folderPath}" added.`);
+            }}
+            onChangeSortRules={(rules) => {
+              setSortRules(rules);
+              if (activeWorkspaceId) void refreshArchive(activeWorkspaceId, rules);
+            }}
+            onOpenSearch={() => setSearchOpen(true)}
+            onOpenImport={() => setImportOpen(true)}
           />
-        </div>
-      </div>
 
-      {showImportModal && activeWorkspaceId && (
+          <main className="vh-focus-canvas" aria-label="Workspace content">
+            {mode === "calendar" ? (
+              <MinimalCalendarView
+                snapshot={calendar}
+                recentCaptures={recentCaptures}
+                onPrepareEvent={async (ev: UpcomingCalendarEvent) => {
+                  const created = await client.prepareCaptureFromEvent(
+                    activeWorkspaceId,
+                    ev.id || ev.title,
+                    ev.suggestedSubArea
+                  );
+                  await refreshArchive(activeWorkspaceId);
+                  await openCapture(created.id);
+                  setMode("notes");
+                }}
+                onSelectCapture={(id) => {
+                  setMode("notes");
+                  void openCapture(id);
+                }}
+                onRefresh={async (days) => {
+                  const next = await client.listCalendarView(
+                    activeWorkspaceId,
+                    days,
+                    true
+                  );
+                  setCalendar(next);
+                }}
+                onOpenCalendarSettings={() => {
+                  setSettingsTab("calendar");
+                  setSettingsOpen(true);
+                }}
+                onQuickAddIcsUrl={async (url) => {
+                  await client.upsertCalendarSource({
+                    workspaceId: activeWorkspaceId,
+                    provider: "ics_url",
+                    label: "ICS Calendar",
+                    endpointOrPath: url,
+                    enabled: true,
+                  });
+                  const next = await client.listCalendarView(
+                    activeWorkspaceId,
+                    7,
+                    true
+                  );
+                  setCalendar(next);
+                  showToast("Calendar feed connected.");
+                }}
+              />
+            ) : activeCapture ? (
+              <div className="vh-note-surface">
+                <header className="vh-note-header">
+                  <div className="vh-note-title-block">
+                    <h2 className="vh-note-title">{activeCapture.title}</h2>
+                    <div className="vh-note-meta-pills">
+                      <span className="vh-meta-pill">
+                        {activeCapture.folder || activeCapture.area}
+                      </span>
+                      <span className="vh-meta-pill">{activeCapture.asrModel}</span>
+                      {activeCapture.tags.map((t) => (
+                        <button
+                          key={t}
+                          type="button"
+                          className="vh-meta-pill"
+                          title="Click to remove tag"
+                          onClick={async () => {
+                            await client.detachTag(activeCapture.id, t);
+                            await openCapture(activeCapture.id, currentTimeMs);
+                            await refreshArchive(activeWorkspaceId);
+                          }}
+                        >
+                          #{t} ×
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        className="vh-ghost-pill"
+                        onClick={() => {
+                          setFolderDraft(activeCapture.folder ?? "");
+                          setEditingFolder((v) => !v);
+                        }}
+                      >
+                        Move / Tag
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="vh-note-actions">
+                    <button
+                      type="button"
+                      className="vh-pill-btn"
+                      disabled={busyAction === "summarize"}
+                      onClick={() => void handleSummarizeCapture()}
+                    >
+                      {busyAction === "summarize" ? "Summarizing…" : "Summarize"}
+                    </button>
+                    <button
+                      type="button"
+                      className="vh-pill-btn vh-pill-btn-primary"
+                      disabled={busyAction === "notion"}
+                      onClick={() => void handleSendToNotion()}
+                    >
+                      {busyAction === "notion" ? "Sending…" : "Send to Notion"}
+                    </button>
+                    <button
+                      type="button"
+                      className="vh-ghost-pill"
+                      onClick={() => void handleRetranscribe()}
+                      disabled={isTranscribing}
+                    >
+                      Re-transcribe
+                    </button>
+                    <button
+                      type="button"
+                      className="vh-ghost-pill"
+                      onClick={() => setExportOpen(true)}
+                    >
+                      Export
+                    </button>
+                  </div>
+                </header>
+
+                {editingFolder && (
+                  <div className="vh-org-bar">
+                    <form
+                      className="vh-inline-add"
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        const updated = await client.updateCaptureOrganization(
+                          activeCapture.id,
+                          activeCapture.area,
+                          activeCapture.subArea,
+                          folderDraft.trim() || null
+                        );
+                        setActiveCapture(updated);
+                        await refreshArchive(activeWorkspaceId);
+                        setEditingFolder(false);
+                      }}
+                    >
+                      <input
+                        type="text"
+                        className="vh-pill-input"
+                        placeholder="Folder path (e.g. Selbstständigkeit/Kunde A)"
+                        value={folderDraft}
+                        onChange={(e) => setFolderDraft(e.target.value)}
+                      />
+                      <button type="submit" className="vh-pill-btn">
+                        Move
+                      </button>
+                    </form>
+                    <form
+                      className="vh-inline-add"
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        if (!tagDraft.trim()) return;
+                        await client.attachTag(activeCapture.id, tagDraft.trim());
+                        setTagDraft("");
+                        await openCapture(activeCapture.id, currentTimeMs);
+                        await refreshArchive(activeWorkspaceId);
+                      }}
+                    >
+                      <input
+                        type="text"
+                        className="vh-pill-input"
+                        placeholder="+ Add #topic tag"
+                        value={tagDraft}
+                        onChange={(e) => setTagDraft(e.target.value)}
+                      />
+                      <button type="submit" className="vh-pill-btn">
+                        Tag
+                      </button>
+                    </form>
+                  </div>
+                )}
+
+                {/* Audio Player + Waveform at top of Note */}
+                <div className="vh-player-card">
+                  <PlayerWaveform
+                    capture={activeCapture}
+                    mediaStreamUrl={mediaStreamUrl}
+                    currentTimeMs={currentTimeMs}
+                    isPlaying={isPlaying}
+                    onTogglePlay={() => setIsPlaying((p) => !p)}
+                    onSeekMs={(ms) => setCurrentTimeMs(ms)}
+                    onTogglePin={async () => {
+                      const nextPinned = await client.setCapturePinned(
+                        activeCapture.id,
+                        !activeCapture.pinned
+                      );
+                      setActiveCapture({ ...activeCapture, pinned: nextPinned });
+                      await refreshArchive(activeWorkspaceId);
+                    }}
+                    speakerFilterId={speakerFilterId}
+                    onToggleSpeakerFilter={(id) =>
+                      setSpeakerFilterId((prev) => (prev === id ? null : id))
+                    }
+                    onPlaybackTimeUpdate={(ms) => setCurrentTimeMs(ms)}
+                    onPlaybackEnded={() => setIsPlaying(false)}
+                  />
+
+                  {/* Speaker Talk-Time Bar + ICS Attendee Assignment Dropdown */}
+                  <SpeakerBar
+                    speakers={activeCapture.speakers}
+                    calendarEvents={calendar?.events ?? []}
+                    captureTitle={activeCapture.title}
+                    onRenameSpeaker={async (speakerId, newName) => {
+                      const updated = await client.renameSpeaker(
+                        activeCapture.id,
+                        speakerId,
+                        newName
+                      );
+                      setActiveCapture(updated);
+                      setKnownSpeakersByCapture((prev) => ({
+                        ...prev,
+                        [updated.id]: updated.speakers
+                          .filter((s) => !s.isSelf)
+                          .map((s) => s.name),
+                      }));
+                      showToast(`Assigned speaker to ${newName}.`);
+                    }}
+                  />
+                </div>
+
+                {/* Latest Summary & Action Items Card (only shown when present) */}
+                {(activeCapture.polishOutputs.length > 0 ||
+                  activeCapture.tasks.length > 0) && (
+                  <section className="vh-summary-card" aria-label="Summary and tasks">
+                    {activeCapture.polishOutputs[0] && (
+                      <div className="vh-summary-body">
+                        <span className="vh-micro-label">
+                          {activeCapture.polishOutputs[0].profileName}
+                        </span>
+                        <p className="vh-summary-text">
+                          {activeCapture.polishOutputs[0].summary ||
+                            activeCapture.polishOutputs[0].contentMd}
+                        </p>
+                      </div>
+                    )}
+                    {activeCapture.tasks.length > 0 && (
+                      <div className="vh-tasks-strip">
+                        <span className="vh-micro-label">Action Items</span>
+                        {activeCapture.tasks.map((task) => (
+                          <label key={task.id} className="vh-task-row">
+                            <input
+                              type="checkbox"
+                              checked={task.done}
+                              onChange={async (e) => {
+                                await client.toggleTask(task.id, e.target.checked);
+                                await openCapture(activeCapture.id, currentTimeMs);
+                              }}
+                            />
+                            <span className={task.done ? "is-done" : ""}>
+                              {task.text}
+                            </span>
+                          </label>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                )}
+
+                {/* Clean Focus Transcript Surface */}
+                <div className="vh-transcript-card">
+                  <TranscriptSurface
+                    capture={activeCapture}
+                    currentTimeMs={currentTimeMs}
+                    speakerFilterId={speakerFilterId}
+                    onSeekMs={(ms) => setCurrentTimeMs(ms)}
+                    onUpdateBlockText={async (blockId, nextText) => {
+                      await client.updateTranscriptBlockText(blockId, nextText);
+                      await openCapture(activeCapture.id, currentTimeMs);
+                    }}
+                    onSplitBlock={async (blockId, charOffset) => {
+                      const res = await client.splitTranscriptBlock(
+                        blockId,
+                        charOffset
+                      );
+                      await openCapture(activeCapture.id, currentTimeMs);
+                      return res.second.id;
+                    }}
+                    onMergeBlocks={async (a, b) => {
+                      await client.mergeTranscriptBlocks(a, b);
+                      await openCapture(activeCapture.id, currentTimeMs);
+                    }}
+                    onRenameSpeaker={async (speakerId, newName) => {
+                      const updated = await client.renameSpeaker(
+                        activeCapture.id,
+                        speakerId,
+                        newName
+                      );
+                      setActiveCapture(updated);
+                    }}
+                    onMergeSpeakers={async (src, dst) => {
+                      const updated = await client.mergeSpeakers(
+                        activeCapture.id,
+                        src,
+                        dst
+                      );
+                      setActiveCapture(updated);
+                    }}
+                    onUpsertEditorNote={async (blockId, text) => {
+                      await client.upsertEditorNote(blockId, text);
+                      await openCapture(activeCapture.id, currentTimeMs);
+                    }}
+                    onDeleteEditorNote={async (blockId) => {
+                      await client.deleteEditorNote(blockId);
+                      await openCapture(activeCapture.id, currentTimeMs);
+                    }}
+                  />
+                </div>
+              </div>
+            ) : (
+              <div className="vh-empty-canvas">
+                <h2>Select a note or start recording</h2>
+                <p className="vh-muted-copy">
+                  Your transcripts, speakers, and summaries live here.
+                </p>
+                <button
+                  type="button"
+                  className="vh-pill-btn vh-pill-btn-primary"
+                  onClick={() => void handleInstantRecordToggle()}
+                >
+                  Instant Record
+                </button>
+              </div>
+            )}
+          </main>
+        </div>
+      )}
+
+      {/* Subtle Floating Toast */}
+      {toast && (
+        <div className="vh-toast" role="status" aria-live="polite">
+          {toast}
+        </div>
+      )}
+
+      {/* Unified Settings Drawer */}
+      <SettingsModal
+        open={settingsOpen}
+        initialTab={settingsTab}
+        onClose={() => setSettingsOpen(false)}
+        appearance={appearance}
+        onUpdateAppearance={async (input: UpdateAppearanceInput) => {
+          const updated = await client.updateAppearance(input);
+          setAppearance(updated);
+          applyAppearanceToDom(updated);
+        }}
+        chimeEnabled={chimeEnabled}
+        onToggleChime={setChimeEnabled}
+        capturePrefs={capturePrefs}
+        onUpdateCapturePrefs={async (prefs) => {
+          const updated = await client.updateCaptureWorkbenchPrefs(prefs);
+          setCapturePrefs(updated);
+        }}
+        transcription={transcription}
+        onSelectLocalModel={async (modelId, useVulkan, languageHint) => {
+          await client.setWorkspaceTranscriptionSelection(activeWorkspaceId, {
+            backendMode: "local_gguf",
+            localModelId: modelId,
+            computeTarget: useVulkan ? "vulkan" : "cpu_only",
+            cloudProvider:
+              transcription?.workspaceDefault.cloudProvider ?? "groq_whisper",
+            cloudModel:
+              transcription?.workspaceDefault.cloudModel ??
+              "whisper-large-v3-turbo",
+            languageHint,
+          });
+          await refreshAuxiliary(activeWorkspaceId, activeCapture?.id);
+        }}
+        onDownloadModel={async (modelId) => {
+          await client.downloadSpeechModel(modelId);
+          await refreshAuxiliary(activeWorkspaceId, activeCapture?.id);
+        }}
+        onInstallRuntime={async () => {
+          await client.installNativeRuntime();
+          await refreshAuxiliary(activeWorkspaceId, activeCapture?.id);
+        }}
+        onWarmupModel={async () => {
+          const warmed = await client.warmupTranscriptionModel(activeWorkspaceId);
+          setModelWarmStatus(
+            warmed.loadedBackend
+              ? `Model ready · ${warmed.loadedBackend}`
+              : "Model ready"
+          );
+          await refreshAuxiliary(activeWorkspaceId, activeCapture?.id);
+        }}
+        calendar={calendar}
+        onAddIcsUrl={async (label, url) => {
+          await client.upsertCalendarSource({
+            workspaceId: activeWorkspaceId,
+            provider: "ics_url",
+            label,
+            endpointOrPath: url,
+            enabled: true,
+          });
+          const next = await client.listCalendarView(activeWorkspaceId, 7, true);
+          setCalendar(next);
+        }}
+        onImportIcsText={async (label, raw) => {
+          await client.importIcsContent(activeWorkspaceId, label, raw);
+          const next = await client.listCalendarView(activeWorkspaceId, 7, true);
+          setCalendar(next);
+        }}
+        onRemoveCalendarSource={async (sourceId) => {
+          await client.removeCalendarSource(sourceId);
+          const next = await client.listCalendarView(activeWorkspaceId, 7, true);
+          setCalendar(next);
+        }}
+        notionConfig={notionConfig}
+        onSaveNotionConfig={async (
+          parentKind: NotionParentKind,
+          parentId: string,
+          apiKey: string
+        ) => {
+          if (apiKey.trim()) {
+            await client.setNotionApiKey(apiKey.trim());
+          }
+          const updated = await client.updateNotionConfig({
+            parentKind,
+            parentId,
+          });
+          setNotionConfig(updated);
+        }}
+        onClearNotionKey={async () => {
+          const updated = await client.clearNotionApiKey();
+          setNotionConfig(updated);
+        }}
+        mcpStatus={mcpStatus}
+        onInstallMcp={async () => {
+          const updated = await client.installClaudeDesktopMcp();
+          setMcpStatus(updated);
+        }}
+        llmSettings={llmSettings}
+        onSetLlmKey={async (providerId, apiKey) => {
+          await client.setLlmProviderApiKey(providerId, apiKey);
+          const next = await client.listLlmProviders();
+          setLlmSettings(next);
+        }}
+        tracking={tracking}
+        onToggleTracking={async (enabled, autoAnalyze) => {
+          await client.updateTrackingSettings({
+            workspaceId: activeWorkspaceId,
+            enabled,
+            autoAnalyzeOnTranscribe: autoAnalyze,
+          });
+          const next = await client.getTrackingSnapshot(
+            activeWorkspaceId,
+            activeCapture?.id
+          );
+          setTracking(next);
+        }}
+      />
+
+      {/* Search, Import & Export Modals */}
+      <SearchModal
+        isOpen={searchOpen}
+        workspaceId={activeWorkspaceId}
+        workspaceName={activeWorkspace?.name ?? "Workspace"}
+        client={client}
+        onClose={() => setSearchOpen(false)}
+        onSelectHit={(hit: SearchHit) => {
+          setSearchOpen(false);
+          setMode("notes");
+          void openCapture(hit.captureId, hit.jumpMs);
+        }}
+      />
+
+      {importOpen && (
         <ImportMediaModal
           workspaceId={activeWorkspaceId}
-          onProbeFile={(p) => client.probeMediaFile(p)}
-          onSubmitImport={handleSubmitMediaImport}
-          onClose={() => setShowImportModal(false)}
+          onProbeFile={(path) => client.probeMediaFile(path)}
+          onSubmitImport={async (req: IngestMediaRequest) => {
+            const res = await client.ingestMediaFile(req);
+            setImportOpen(false);
+            await refreshArchive(activeWorkspaceId);
+            await openCapture(res.capture.id);
+            setMode("notes");
+            showToast(`Imported "${res.capture.title}".`);
+          }}
+          onClose={() => setImportOpen(false)}
         />
       )}
 
-      <TelemetryStatusBar
-        telemetry={telemetry}
-        onOpenEngine={() => setIsEngineModalOpen(true)}
-      />
-
-      <TranscriptionEngineModal
-        isOpen={isEngineModalOpen}
-        workspaceId={activeWorkspaceId}
-        workspaceName={activeWorkspace?.name ?? "Workspace"}
-        activeCapture={activeCapture}
-        client={client}
-        onClose={() => setIsEngineModalOpen(false)}
-        onTranscribingStateChange={(active) => setIsTranscribing(active)}
-        onTranscriptionCompleted={(updatedCap, updatedTelem) => {
-          setActiveCapture(updatedCap);
-          setTelemetry(updatedTelem);
-          void refreshTrackingSnapshot(
-            updatedCap.workspaceId,
-            updatedCap.id
-          );
-        }}
-      />
-
-      <SearchModal
-        isOpen={isSearchModalOpen}
-        workspaceId={activeWorkspaceId}
-        workspaceName={activeWorkspace?.name ?? "Workspace"}
-        client={client}
-        onClose={() => setIsSearchModalOpen(false)}
-        onSelectHit={(hit) => void handleSelectSearchHit(hit)}
-      />
-
       <ExportModal
-        isOpen={isExportModalOpen}
+        isOpen={exportOpen}
         activeCapture={activeCapture}
         activeWorkspace={activeWorkspace}
         client={client}
-        onClose={() => setIsExportModalOpen(false)}
-      />
-
-      <PolishProvidersModal
-        isOpen={polishModalTab !== null}
-        initialTab={polishModalTab ?? "providers"}
-        workspaceId={activeWorkspaceId}
-        llmSettings={llmSettings}
-        polishProfiles={polishProfiles}
-        onClose={() => setPolishModalTab(null)}
-        onSaveApiKey={handleSaveProviderApiKey}
-        onClearApiKey={handleClearProviderApiKey}
-        onConfigureProvider={handleConfigureLlmProvider}
-        onCreateProfile={handleCreatePolishProfile}
-        onUpdateProfile={handleUpdatePolishProfile}
-        onDeleteProfile={handleDeletePolishProfile}
-      />
-
-      <HarnessMemoryModal
-        isOpen={memoryModalTab !== null}
-        initialTab={memoryModalTab ?? "cards"}
-        workspaceId={activeWorkspaceId}
-        workspaceName={activeWorkspace?.name ?? "Workspace"}
-        client={client}
-        onClose={() => setMemoryModalTab(null)}
-        onMemoryMutated={handleMemoryMutated}
-        onSeekCaptureSnippet={(cid, ms) => {
-          if (activeCapture?.id === cid) {
-            setCurrentTimeMs(ms);
-          } else {
-            void handleJumpToCaptureMs(cid, ms);
-          }
-        }}
+        onClose={() => setExportOpen(false)}
       />
     </div>
   );
 }
+
+export default App;

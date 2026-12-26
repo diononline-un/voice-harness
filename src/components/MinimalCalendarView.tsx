@@ -1,26 +1,45 @@
-import React, { useMemo, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import type {
   CaptureSummary,
   UpcomingCalendarEvent,
   UpcomingCalendarSnapshot,
 } from "../types";
+import {
+  IconChevronLeft,
+  IconChevronRight,
+  IconMic,
+  IconRefresh,
+} from "./Icons";
 
 export type CalendarRangeMode = "5d" | "7d" | "month";
 
 export interface MinimalCalendarViewProps {
   snapshot: UpcomingCalendarSnapshot | null;
   recentCaptures: CaptureSummary[];
-  onPrepareEvent: (event: UpcomingCalendarEvent) => Promise<void>;
+  onPrepareEvent: (event: UpcomingCalendarEvent, startRecording?: boolean) => Promise<void>;
   onSelectCapture: (captureId: string) => void;
   onRefresh: (horizonDays: number) => Promise<void>;
   onOpenCalendarSettings: () => void;
   onQuickAddIcsUrl: (url: string) => Promise<void>;
+  onImportIcsFile: (label: string, rawIcs: string) => Promise<void>;
 }
 
 function sameDayKey(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
     d.getDate()
   ).padStart(2, "0")}`;
+}
+
+function formatDurationShort(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000));
+  return `${Math.floor(s / 60)}m`;
+}
+
+function formatClockOnly(ev: UpcomingCalendarEvent): string {
+  const cleaned = ev.timeLabel
+    .replace(/^(Today|Tomorrow|Mon|Tue|Wed|Thu|Fri|Sat|Sun)[^0-9]*,?\s*/i, "")
+    .trim();
+  return cleaned || ev.timeLabel;
 }
 
 export function MinimalCalendarView({
@@ -31,34 +50,62 @@ export function MinimalCalendarView({
   onRefresh,
   onOpenCalendarSettings,
   onQuickAddIcsUrl,
+  onImportIcsFile,
 }: MinimalCalendarViewProps): React.ReactElement {
   const [range, setRange] = useState<CalendarRangeMode>("5d");
+  const [dayOffset, setDayOffset] = useState(0);
   const [collapsed, setCollapsed] = useState(false);
   const [quickUrl, setQuickUrl] = useState("");
   const [busy, setBusy] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const hasSources = (snapshot?.sources.length ?? 0) > 0;
   const events = snapshot?.events ?? [];
 
   const switchRange = async (next: CalendarRangeMode) => {
     setRange(next);
+    setDayOffset(0);
     const days = next === "5d" ? 5 : next === "7d" ? 7 : 31;
     await onRefresh(days);
   };
 
+  const stepDays = range === "5d" ? 5 : range === "7d" ? 7 : 28;
+
+  const anchorDate = useMemo(() => {
+    const d = new Date();
+    d.setHours(0, 0, 0, 0);
+    d.setDate(d.getDate() + dayOffset);
+    return d;
+  }, [dayOffset]);
+
+  const monthHeading = useMemo(
+    () =>
+      anchorDate.toLocaleDateString(undefined, {
+        month: "long",
+        year: "numeric",
+      }),
+    [anchorDate]
+  );
+
   const dayColumns = useMemo(() => {
+    const todayKey = sameDayKey(new Date());
     const count = range === "5d" ? 5 : range === "7d" ? 7 : 28;
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const cols: { key: string; weekday: string; dayNum: number; isToday: boolean; events: UpcomingCalendarEvent[] }[] = [];
+    const cols: {
+      key: string;
+      weekday: string;
+      dayNum: number;
+      isToday: boolean;
+      events: UpcomingCalendarEvent[];
+    }[] = [];
+
     for (let i = 0; i < count; i += 1) {
-      const d = new Date(today.getTime() + i * 86_400_000);
+      const d = new Date(anchorDate.getTime() + i * 86_400_000);
       const key = sameDayKey(d);
       cols.push({
         key,
         weekday: d.toLocaleDateString(undefined, { weekday: "short" }),
         dayNum: d.getDate(),
-        isToday: i === 0,
+        isToday: key === todayKey,
         events: events.filter((ev) => {
           const parsed = new Date(ev.startsAt);
           return !Number.isNaN(parsed.getTime()) && sameDayKey(parsed) === key;
@@ -66,9 +113,8 @@ export function MinimalCalendarView({
       });
     }
     return cols;
-  }, [range, events]);
+  }, [range, anchorDate, events]);
 
-  // Last 5 recorded meetings/notes -> highlighted current/next -> following fadeout
   const pastFive = useMemo(
     () =>
       recentCaptures
@@ -80,6 +126,19 @@ export function MinimalCalendarView({
   const currentOrNext = events[0] ?? null;
   const following = events.slice(1, 9);
 
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setBusy(true);
+    try {
+      const text = await file.text();
+      await onImportIcsFile(file.name.replace(/\.ics$/i, ""), text);
+    } finally {
+      setBusy(false);
+      e.target.value = "";
+    }
+  };
+
   if (!hasSources && events.length === 0) {
     return (
       <section className="vh-calendar-shell" aria-label="Calendar">
@@ -88,7 +147,7 @@ export function MinimalCalendarView({
             <div>
               <h2>Calendar</h2>
               <p className="vh-muted-copy">
-                Connect any ICS subscription (<code>webcal://</code> or <code>.ics</code>) to see meetings and auto-suggest speaker names from invitees.
+                Connect any ICS subscription (<code>webcal://</code> or <code>.ics</code>) to view meetings and auto-suggest speaker names from invitees.
               </p>
             </div>
             <button
@@ -124,15 +183,22 @@ export function MinimalCalendarView({
               />
               <button
                 type="submit"
-                className="vh-pill-btn vh-pill-btn-primary"
+                className="vh-pill-btn vh-pill-btn-primary vh-magnetic"
                 disabled={busy || !quickUrl.trim()}
               >
                 {busy ? "Connecting…" : "Connect ICS"}
               </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".ics,text/calendar"
+                className="sr-only"
+                onChange={(e) => void handleFileChange(e)}
+              />
               <button
                 type="button"
-                className="vh-pill-btn"
-                onClick={onOpenCalendarSettings}
+                className="vh-pill-btn vh-magnetic"
+                onClick={() => fileInputRef.current?.click()}
               >
                 Import .ics file
               </button>
@@ -149,6 +215,35 @@ export function MinimalCalendarView({
       aria-label="Calendar"
     >
       <div className="vh-calendar-header">
+        <div className="vh-cal-title-group">
+          <h2 className="vh-cal-month-title">{monthHeading}</h2>
+          <div className="vh-cal-nav-pills">
+            <button
+              type="button"
+              className="vh-icon-pill vh-icon-pill-sm vh-magnetic"
+              aria-label="Previous range"
+              onClick={() => setDayOffset((d) => d - stepDays)}
+            >
+              <IconChevronLeft size={14} />
+            </button>
+            <button
+              type="button"
+              className="vh-ghost-pill vh-magnetic"
+              onClick={() => setDayOffset(0)}
+            >
+              Today
+            </button>
+            <button
+              type="button"
+              className="vh-icon-pill vh-icon-pill-sm vh-magnetic"
+              aria-label="Next range"
+              onClick={() => setDayOffset((d) => d + stepDays)}
+            >
+              <IconChevronRight size={14} />
+            </button>
+          </div>
+        </div>
+
         <div className="vh-cal-range-pills" role="group" aria-label="Calendar range">
           {(["5d", "7d", "month"] as const).map((m) => (
             <button
@@ -161,17 +256,19 @@ export function MinimalCalendarView({
             </button>
           ))}
         </div>
+
         <div className="vh-cal-header-actions">
           <button
             type="button"
-            className="vh-ghost-pill"
+            className="vh-pill-btn vh-magnetic"
             onClick={() => void switchRange(range)}
           >
-            Sync
+            <IconRefresh size={13} />
+            <span>Sync</span>
           </button>
           <button
             type="button"
-            className="vh-ghost-pill"
+            className="vh-pill-btn vh-magnetic"
             onClick={onOpenCalendarSettings}
           >
             Feeds ({snapshot?.sources.length ?? 0})
@@ -195,10 +292,10 @@ export function MinimalCalendarView({
                   key={ev.id}
                   type="button"
                   className="vh-cal-event-dot-row"
-                  onClick={() => void onPrepareEvent(ev)}
-                  title={`${ev.title} (${ev.timeLabel})`}
+                  onClick={() => void onPrepareEvent(ev, false)}
+                  title={`${ev.title} (${formatClockOnly(ev)})`}
                 >
-                  <span className="vh-cal-event-time num">{ev.timeLabel}</span>
+                  <span className="vh-cal-event-time num">{formatClockOnly(ev)}</span>
                   <span className="vh-cal-event-title">{ev.title}</span>
                 </button>
               ))}
@@ -220,7 +317,9 @@ export function MinimalCalendarView({
                   onClick={() => onSelectCapture(cap.id)}
                 >
                   <span className="vh-timeline-title">{cap.title}</span>
-                  <span className="vh-timeline-meta">{cap.dateGroup}</span>
+                  <span className="vh-timeline-meta num">
+                    {cap.dateGroup} · {formatDurationShort(cap.durationMs)}
+                  </span>
                 </button>
               ))}
             </div>
@@ -233,19 +332,29 @@ export function MinimalCalendarView({
                 <div className="vh-timeline-current-info">
                   <span className="vh-timeline-title">{currentOrNext.title}</span>
                   <span className="vh-timeline-meta">
-                    {currentOrNext.dayGroup} · {currentOrNext.timeLabel}
+                    {currentOrNext.dayGroup} · {formatClockOnly(currentOrNext)}
                     {currentOrNext.attendees.length > 0
                       ? ` · ${currentOrNext.attendees.slice(0, 3).join(", ")}`
                       : ""}
                   </span>
                 </div>
-                <button
-                  type="button"
-                  className="vh-pill-btn vh-pill-btn-primary"
-                  onClick={() => void onPrepareEvent(currentOrNext)}
-                >
-                  Open Note
-                </button>
+                <div className="vh-inline-actions">
+                  <button
+                    type="button"
+                    className="vh-pill-btn vh-magnetic"
+                    onClick={() => void onPrepareEvent(currentOrNext, false)}
+                  >
+                    Open Note
+                  </button>
+                  <button
+                    type="button"
+                    className="vh-pill-btn vh-pill-btn-primary vh-magnetic"
+                    onClick={() => void onPrepareEvent(currentOrNext, true)}
+                  >
+                    <IconMic size={14} />
+                    <span>Record Meeting</span>
+                  </button>
+                </div>
               </div>
             </div>
           )}
@@ -258,11 +367,11 @@ export function MinimalCalendarView({
                   key={ev.id}
                   type="button"
                   className="vh-timeline-row"
-                  onClick={() => void onPrepareEvent(ev)}
+                  onClick={() => void onPrepareEvent(ev, false)}
                 >
                   <span className="vh-timeline-title">{ev.title}</span>
                   <span className="vh-timeline-meta">
-                    {ev.dayGroup} · {ev.timeLabel}
+                    {ev.dayGroup} · {formatClockOnly(ev)}
                   </span>
                 </button>
               ))}

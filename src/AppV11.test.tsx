@@ -21,25 +21,27 @@ function tomorrowIcsStamp(hourUtc: number): string {
   return `${y}${m}${day}T${String(hourUtc).padStart(2, "0")}0000Z`;
 }
 
-describe("Voice Harness v1.1 Minimal Glassy Experience", () => {
-  it("renders calm Home Launcher with 3 primary pills and slides into 2-column workspace", async () => {
+describe("Voice Harness v1.2 Minimal Glassy Experience", () => {
+  it("renders calm Home Launcher with brand logo & 3 primary pills and slides into resizable 2-column workspace", async () => {
     const user = userEvent.setup();
     const client = createInMemoryIpcClient();
-    render(<App client={client} />);
+    const { container } = render(<App client={client} />);
 
-    // Home launcher shows 3 primary pills and model warmup status
     expect(await screen.findByRole("heading", { name: "Voice Harness" })).toBeInTheDocument();
+    expect(container.querySelector(".vh-logo-mark")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Instant Record/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Calendar" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Notes" })).toBeInTheDocument();
 
-    // No 3-column right-pane clutter
-    expect(screen.queryByRole("complementary", { name: "Upcoming and context" })).not.toBeInTheDocument();
-
-    // Click Notes -> slides dock to top and reveals 2-column workspace (Sidebar + Center Focus)
     await user.click(screen.getByRole("button", { name: "Notes" }));
-    expect(await screen.findByRole("complementary", { name: "Library navigation" })).toBeInTheDocument();
+    const sidebar = await screen.findByRole("complementary", {
+      name: "Library navigation",
+    });
+    expect(sidebar).toBeInTheDocument();
+    expect(screen.getByRole("separator", { name: "Resize sidebar" })).toBeInTheDocument();
     expect(screen.getByRole("main", { name: "Workspace content" })).toBeInTheDocument();
+    // No raw native <select> elements breaking the glass aesthetic in the workspace
+    expect(container.querySelector("select")).toBeNull();
   });
 
   it("toggles between Smoky Glassy and Light Glassy look in one click", async () => {
@@ -63,7 +65,7 @@ describe("Voice Harness v1.1 Minimal Glassy Experience", () => {
     });
   });
 
-  it("supports Files (custom Obsidian folders), Topics, and People sidebar views", async () => {
+  it("supports Files (custom Obsidian folders, no empty General clutter), Topics, and hydrated People views", async () => {
     const user = userEvent.setup();
     const client = createInMemoryIpcClient();
     render(<App client={client} initialView="notes" />);
@@ -71,8 +73,8 @@ describe("Voice Harness v1.1 Minimal Glassy Experience", () => {
     const sidebar = await screen.findByRole("complementary", {
       name: "Library navigation",
     });
+    expect(within(sidebar).queryByText("General")).not.toBeInTheDocument();
 
-    // Files view + custom folder creation
     await user.click(within(sidebar).getByRole("button", { name: "+ Folder" }));
     await user.type(
       within(sidebar).getByPlaceholderText(/Selbstständigkeit/i),
@@ -81,19 +83,50 @@ describe("Voice Harness v1.1 Minimal Glassy Experience", () => {
     await user.click(within(sidebar).getByRole("button", { name: "Save" }));
     expect(within(sidebar).getByText("Kunde Alpha")).toBeInTheDocument();
 
-    // Topics view
     await user.click(within(sidebar).getByRole("tab", { name: "Topics" }));
     expect(within(sidebar).getByRole("tab", { name: "Topics" })).toHaveAttribute(
       "aria-selected",
       "true"
     );
 
-    // People relationship view
+    // People view is hydrated immediately on boot from CaptureSummary.speakerNames
     await user.click(within(sidebar).getByRole("tab", { name: "People" }));
-    expect(within(sidebar).getByRole("tab", { name: "People" })).toHaveAttribute(
-      "aria-selected",
-      "true"
+    expect(within(sidebar).getByText("Lea Weber")).toBeInTheDocument();
+  });
+
+  it("displays recording metadata and supports Delete audio only (keep note) and Delete entire note", async () => {
+    const user = userEvent.setup();
+    const client = createInMemoryIpcClient();
+    render(<App client={client} initialView="notes" />);
+
+    const meta = await screen.findByLabelText("Recording metadata");
+    expect(meta.textContent).toMatch(/audio/i);
+
+    // Open overflow menu -> Delete audio only (keep transcript)
+    await user.click(screen.getByRole("button", { name: "Note actions and deletion" }));
+    await user.click(
+      await screen.findByRole("menuitem", { name: /Delete audio only/i })
     );
+    await waitFor(() => {
+      expect(screen.getByLabelText("Recording metadata").textContent).toMatch(
+        /Audio deleted · Transcript only/i
+      );
+    });
+
+    // Open overflow menu -> 2-step permanent delete note
+    const titleBefore = screen.getByRole("heading", { level: 2 }).textContent;
+    await user.click(screen.getByRole("button", { name: "Note actions and deletion" }));
+    await user.click(
+      await screen.findByRole("menuitem", { name: /Delete note & audio/i })
+    );
+    await user.click(
+      await screen.findByRole("menuitem", { name: /Confirm permanent delete/i })
+    );
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { level: 2 }).textContent).not.toBe(
+        titleBefore
+      );
+    });
   });
 
   it("starts and stops Instant Record with live in-app banner and transcribes into Notes", async () => {
@@ -104,7 +137,6 @@ describe("Voice Harness v1.1 Minimal Glassy Experience", () => {
     await screen.findByRole("heading", { name: "Voice Harness" });
     await user.click(screen.getByRole("button", { name: /Instant Record/i }));
 
-    // Live in-app banner appears (no OS overlay)
     const finishBtn = await screen.findByRole("button", {
       name: /Finish & Transcribe/i,
     });
@@ -119,7 +151,7 @@ describe("Voice Harness v1.1 Minimal Glassy Experience", () => {
     expect(screen.getByRole("main", { name: "Workspace content" })).toBeInTheDocument();
   });
 
-  it("assigns speakers from ICS calendar attendees via speaker dropdown and shows talk share", async () => {
+  it("renders a single unified SpeakerBar and assigns speakers from ICS attendees", async () => {
     const user = userEvent.setup();
     const client = createInMemoryIpcClient();
     const boot = await client.bootstrapWorkbench();
@@ -140,11 +172,16 @@ describe("Voice Harness v1.1 Minimal Glassy Experience", () => {
       ].join("\r\n")
     );
 
-    render(<App client={client} initialView="notes" />);
+    const { container } = render(<App client={client} initialView="notes" />);
 
     const speakerStrip = await screen.findByLabelText("Speakers and talk share");
-    const speakerBtn = within(speakerStrip).getAllByRole("button")[0];
-    await user.click(speakerBtn);
+    // Ensure legacy duplicate talktime-wrap is NOT rendered
+    expect(container.querySelector(".talktime-wrap")).toBeNull();
+
+    const assignBtn = within(speakerStrip).getAllByRole("button", {
+      name: /Assign speaker/i,
+    })[0];
+    await user.click(assignBtn);
 
     const attendeeOpt = await screen.findByRole("button", {
       name: /Annemarie Weber/i,
@@ -156,36 +193,25 @@ describe("Voice Harness v1.1 Minimal Glassy Experience", () => {
     });
   });
 
-  it("renders Calendar 5-Day / 7-Day / Month switcher and Notion export in Settings", async () => {
+  it("renders Calendar with Today events, Month switcher, custom GlassSelect in Settings & Notion export", async () => {
     const user = userEvent.setup();
     const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
     const client = createInMemoryIpcClient();
-    const boot = await client.bootstrapWorkbench();
-    await client.importIcsContent(
-      boot.activeWorkspaceId,
-      "Work Calendar",
-      [
-        "BEGIN:VCALENDAR",
-        "VERSION:2.0",
-        "BEGIN:VEVENT",
-        "UID:evt-1",
-        "SUMMARY:Client Kickoff",
-        `DTSTART:${tomorrowIcsStamp(9)}`,
-        `DTEND:${tomorrowIcsStamp(10)}`,
-        "END:VEVENT",
-        "END:VCALENDAR",
-      ].join("\r\n")
-    );
 
     render(<App client={client} initialView="calendar" />);
 
     expect(await screen.findByRole("button", { name: "5 Days" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Today" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Record Meeting/i })).toBeInTheDocument();
+
     await user.click(screen.getByRole("button", { name: "Month" }));
     expect(screen.getByRole("region", { name: "Calendar" })).toHaveClass("is-wide");
 
-    // Open Settings -> Connectors -> configure Notion & Claude Desktop MCP
+    // Open Settings -> zero raw <select> elements, custom GlassSelect works cleanly
     await user.click(screen.getByRole("button", { name: "Open Settings" }));
     const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    expect(dialog.querySelector("select")).toBeNull();
+
     await user.click(within(dialog).getByRole("button", { name: "Notion & Connectors" }));
     await user.type(
       within(dialog).getByLabelText("Notion target ID"),
@@ -203,7 +229,6 @@ describe("Voice Harness v1.1 Minimal Glassy Experience", () => {
 
     await user.click(within(dialog).getByRole("button", { name: "Close settings" }));
 
-    // Switch to Notes and click Send to Notion
     await user.click(screen.getByRole("button", { name: "Notes" }));
     await user.click(await screen.findByRole("button", { name: "Send to Notion" }));
     expect(await screen.findByText(/Sent ".*" to Notion/i)).toBeInTheDocument();

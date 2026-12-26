@@ -303,6 +303,8 @@ pub struct CaptureSummary {
     pub media_storage_kind: MediaStorageKind,
     pub duration_ms: i64,
     pub tags: Vec<String>,
+    #[serde(default)]
+    pub speaker_names: Vec<String>,
     pub recorded_at: String,
     pub date_group: DateGroup,
 }
@@ -427,6 +429,8 @@ pub struct CaptureDetail {
     pub media_type: MediaType,
     pub media_storage_kind: MediaStorageKind,
     pub media_path: Option<String>,
+    #[serde(default)]
+    pub media_size_bytes: Option<u64>,
     pub source_label: String,
     pub asr_model: String,
     pub duration_ms: i64,

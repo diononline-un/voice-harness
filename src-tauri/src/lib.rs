@@ -87,6 +87,8 @@ pub fn run() {
             commands::list_grouped_archive,
             commands::get_capture_detail,
             commands::create_capture,
+            commands::update_capture_title,
+            commands::delete_capture,
             commands::update_capture_organization,
             commands::set_capture_pinned,
             commands::attach_tag,

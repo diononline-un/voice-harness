@@ -579,6 +579,12 @@ impl VhService {
             })?
             .collect::<Result<Vec<_>, _>>()?;
 
+        let media_size_bytes = row
+            .10
+            .as_deref()
+            .and_then(|p| std::fs::metadata(p).ok())
+            .map(|m| m.len());
+
         Ok(CaptureDetail {
             id: row.0,
             workspace_id: row.1,
@@ -591,6 +597,7 @@ impl VhService {
             media_type,
             media_storage_kind,
             media_path: row.10,
+            media_size_bytes,
             source_label: row.11,
             asr_model: row.12,
             duration_ms,
@@ -720,6 +727,7 @@ impl VhService {
             }
 
             let recorded_at = r.11;
+            let speaker_names = load_capture_speaker_names(conn, &id)?;
             summaries.push(CaptureSummary {
                 id,
                 workspace_id: r.1,
@@ -733,6 +741,7 @@ impl VhService {
                 media_storage_kind: MediaStorageKind::from_str(&r.9)?,
                 duration_ms: r.10,
                 tags,
+                speaker_names,
                 date_group: classify_date_group(&recorded_at, now),
                 recorded_at,
             });
@@ -1500,6 +1509,19 @@ pub(crate) fn load_capture_tags(conn: &Connection, capture_id: &str) -> VhResult
         .query_map(params![capture_id], |r| r.get::<_, String>(0))?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(tags)
+}
+
+pub(crate) fn load_capture_speaker_names(
+    conn: &Connection,
+    capture_id: &str,
+) -> VhResult<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT name FROM speakers WHERE capture_id = ?1 AND is_self = 0 ORDER BY rowid ASC",
+    )?;
+    let names = stmt
+        .query_map(params![capture_id], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(names)
 }
 
 fn classify_date_group(recorded_at: &str, now: DateTime<Utc>) -> DateGroup {

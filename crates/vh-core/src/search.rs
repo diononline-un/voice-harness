@@ -519,17 +519,37 @@ impl VhService {
     }
 
     pub fn delete_capture(&self, capture_id: &str) -> VhResult<()> {
-        let conn = self.lock_conn()?;
-        let deleted = conn.execute("DELETE FROM captures WHERE id = ?1", params![capture_id])?;
-        if deleted == 0 {
-            return Err(VhError::NotFound(format!(
-                "Capture '{capture_id}' not found"
-            )));
+        let managed_media_path: Option<String> = {
+            let conn = self.lock_conn()?;
+            let media_row: Option<(String, Option<String>)> = conn
+                .query_row(
+                    "SELECT media_storage_kind, media_path FROM captures WHERE id = ?1",
+                    params![capture_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let deleted = conn.execute("DELETE FROM captures WHERE id = ?1", params![capture_id])?;
+            if deleted == 0 {
+                return Err(VhError::NotFound(format!(
+                    "Capture '{capture_id}' not found"
+                )));
+            }
+            conn.execute(
+                "DELETE FROM archive_fts WHERE capture_id = ?1",
+                params![capture_id],
+            )?;
+            media_row.and_then(|(kind, path)| if kind == "managed" { path } else { None })
+        };
+
+        // Reclaim managed audio + scratch WAVs cleanly on disk (never touch linked user files).
+        if let Some(path_str) = managed_media_path {
+            let p = std::path::PathBuf::from(&path_str);
+            if p.starts_with(self.media_dir()) {
+                let _ = std::fs::remove_file(&p);
+            }
         }
-        conn.execute(
-            "DELETE FROM archive_fts WHERE capture_id = ?1",
-            params![capture_id],
-        )?;
+        let _ = std::fs::remove_file(self.scratch_dir().join(format!("{capture_id}_mic_16k.wav")));
+        let _ = std::fs::remove_file(self.scratch_dir().join(format!("{capture_id}_app_16k.wav")));
         Ok(())
     }
 }

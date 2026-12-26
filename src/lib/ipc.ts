@@ -100,6 +100,8 @@ export interface VhIpcClient {
   setActiveWorkspace(workspaceId: string): Promise<WorkbenchBootstrap>;
   listGroupedArchive(filter: CaptureFilter): Promise<GroupedArchiveView>;
   getCaptureDetail(captureId: string): Promise<CaptureDetail>;
+  updateCaptureTitle(captureId: string, newTitle: string): Promise<CaptureDetail>;
+  deleteCapture(captureId: string): Promise<void>;
   createQuickUnsortedNote(workspaceId: string, title?: string): Promise<CaptureDetail>;
   updateCaptureOrganization(
     captureId: string,
@@ -396,6 +398,10 @@ function createTauriIpcClient(): VhIpcClient {
       }),
     getCaptureDetail: (captureId) =>
       call<CaptureDetail>("get_capture_detail", { captureId }),
+    updateCaptureTitle: (captureId, newTitle) =>
+      call<CaptureDetail>("update_capture_title", { captureId, newTitle }),
+    deleteCapture: (captureId) =>
+      call<void>("delete_capture", { captureId }),
     createQuickUnsortedNote: (workspaceId, title) =>
       call<CaptureDetail>("create_capture", {
         input: {
@@ -1283,6 +1289,7 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       mediaStorageKind: c.mediaStorageKind,
       durationMs: c.durationMs,
       tags: [...c.tags],
+      speakerNames: c.speakers.filter((s) => !s.isSelf).map((s) => s.name),
       recordedAt: c.recordedAt,
       dateGroup: c.dateGroup,
     };
@@ -2325,6 +2332,18 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       autoStartOnRuleMatch: false,
       copyDictationToClipboard: false,
     };
+    const todayDate = new Date();
+    const mkIso = (dayOffset: number, hour: number, minute: number) => {
+      const d = new Date(
+        todayDate.getFullYear(),
+        todayDate.getMonth(),
+        todayDate.getDate() + dayOffset,
+        hour,
+        minute,
+        0
+      );
+      return d.toISOString();
+    };
     calendarCacheByWorkspace = new Map([
       [
         "ws-engineering",
@@ -2336,11 +2355,11 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
             sourceLabel: "Local schedule",
             externalId: "hz-ux-checkin",
             title: "Wayland Shell & Retention Review",
-            startsAt: "2026-12-15T17:30:00Z",
-            endsAt: "2026-12-15T18:00:00Z",
+            startsAt: mkIso(0, 17, 30),
+            endsAt: mkIso(0, 18, 0),
             dayGroup: "Today",
             timeLabel: "17:30–18:00",
-            attendees: ["lea@example.com"],
+            attendees: ["Lea Weber", "Marc Koenig"],
             locationOrUrl: null,
             suggestedArea: "Meetings",
             suggestedSubArea: "Work",
@@ -2352,14 +2371,30 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
             sourceLabel: "Local schedule",
             externalId: "hz-worker-ipc",
             title: "Rust Worker IPC & Model Tiering",
-            startsAt: "2026-12-16T10:00:00Z",
-            endsAt: "2026-12-16T10:45:00Z",
+            startsAt: mkIso(1, 10, 0),
+            endsAt: mkIso(1, 10, 45),
             dayGroup: "Tomorrow",
             timeLabel: "Tomorrow, 10:00",
-            attendees: ["marc@example.com"],
+            attendees: ["Marc Koenig"],
             locationOrUrl: null,
             suggestedArea: "Meetings",
             suggestedSubArea: "Professional",
+          },
+          {
+            id: "calevt-seed-3",
+            sourceId: null,
+            sourceProvider: "local_cache",
+            sourceLabel: "Local schedule",
+            externalId: "hz-design-sync",
+            title: "Weekly Design & Voice Polish",
+            startsAt: mkIso(2, 14, 0),
+            endsAt: mkIso(2, 14, 45),
+            dayGroup: "In 2 days",
+            timeLabel: "14:00–14:45",
+            attendees: ["Annemarie Weber", "Lea Weber"],
+            locationOrUrl: null,
+            suggestedArea: "Meetings",
+            suggestedSubArea: "Work",
           },
         ],
       ],
@@ -2381,6 +2416,16 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
     const activeCapture = firstId
       ? structuredClone(captures.find((c) => c.id === firstId) ?? null)
       : null;
+    if (
+      activeCapture &&
+      activeCapture.mediaStorageKind !== "removed" &&
+      activeCapture.mediaSizeBytes == null
+    ) {
+      activeCapture.mediaSizeBytes = Math.max(
+        24_000,
+        Math.round((activeCapture.durationMs / 1000) * 6_400)
+      );
+    }
 
     return {
       workspaces: structuredClone(workspaces),
@@ -2487,7 +2532,26 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
     getCaptureDetail: async (captureId) => {
       const found = captures.find((c) => c.id === captureId);
       if (!found) throw new Error(`Capture '${captureId}' not found`);
+      const cloned = structuredClone(found);
+      if (cloned.mediaStorageKind !== "removed" && cloned.mediaSizeBytes == null) {
+        // Estimate realistic 48 kHz Opus size (~6 KB/s) for in-memory preview
+        cloned.mediaSizeBytes = Math.max(24_000, Math.round((cloned.durationMs / 1000) * 6_400));
+      }
+      return cloned;
+    },
+    updateCaptureTitle: async (captureId, newTitle) => {
+      const found = captures.find((c) => c.id === captureId);
+      if (!found) throw new Error(`Capture '${captureId}' not found`);
+      const trimmed = newTitle.trim();
+      if (!trimmed) throw new Error("Capture title cannot be empty");
+      found.title = trimmed;
       return structuredClone(found);
+    },
+    deleteCapture: async (captureId) => {
+      const idx = captures.findIndex((c) => c.id === captureId);
+      if (idx === -1) throw new Error(`Capture '${captureId}' not found`);
+      captures.splice(idx, 1);
+      recomputeWorkspaceCounts();
     },
     createQuickUnsortedNote: async (workspaceId, title) => {
       const id = nextId("cap");

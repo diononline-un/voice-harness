@@ -59,6 +59,7 @@ export interface CaptureSummary {
   mediaStorageKind: MediaStorageKind;
   durationMs: number;
   tags: string[];
+  speakerNames?: string[];
   recordedAt: string;
   dateGroup: DateGroup;
 }
@@ -285,6 +286,7 @@ export interface CaptureDetail {
   mediaType: MediaType;
   mediaStorageKind: MediaStorageKind;
   mediaPath: string | null;
+  mediaSizeBytes?: number | null;
   sourceLabel: string;
   asrModel: string;
   durationMs: number;

@@ -1,10 +1,20 @@
-import React, { useMemo, useState } from "react";
-import type { SpeakerSummary, UpcomingCalendarEvent } from "../types";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { formatDurationMs } from "../lib/ipc";
+import type {
+  SpeakerSummary,
+  TimelineSegment,
+  UpcomingCalendarEvent,
+} from "../types";
+import { IconChevronDown } from "./Icons";
 
 export interface SpeakerBarProps {
   speakers: SpeakerSummary[];
+  timelineSegments?: TimelineSegment[];
   calendarEvents: UpcomingCalendarEvent[];
   captureTitle: string;
+  speakerFilterId: string | null;
+  onToggleSpeakerFilter: (speakerId: string) => void;
+  onSeekMs: (targetMs: number) => void;
   onRenameSpeaker: (speakerId: string, newName: string) => Promise<void>;
 }
 
@@ -17,15 +27,37 @@ function formatTalkDuration(ms: number): string {
 
 export function SpeakerBar({
   speakers,
+  timelineSegments = [],
   calendarEvents,
   captureTitle,
+  speakerFilterId,
+  onToggleSpeakerFilter,
+  onSeekMs,
   onRenameSpeaker,
 }: SpeakerBarProps): React.ReactElement | null {
   const [editingSpeakerId, setEditingSpeakerId] = useState<string | null>(null);
   const [customName, setCustomName] = useState("");
   const [saving, setSaving] = useState(false);
+  const stripRef = useRef<HTMLDivElement | null>(null);
 
-  // Pull candidate attendee names from matching ICS event first, then other calendar events.
+  useEffect(() => {
+    if (!editingSpeakerId) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (stripRef.current && !stripRef.current.contains(e.target as Node)) {
+        setEditingSpeakerId(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setEditingSpeakerId(null);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [editingSpeakerId]);
+
   const attendeeCandidates = useMemo(() => {
     const normalizedTitle = captureTitle.trim().toLowerCase();
     const matched: string[] = [];
@@ -43,11 +75,8 @@ export function SpeakerBar({
         const key = clean.toLowerCase();
         if (seen.has(key)) continue;
         seen.add(key);
-        if (isMatch) {
-          matched.push(clean);
-        } else {
-          others.push(clean);
-        }
+        if (isMatch) matched.push(clean);
+        else others.push(clean);
       }
     }
     return [...matched, ...others].slice(0, 14);
@@ -71,8 +100,37 @@ export function SpeakerBar({
   }
 
   return (
-    <div className="vh-speaker-strip" aria-label="Speakers and talk share">
-      {totalTalkMs > 0 && (
+    <div
+      ref={stripRef}
+      className="vh-speaker-strip"
+      aria-label="Speakers and talk share"
+    >
+      {/* Unified single speaker timeline / proportional talk-share bar */}
+      {timelineSegments.length > 0 ? (
+        <div
+          className="vh-talk-bar"
+          role="group"
+          aria-label="Synchronized speaker track"
+        >
+          {timelineSegments.map((seg, idx) => {
+            const spk =
+              speakers.find((s) => s.id === seg.speakerId) ?? speakers[0];
+            return (
+              <button
+                key={`${seg.speakerId}-${idx}`}
+                type="button"
+                className="vh-talk-bar-seg vh-talk-bar-btn"
+                style={{
+                  width: `${seg.widthPct}%`,
+                  background: `var(${spk.colorVar || "--spk-1"})`,
+                }}
+                title={`${spk.name} at ${formatDurationMs(seg.startMs)}`}
+                onClick={() => onSeekMs(seg.startMs)}
+              />
+            );
+          })}
+        </div>
+      ) : totalTalkMs > 0 ? (
         <div
           className="vh-talk-bar"
           role="img"
@@ -99,38 +157,55 @@ export function SpeakerBar({
             );
           })}
         </div>
-      )}
+      ) : null}
 
       <div className="vh-speaker-pills">
         {speakers.map((s, idx) => {
           const isOpen = editingSpeakerId === s.id;
+          const isFiltered = speakerFilterId === s.id;
           const pct = Math.round(s.sharePct);
           return (
             <div key={s.id} className="vh-speaker-pill-wrap">
-              <button
-                type="button"
-                className={`vh-pill-chip ${isOpen ? "is-active" : ""}`}
-                onClick={() => {
-                  if (isOpen) {
-                    setEditingSpeakerId(null);
-                  } else {
-                    setEditingSpeakerId(s.id);
-                    setCustomName(s.name);
-                  }
-                }}
-                aria-expanded={isOpen}
-                title="Click to assign a person from calendar attendees or rename"
+              <div
+                className={`vh-pill-chip-group ${isFiltered ? "is-filtered" : ""} ${
+                  isOpen ? "is-active" : ""
+                }`}
               >
-                <span
-                  className="vh-speaker-dot"
-                  style={{
-                    background: `var(${s.colorVar || `--spk-${(idx % 4) + 1}`})`,
+                <button
+                  type="button"
+                  className="vh-pill-chip-main"
+                  aria-pressed={isFiltered}
+                  title={`Filter transcript by ${s.name}`}
+                  onClick={() => onToggleSpeakerFilter(s.id)}
+                >
+                  <span
+                    className="vh-speaker-dot"
+                    style={{
+                      background: `var(${s.colorVar || `--spk-${(idx % 4) + 1}`})`,
+                    }}
+                    aria-hidden="true"
+                  />
+                  <span>{s.name}</span>
+                  {pct > 0 && <span className="vh-speaker-pct num">{pct}%</span>}
+                </button>
+                <button
+                  type="button"
+                  className="vh-pill-chip-assign"
+                  aria-label={`Assign speaker ${s.name}`}
+                  aria-expanded={isOpen}
+                  title="Assign from ICS attendees or rename"
+                  onClick={() => {
+                    if (isOpen) {
+                      setEditingSpeakerId(null);
+                    } else {
+                      setEditingSpeakerId(s.id);
+                      setCustomName(s.name);
+                    }
                   }}
-                  aria-hidden="true"
-                />
-                <span>{s.name}</span>
-                {pct > 0 && <span className="vh-speaker-pct num">{pct}%</span>}
-              </button>
+                >
+                  <IconChevronDown size={12} />
+                </button>
+              </div>
 
               {isOpen && (
                 <div
@@ -156,7 +231,7 @@ export function SpeakerBar({
                     />
                     <button
                       type="submit"
-                      className="vh-pill-btn vh-pill-btn-primary"
+                      className="vh-pill-btn vh-pill-btn-primary vh-magnetic"
                       disabled={saving || !customName.trim()}
                     >
                       Save
@@ -171,7 +246,7 @@ export function SpeakerBar({
                           <button
                             key={person}
                             type="button"
-                            className="vh-attendee-option"
+                            className="vh-attendee-option vh-magnetic"
                             disabled={saving}
                             onClick={() => void commitRename(s.id, person)}
                           >

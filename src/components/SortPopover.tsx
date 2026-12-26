@@ -1,28 +1,20 @@
 import React from "react";
 import type { CaptureSortField, CaptureSortRule, SortDirection } from "../types";
+import { GlassSelect } from "./GlassSelect";
 import { Icon } from "./Icons";
 
 export const SORT_FIELD_OPTIONS: ReadonlyArray<{
-  field: CaptureSortField;
+  value: CaptureSortField;
   label: string;
   defaultDirection: SortDirection;
 }> = [
-  { field: "recordedAt", label: "Recorded Date", defaultDirection: "desc" },
-  { field: "title", label: "Title", defaultDirection: "asc" },
-  { field: "durationMs", label: "Duration", defaultDirection: "desc" },
-  { field: "area", label: "Area", defaultDirection: "asc" },
-  { field: "captureKind", label: "Capture Kind", defaultDirection: "asc" },
-  { field: "pinned", label: "Pinned", defaultDirection: "desc" },
+  { value: "recordedAt", label: "Recorded Date", defaultDirection: "desc" },
+  { value: "title", label: "Title", defaultDirection: "asc" },
+  { value: "durationMs", label: "Duration", defaultDirection: "desc" },
+  { value: "area", label: "Area", defaultDirection: "asc" },
+  { value: "captureKind", label: "Capture Kind", defaultDirection: "asc" },
+  { value: "pinned", label: "Pinned", defaultDirection: "desc" },
 ];
-
-export const SORT_FIELD_LABELS: Record<CaptureSortField, string> = {
-  recordedAt: "Recorded Date",
-  title: "Title",
-  durationMs: "Duration",
-  area: "Area",
-  captureKind: "Capture Kind",
-  pinned: "Pinned",
-};
 
 export interface SortPopoverProps {
   sortRules: CaptureSortRule[];
@@ -51,9 +43,7 @@ export function SortPopover({
       idx === index
         ? {
             ...rule,
-            direction: (rule.direction === "asc"
-              ? "desc"
-              : "asc") as SortDirection,
+            direction: (rule.direction === "asc" ? "desc" : "asc") as SortDirection,
           }
         : rule
     );
@@ -66,12 +56,12 @@ export function SortPopover({
 
   function handleAddRule(): void {
     const used = new Set(sortRules.map((r) => r.field));
-    const candidate =
-      SORT_FIELD_OPTIONS.find((opt) => !used.has(opt.field)) ??
+    const nextOpt =
+      SORT_FIELD_OPTIONS.find((opt) => !used.has(opt.value)) ??
       SORT_FIELD_OPTIONS[0];
     onChangeSortRules([
       ...sortRules,
-      { field: candidate.field, direction: candidate.defaultDirection },
+      { field: nextOpt.value, direction: nextOpt.defaultDirection },
     ]);
   }
 
@@ -81,39 +71,35 @@ export function SortPopover({
   }
 
   return (
-    <section className="sort-popover" aria-label="Sort captures">
-      <div className="quiet-header-row">
-        <div
-          className="view-mode-toggle"
-          role="group"
-          aria-label="Archive view mode"
-        >
+    <section className="vh-glass-popover" aria-label="Sort captures">
+      <div className="vh-popover-head">
+        <div className="vh-seg-group" role="group" aria-label="Archive view mode">
           <button
             type="button"
-            className="quiet-tab"
+            className={`vh-seg-pill ${viewMode === "grouped" ? "is-active" : ""}`}
             aria-pressed={viewMode === "grouped"}
             onClick={() => onChangeViewMode("grouped")}
           >
-            Grouped
+            Folders
           </button>
           <button
             type="button"
-            className="quiet-tab"
+            className={`vh-seg-pill ${viewMode === "sorted" ? "is-active" : ""}`}
             aria-pressed={viewMode === "sorted"}
             onClick={() => onChangeViewMode("sorted")}
           >
-            Sorted list
+            Flat list
           </button>
         </div>
 
-        <div className="field-inline">
-          <button type="button" className="quiet-tab" onClick={handleReset}>
+        <div className="vh-inline-actions">
+          <button type="button" className="vh-ghost-pill" onClick={handleReset}>
             Reset
           </button>
           {onClose && (
             <button
               type="button"
-              className="quiet-tab"
+              className="vh-icon-pill vh-icon-pill-sm"
               aria-label="Close sort"
               onClick={onClose}
             >
@@ -124,39 +110,24 @@ export function SortPopover({
       </div>
 
       {sortRules.length === 0 ? (
-        <p className="field-label">
-          Default order: Recorded Date · Desc
-        </p>
+        <p className="vh-muted-copy">Default: Recorded Date · Newest first</p>
       ) : (
-        <div className="sort-rule-list" role="list" aria-label="Sort rules">
+        <div className="vh-sort-rule-list" role="list" aria-label="Sort rules">
           {sortRules.map((rule, idx) => (
             <div
               key={`${rule.field}-${idx}`}
-              className="sort-rule-row"
+              className="vh-sort-rule-row"
               role="listitem"
             >
-              <label className="sr-only" htmlFor={`vh-sort-field-${idx}`}>
-                {`Sort field ${idx + 1}`}
-              </label>
-              <select
-                id={`vh-sort-field-${idx}`}
-                aria-label={`Sort field ${idx + 1}`}
-                className="select-control"
+              <GlassSelect
                 value={rule.field}
-                onChange={(e) =>
-                  handleFieldChange(idx, e.target.value as CaptureSortField)
-                }
-              >
-                {SORT_FIELD_OPTIONS.map((opt) => (
-                  <option key={opt.field} value={opt.field}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-
+                options={SORT_FIELD_OPTIONS}
+                ariaLabel={`Sort field ${idx + 1}`}
+                onChange={(val) => handleFieldChange(idx, val)}
+              />
               <button
                 type="button"
-                className="btn mono"
+                className="vh-pill-btn mono"
                 aria-label={`Sort direction ${idx + 1}: ${
                   rule.direction === "asc" ? "Asc" : "Desc"
                 }`}
@@ -164,10 +135,9 @@ export function SortPopover({
               >
                 {rule.direction === "asc" ? "Asc" : "Desc"}
               </button>
-
               <button
                 type="button"
-                className="icon-btn"
+                className="vh-icon-pill vh-icon-pill-sm"
                 aria-label={`Remove sort rule ${idx + 1}`}
                 onClick={() => handleRemoveRule(idx)}
               >
@@ -178,9 +148,9 @@ export function SortPopover({
         </div>
       )}
 
-      <div className="quiet-header-row">
-        <button type="button" className="quiet-tab" onClick={handleAddRule}>
-          + Add sort
+      <div>
+        <button type="button" className="vh-ghost-pill" onClick={handleAddRule}>
+          + Add sort rule
         </button>
       </div>
     </section>

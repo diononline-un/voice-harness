@@ -1,28 +1,32 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import type {
   CaptureDetail,
   CaptureSortRule,
   CaptureSummary,
   GroupedArchiveView,
-  WorkspaceSummary,
 } from "../types";
-import { IconFolder, IconPlus, IconSearch, IconTag, IconUsers } from "./Icons";
+import {
+  IconFolder,
+  IconPanelLeft,
+  IconSearch,
+  IconTag,
+  IconUsers,
+} from "./Icons";
 import { SortPopover } from "./SortPopover";
 
 export type SidebarTreeMode = "files" | "topics" | "people";
 
 export interface MinimalSidebarProps {
-  workspaces: WorkspaceSummary[];
-  activeWorkspaceId: string;
   archive: GroupedArchiveView | null;
   activeCaptureId: string | null;
   activeCapture: CaptureDetail | null;
   knownSpeakersByCapture: Record<string, string[]>;
   customFolders: string[];
   sortRules: CaptureSortRule[];
+  widthPx: number;
+  onResizeWidth: (nextPx: number) => void;
+  onCollapse: () => void;
   onSelectCapture: (captureId: string) => void;
-  onSelectWorkspace: (workspaceId: string) => void;
-  onCreateWorkspace: (name: string) => Promise<void>;
   onCreateCustomFolder: (folderPath: string) => void;
   onChangeSortRules: (rules: CaptureSortRule[]) => void;
   onOpenSearch: () => void;
@@ -36,8 +40,16 @@ function formatDurationShort(ms: number): string {
   return `${m}:${String(rem).padStart(2, "0")}`;
 }
 
+function isMacPlatform(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent || "");
+}
+
 function collectAllCaptures(archive: GroupedArchiveView | null): CaptureSummary[] {
   if (!archive) return [];
+  if (archive.sortedCaptures && archive.sortedCaptures.length > 0) {
+    return archive.sortedCaptures;
+  }
   const seen = new Set<string>();
   const out: CaptureSummary[] = [];
   const pushList = (items: CaptureSummary[]) => {
@@ -55,17 +67,16 @@ function collectAllCaptures(archive: GroupedArchiveView | null): CaptureSummary[
 }
 
 export function MinimalSidebar({
-  workspaces,
-  activeWorkspaceId,
   archive,
   activeCaptureId,
   activeCapture,
   knownSpeakersByCapture,
   customFolders,
   sortRules,
+  widthPx,
+  onResizeWidth,
+  onCollapse,
   onSelectCapture,
-  onSelectWorkspace,
-  onCreateWorkspace,
   onCreateCustomFolder,
   onChangeSortRules,
   onOpenSearch,
@@ -75,36 +86,77 @@ export function MinimalSidebar({
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [addingFolder, setAddingFolder] = useState(false);
   const [newFolderInput, setNewFolderInput] = useState("");
-  const [addingWs, setAddingWs] = useState(false);
-  const [newWsName, setNewWsName] = useState("");
   const [sortOpen, setSortOpen] = useState(false);
   const [sortViewMode, setSortViewMode] = useState<"grouped" | "sorted">("grouped");
+  const [dragging, setDragging] = useState(false);
+  const sortWrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!sortOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (sortWrapRef.current && !sortWrapRef.current.contains(e.target as Node)) {
+        setSortOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSortOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [sortOpen]);
+
+  // Smooth horizontal drag-resize sash
+  const handleResizePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = widthPx;
+    setDragging(true);
+    const onMove = (ev: PointerEvent) => {
+      const next = Math.max(220, Math.min(460, Math.round(startW + (ev.clientX - startX))));
+      onResizeWidth(next);
+    };
+    const onUp = () => {
+      setDragging(false);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
 
   const allCaptures = useMemo(() => collectAllCaptures(archive), [archive]);
 
   const toggleGroup = (key: string) =>
     setCollapsedGroups((prev) => ({ ...prev, [key]: !prev[key] }));
 
-  // 1. Obsidian-style File Tree: Top-level areas/buckets (Work, Private, Freelance/custom) -> projects -> Unsorted
+  // Clean Obsidian-style File Tree:
+  // - No empty `General (0)` noise
+  // - Merges `Professional` into `Work` so sub-projects are never duplicated
   const fileTree = useMemo(() => {
     const groups = new Map<string, Map<string, CaptureSummary[]>>();
-    const ensure = (root: string, sub: string) => {
+    const directItems = new Map<string, CaptureSummary[]>();
+
+    const ensureProject = (root: string, sub: string) => {
       if (!groups.has(root)) groups.set(root, new Map());
       const subMap = groups.get(root)!;
       if (!subMap.has(sub)) subMap.set(sub, []);
       return subMap.get(sub)!;
     };
 
-    // Seed custom user folders so newly created folders appear immediately.
+    // Include explicitly created user folders cleanly (no synthetic "General" sub-level).
     for (const cf of customFolders) {
       const parts = cf
         .split("/")
         .map((p) => p.trim())
         .filter(Boolean);
       if (parts.length >= 2) {
-        ensure(parts[0], parts.slice(1).join(" / "));
+        ensureProject(parts[0], parts.slice(1).join(" / "));
       } else if (parts.length === 1) {
-        ensure(parts[0], "General");
+        if (!groups.has(parts[0])) groups.set(parts[0], new Map());
       }
     }
 
@@ -114,8 +166,15 @@ export function MinimalSidebar({
         unsorted.push(cap);
         continue;
       }
-      let root = cap.subArea || (cap.area === "Journal" ? "Private" : "Work");
-      let project = cap.folder || cap.area;
+
+      let root =
+        cap.subArea === "Private" || cap.area === "Journal"
+          ? "Private"
+          : cap.subArea && cap.subArea !== "Professional"
+            ? cap.subArea
+            : "Work";
+      let project = cap.folder;
+
       if (cap.folder && cap.folder.includes("/")) {
         const parts = cap.folder
           .split("/")
@@ -126,19 +185,34 @@ export function MinimalSidebar({
           project = parts.slice(1).join(" / ");
         }
       }
-      ensure(root, project).push(cap);
+
+      if (project) {
+        ensureProject(root, project).push(cap);
+      } else {
+        if (!groups.has(root)) groups.set(root, new Map());
+        if (!directItems.has(root)) directItems.set(root, []);
+        directItems.get(root)!.push(cap);
+      }
     }
 
-    return {
-      roots: Array.from(groups.entries()).map(([rootName, subMap]) => ({
+    const roots = Array.from(groups.entries())
+      .map(([rootName, subMap]) => ({
         rootName,
+        direct: directItems.get(rootName) ?? [],
         projects: Array.from(subMap.entries()).map(([projectName, items]) => ({
           projectName,
           items,
         })),
-      })),
-      unsorted,
-    };
+      }))
+      // Only show roots that hold notes OR were explicitly added by the user
+      .filter(
+        (r) =>
+          r.direct.length > 0 ||
+          r.projects.length > 0 ||
+          customFolders.some((cf) => cf.split("/")[0]?.trim() === r.rootName)
+      );
+
+    return { roots, unsorted };
   }, [allCaptures, customFolders]);
 
   // 2. Topic / Label Tree
@@ -160,20 +234,17 @@ export function MinimalSidebar({
     return sorted;
   }, [allCaptures]);
 
-  // 3. People / Relationship Tree
+  // 3. People / Relationship Tree (hydrated immediately on launch from `cap.speakerNames`)
   const peopleTree = useMemo(() => {
     const byPerson = new Map<string, CaptureSummary[]>();
     for (const cap of allCaptures) {
-      let names = knownSpeakersByCapture[cap.id] ?? [];
+      let names = knownSpeakersByCapture[cap.id] ?? cap.speakerNames ?? [];
       if (activeCapture && activeCapture.id === cap.id && activeCapture.speakers.length > 0) {
-        names = activeCapture.speakers
-          .filter((s) => !s.isSelf)
-          .map((s) => s.name);
+        names = activeCapture.speakers.filter((s) => !s.isSelf).map((s) => s.name);
       }
       if (names.length === 0) {
-        // Infer recurring series or solo note cleanly when speaker roster isn't loaded yet.
         const fallback =
-          cap.captureKind === "Capture-Meeting" ? "Meeting Participants" : "Solo Notes";
+          cap.captureKind === "Capture-Meeting" ? "Unassigned Meetings" : "Solo Notes";
         if (!byPerson.has(fallback)) byPerson.set(fallback, []);
         byPerson.get(fallback)!.push(cap);
       } else {
@@ -188,6 +259,8 @@ export function MinimalSidebar({
     return Array.from(byPerson.entries()).sort((a, b) => b[1].length - a[1].length);
   }, [allCaptures, knownSpeakersByCapture, activeCapture]);
 
+  const shortcutLabel = isMacPlatform() ? "⌘K" : "Ctrl+K";
+
   const renderCaptureRow = (cap: CaptureSummary) => {
     const isActive = cap.id === activeCaptureId;
     return (
@@ -196,6 +269,7 @@ export function MinimalSidebar({
         type="button"
         className={`vh-tree-item ${isActive ? "is-active" : ""}`}
         onClick={() => onSelectCapture(cap.id)}
+        title={cap.title}
       >
         <span className="vh-tree-item-title">{cap.title}</span>
         <span className="vh-tree-item-meta num">
@@ -206,76 +280,34 @@ export function MinimalSidebar({
   };
 
   return (
-    <aside className="vh-minimal-sidebar" aria-label="Library navigation">
+    <aside
+      className={`vh-minimal-sidebar ${dragging ? "is-resizing" : ""}`}
+      style={{ width: `${widthPx}px` }}
+      aria-label="Library navigation"
+    >
       <div className="vh-sidebar-top">
-        <div className="vh-ws-row">
-          <select
-            className="vh-pill-select"
-            aria-label="Workspace"
-            value={activeWorkspaceId}
-            onChange={(e) => onSelectWorkspace(e.target.value)}
-          >
-            {workspaces.map((ws) => (
-              <option key={ws.id} value={ws.id}>
-                {ws.name}
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
-            className="vh-icon-pill"
-            onClick={() => setAddingWs((v) => !v)}
-            aria-label="New workspace"
-            title="New workspace"
-          >
-            <IconPlus size={14} />
-          </button>
-        </div>
-
-        {addingWs && (
-          <form
-            className="vh-inline-add"
-            onSubmit={async (e) => {
-              e.preventDefault();
-              if (!newWsName.trim()) return;
-              await onCreateWorkspace(newWsName.trim());
-              setNewWsName("");
-              setAddingWs(false);
-            }}
-          >
-            <input
-              type="text"
-              className="vh-pill-input"
-              placeholder="Workspace name..."
-              value={newWsName}
-              onChange={(e) => setNewWsName(e.target.value)}
-              autoFocus
-            />
-            <button type="submit" className="vh-pill-btn vh-pill-btn-primary">
-              Add
-            </button>
-          </form>
-        )}
-
         <div className="vh-sidebar-tools">
           <button
             type="button"
-            className="vh-search-pill"
+            className="vh-search-pill vh-magnetic"
             onClick={onOpenSearch}
           >
             <IconSearch size={14} />
             <span>Search…</span>
-            <kbd>⌘K</kbd>
+            <kbd>{shortcutLabel}</kbd>
           </button>
-          <div className="vh-sort-wrap">
+
+          <div ref={sortWrapRef} className="vh-sort-wrap">
             <button
               type="button"
-              className="vh-ghost-pill"
+              className={`vh-icon-pill vh-icon-pill-text vh-magnetic ${
+                sortOpen || sortRules.length > 0 ? "is-active" : ""
+              }`}
               onClick={() => setSortOpen((v) => !v)}
               aria-expanded={sortOpen}
               aria-label="Sort captures"
             >
-              Sort{sortRules.length > 0 ? ` (${sortRules.length})` : ""}
+              Sort{sortRules.length > 0 ? ` · ${sortRules.length}` : ""}
             </button>
             {sortOpen && (
               <div className="vh-sort-dropdown">
@@ -289,6 +321,16 @@ export function MinimalSidebar({
               </div>
             )}
           </div>
+
+          <button
+            type="button"
+            className="vh-icon-pill vh-magnetic"
+            onClick={onCollapse}
+            aria-label="Collapse sidebar"
+            title="Hide sidebar (Ctrl+\)"
+          >
+            <IconPanelLeft size={14} />
+          </button>
         </div>
 
         <div
@@ -330,19 +372,29 @@ export function MinimalSidebar({
       </div>
 
       <div className="vh-tree-scroll">
-        {treeMode === "files" && (
+        {sortViewMode === "sorted" ? (
+          <div className="vh-tree-section">
+            <div className="vh-tree-root-label">
+              <span>All Notes (Sorted)</span>
+              <span className="vh-tree-count num">{allCaptures.length}</span>
+            </div>
+            <div className="vh-tree-flat-list">
+              {allCaptures.map(renderCaptureRow)}
+            </div>
+          </div>
+        ) : treeMode === "files" ? (
           <div className="vh-tree-section">
             <div className="vh-tree-actions-row">
               <button
                 type="button"
-                className="vh-ghost-pill"
+                className="vh-ghost-pill vh-magnetic"
                 onClick={() => setAddingFolder((v) => !v)}
               >
                 + Folder
               </button>
               <button
                 type="button"
-                className="vh-ghost-pill"
+                className="vh-ghost-pill vh-magnetic"
                 onClick={onOpenImport}
               >
                 + Import audio
@@ -366,6 +418,9 @@ export function MinimalSidebar({
                   placeholder="e.g. Selbstständigkeit/Kunde A"
                   value={newFolderInput}
                   onChange={(e) => setNewFolderInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") setAddingFolder(false);
+                  }}
                   autoFocus
                 />
                 <button type="submit" className="vh-pill-btn vh-pill-btn-primary">
@@ -374,7 +429,7 @@ export function MinimalSidebar({
               </form>
             )}
 
-            {fileTree.roots.map(({ rootName, projects }) => {
+            {fileTree.roots.map(({ rootName, direct, projects }) => {
               const rootKey = `root:${rootName}`;
               const isCollapsed = Boolean(collapsedGroups[rootKey]);
               return (
@@ -390,6 +445,7 @@ export function MinimalSidebar({
                   </button>
                   {!isCollapsed && (
                     <div className="vh-tree-children">
+                      {direct.map(renderCaptureRow)}
                       {projects.map(({ projectName, items }) => {
                         const subKey = `sub:${rootName}/${projectName}`;
                         const subCollapsed = Boolean(collapsedGroups[subKey]);
@@ -423,21 +479,29 @@ export function MinimalSidebar({
 
             {fileTree.unsorted.length > 0 && (
               <div className="vh-tree-branch">
-                <div className="vh-tree-root-label">
-                  <span>Unsorted</span>
+                <button
+                  type="button"
+                  className="vh-tree-root-btn"
+                  onClick={() => toggleGroup("root:Unsorted")}
+                  aria-expanded={!collapsedGroups["root:Unsorted"]}
+                >
+                  <span className="vh-chevron">
+                    {collapsedGroups["root:Unsorted"] ? "▸" : "▾"}
+                  </span>
+                  <span className="vh-tree-folder-name">Unsorted</span>
                   <span className="vh-tree-count num">
                     {fileTree.unsorted.length}
                   </span>
-                </div>
-                <div className="vh-tree-leaf-list">
-                  {fileTree.unsorted.map(renderCaptureRow)}
-                </div>
+                </button>
+                {!collapsedGroups["root:Unsorted"] && (
+                  <div className="vh-tree-leaf-list">
+                    {fileTree.unsorted.map(renderCaptureRow)}
+                  </div>
+                )}
               </div>
             )}
           </div>
-        )}
-
-        {treeMode === "topics" && (
+        ) : treeMode === "topics" ? (
           <div className="vh-tree-section">
             {topicTree.map(([tag, items]) => {
               const key = `tag:${tag}`;
@@ -463,9 +527,7 @@ export function MinimalSidebar({
               );
             })}
           </div>
-        )}
-
-        {treeMode === "people" && (
+        ) : (
           <div className="vh-tree-section">
             {peopleTree.map(([person, items]) => {
               const key = `person:${person}`;
@@ -499,6 +561,17 @@ export function MinimalSidebar({
           </div>
         )}
       </div>
+
+      {/* Draggable resize handle */}
+      <div
+        className="vh-sidebar-resizer"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize sidebar"
+        onPointerDown={handleResizePointerDown}
+        onDoubleClick={() => onResizeWidth(300)}
+        title="Drag to resize sidebar (double-click to reset)"
+      />
     </aside>
   );
 }

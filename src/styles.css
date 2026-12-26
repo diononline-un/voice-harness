@@ -3242,9 +3242,10 @@ textarea {
 
 .vh-cal-event-dot-row {
   display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 8px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 6px 8px;
   border: 0;
   border-radius: 8px;
   background: var(--surface-2);
@@ -3253,16 +3254,20 @@ textarea {
   cursor: pointer;
   text-align: left;
   overflow: hidden;
+  width: 100%;
 }
 
 .vh-cal-event-title {
+  width: 100%;
+  font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .vh-cal-event-time {
-  color: var(--ink-muted);
+  font-size: 10px;
+  color: var(--ink-secondary);
   flex-shrink: 0;
 }
 
@@ -3284,11 +3289,11 @@ textarea {
 }
 
 .vh-timeline-following .vh-timeline-row:nth-last-child(2) {
-  opacity: 0.72;
+  opacity: 0.86;
 }
 
 .vh-timeline-following .vh-timeline-row:last-child {
-  opacity: 0.45;
+  opacity: 0.68;
 }
 
 .vh-timeline-group {
@@ -3598,5 +3603,768 @@ textarea {
     max-height: 240px;
     border-right: 0;
     border-bottom: 1px solid var(--line);
+  }
+}
+
+/* ==========================================================================
+   Voice Harness v1.2 — True Transparent Glass, Magnetic Controls, Custom Menus
+   ========================================================================== */
+
+/* True Wayland window transparency in non-text areas for glass themes */
+[data-theme="smoke-glass"],
+[data-theme="smoke-glass"] body,
+[data-theme="smoke-glass"] .vh-v11-root {
+  background: rgb(13 16 21 / 0.68);
+}
+
+[data-theme="white-glass"],
+[data-theme="white-glass"] body,
+[data-theme="white-glass"] .vh-v11-root {
+  background: rgb(238 241 245 / 0.72);
+}
+
+/* Specular top-edge glass highlights on floating surfaces */
+[data-theme="smoke-glass"] .vh-action-dock.is-launcher,
+[data-theme="smoke-glass"] .vh-player-card,
+[data-theme="smoke-glass"] .vh-summary-card,
+[data-theme="smoke-glass"] .vh-settings-sheet,
+[data-theme="smoke-glass"] .vh-glass-select-menu,
+[data-theme="smoke-glass"] .vh-glass-menu,
+[data-theme="smoke-glass"] .vh-glass-popover {
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.08), var(--shadow-elevated);
+}
+
+[data-theme="white-glass"] .vh-action-dock.is-launcher,
+[data-theme="white-glass"] .vh-player-card,
+[data-theme="white-glass"] .vh-summary-card,
+[data-theme="white-glass"] .vh-settings-sheet,
+[data-theme="white-glass"] .vh-glass-select-menu,
+[data-theme="white-glass"] .vh-glass-menu,
+[data-theme="white-glass"] .vh-glass-popover {
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.85), var(--shadow-elevated);
+}
+
+/* Global slim translucent scrollbars (replaces chunky WebKitGTK/Chromium stepper scrollbars) */
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(var(--ink-rgb) / 0.16) transparent;
+  }
+}
+
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-button,
+*::-webkit-scrollbar-button:single-button,
+*::-webkit-scrollbar-corner {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: rgb(var(--ink-rgb) / 0.18);
+  border-radius: 999px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: rgb(var(--ink-rgb) / 0.34);
+}
+
+/* Magnetic micro-interaction & tactile spring transitions */
+.vh-magnetic {
+  --mag-x: 0px;
+  --mag-y: 0px;
+  transform: translate3d(var(--mag-x), var(--mag-y), 0) scale(1);
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 160ms ease,
+    border-color 160ms ease,
+    color 160ms ease,
+    box-shadow 180ms ease;
+  will-change: transform;
+}
+
+.vh-magnetic:hover:not(:disabled) {
+  transform: translate3d(var(--mag-x), var(--mag-y), 0) scale(1.035);
+}
+
+.vh-magnetic:active:not(:disabled) {
+  transform: translate3d(var(--mag-x), var(--mag-y), 0) scale(0.97);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vh-magnetic,
+  .vh-magnetic:hover,
+  .vh-magnetic:active {
+    transform: none;
+    transition: none;
+  }
+}
+
+/* Brand Logo & Home Corner Controls */
+.vh-home-corner-controls {
+  position: fixed;
+  top: 20px;
+  right: 20px;
+  display: flex;
+  gap: 8px;
+  z-index: 20;
+}
+
+.vh-home-brand-row,
+.vh-brand-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.vh-brand-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.vh-logo-mark {
+  flex-shrink: 0;
+}
+
+/* Record Mode Cluster (Mic vs Meeting explicit selector) */
+.vh-record-cluster {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.vh-record-mode-mini {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+}
+
+.vh-mini-mode-btn {
+  border: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 11px;
+  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.vh-mini-mode-btn:hover {
+  color: var(--ink-primary);
+}
+
+.vh-mini-mode-btn.is-active {
+  background: var(--surface-1);
+  color: var(--ink-primary);
+}
+
+/* Resizable 2-Column Flex Workspace */
+.vh-workspace-flex {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+.vh-minimal-sidebar {
+  position: relative;
+  flex-shrink: 0;
+  min-width: 220px;
+  max-width: 460px;
+  background: var(--surface-1);
+}
+
+.vh-minimal-sidebar.is-resizing {
+  user-select: none;
+}
+
+.vh-sidebar-resizer {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  bottom: 0;
+  width: 6px;
+  cursor: col-resize;
+  z-index: 15;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 140ms ease;
+}
+
+.vh-sidebar-resizer::after {
+  content: "";
+  width: 2px;
+  height: 32px;
+  border-radius: 999px;
+  background: rgb(var(--ink-rgb) / 0.18);
+  transition: background-color 140ms ease, height 140ms ease;
+}
+
+.vh-sidebar-resizer:hover::after,
+.vh-minimal-sidebar.is-resizing .vh-sidebar-resizer::after {
+  height: 48px;
+  background: var(--accent-text);
+}
+
+.vh-sidebar-resizer:hover,
+.vh-minimal-sidebar.is-resizing .vh-sidebar-resizer {
+  background: var(--accent-tint);
+}
+
+.vh-focus-canvas {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+}
+
+.vh-icon-pill-text {
+  width: auto;
+  padding: 0 12px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.vh-icon-pill-sm {
+  width: 28px;
+  height: 28px;
+}
+
+.vh-icon-pill.is-active {
+  border-color: var(--accent-text);
+  color: var(--accent-text);
+  background: var(--accent-tint);
+}
+
+/* Note Header, Metadata Line & Glass Overflow Menu */
+.vh-note-surface {
+  max-width: 880px;
+  gap: 20px;
+}
+
+.vh-note-header {
+  flex-direction: column;
+  gap: 10px;
+}
+
+.vh-note-title-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.vh-note-title {
+  cursor: text;
+  border-radius: 8px;
+  padding: 2px 4px;
+  margin-left: -4px;
+  transition: background-color 140ms ease;
+}
+
+.vh-note-title:hover {
+  background: var(--surface-2);
+}
+
+.vh-title-form {
+  flex: 1;
+  min-width: 260px;
+}
+
+.vh-title-input {
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.vh-note-meta-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.vh-meta-fact {
+  color: var(--ink-secondary);
+}
+
+.vh-meta-sep {
+  color: var(--ink-muted);
+}
+
+.vh-note-menu-wrap {
+  position: relative;
+}
+
+.vh-glass-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 60;
+  min-width: 240px;
+  padding: 6px;
+  border-radius: 16px;
+  background: var(--surface-1);
+  backdrop-filter: blur(var(--glass-blur, 22px));
+  -webkit-backdrop-filter: blur(var(--glass-blur, 22px));
+  border: 1px solid var(--line-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.vh-glass-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--ink-primary);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.vh-glass-menu-item:hover:not(:disabled) {
+  background: var(--surface-2);
+}
+
+.vh-glass-menu-item.is-danger {
+  color: var(--warn-text);
+}
+
+.vh-glass-menu-item.is-danger-confirm {
+  background: var(--accent-tint);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.vh-glass-menu-sep {
+  height: 1px;
+  margin: 4px 8px;
+  background: var(--line);
+}
+
+/* Custom GlassSelect Dropdown (replaces every raw native <select>) */
+.vh-glass-select {
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+}
+
+.vh-setting-select {
+  flex: 0 0 auto;
+  min-width: 210px;
+}
+
+.vh-glass-select-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-width: 160px;
+  padding: 8px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-1);
+  color: var(--ink-primary);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.vh-glass-select-trigger:hover,
+.vh-glass-select-trigger.is-open {
+  border-color: var(--line-strong);
+}
+
+.vh-glass-select-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vh-glass-select-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 70;
+  min-width: 100%;
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: 16px;
+  background: var(--surface-1);
+  backdrop-filter: blur(var(--glass-blur, 22px));
+  -webkit-backdrop-filter: blur(var(--glass-blur, 22px));
+  border: 1px solid var(--line-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.vh-glass-select-menu.is-right {
+  left: auto;
+  right: 0;
+}
+
+.vh-glass-select-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--ink-primary);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease;
+}
+
+.vh-glass-select-option:hover {
+  background: var(--surface-2);
+}
+
+.vh-glass-select-option.is-selected {
+  background: var(--accent-tint);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.vh-glass-select-hint {
+  font-size: 11px;
+  color: var(--ok-text);
+}
+
+/* Glass Popover (SortPopover) */
+.vh-glass-popover {
+  padding: 12px;
+  border-radius: 16px;
+  background: var(--surface-1);
+  backdrop-filter: blur(var(--glass-blur, 22px));
+  -webkit-backdrop-filter: blur(var(--glass-blur, 22px));
+  border: 1px solid var(--line-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.vh-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.vh-seg-group {
+  display: inline-flex;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+}
+
+.vh-sort-rule-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.vh-sort-rule-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Unified Player Toolbar & Unified Speaker Pill Group */
+.vh-player-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.vh-player-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.vh-player-time {
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.vh-ghost-pill.is-pinned {
+  background: var(--accent-tint);
+  color: var(--accent-text);
+}
+
+.vh-talk-bar-btn {
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+
+.vh-pill-chip-group {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  overflow: hidden;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.vh-pill-chip-group:hover {
+  border-color: var(--line-strong);
+}
+
+.vh-pill-chip-group.is-filtered,
+.vh-pill-chip-group.is-active {
+  border-color: var(--accent-text);
+  background: var(--accent-tint);
+}
+
+.vh-pill-chip-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px 6px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-primary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.vh-pill-chip-assign {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 10px 6px 4px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  cursor: pointer;
+}
+
+.vh-pill-chip-assign:hover {
+  color: var(--ink-primary);
+}
+
+/* Custom Glass Checkbox & Accessible Toggle Switch */
+.vh-checkbox {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
+  display: inline-grid;
+  place-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.vh-checkbox:checked {
+  background: var(--accent-fill);
+  border-color: var(--accent-fill);
+}
+
+.vh-checkbox:checked::after {
+  content: "";
+  width: 8px;
+  height: 4px;
+  border-left: 2px solid var(--accent-on-fill);
+  border-bottom: 2px solid var(--accent-on-fill);
+  transform: rotate(-45deg) translateY(-1px);
+}
+
+.vh-switch {
+  position: relative;
+  width: 44px;
+  height: 24px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-1);
+  padding: 2px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 160ms ease, border-color 160ms ease;
+}
+
+.vh-switch.is-on {
+  background: var(--accent-fill);
+  border-color: transparent;
+}
+
+.vh-switch-thumb {
+  display: block;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--ink-primary);
+  transform: translateX(0);
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.vh-switch.is-on .vh-switch-thumb {
+  background: var(--accent-on-fill);
+  transform: translateX(20px);
+}
+
+/* Borderless Calm Transcript Reading Flow (eliminates double-box clutter) */
+.vh-transcript-flow {
+  padding: 8px 4px 48px;
+}
+
+.vh-transcript-flow .transcript-block {
+  border: 0;
+  border-left: 2px solid transparent;
+  border-radius: 12px;
+  padding: 12px 16px;
+  background: transparent;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.vh-transcript-flow .transcript-block:hover {
+  background: var(--surface-1);
+}
+
+.vh-transcript-flow .transcript-block.is-active,
+.vh-transcript-flow .transcript-block[data-active="true"] {
+  background: var(--surface-1);
+  border-left-color: var(--accent-text);
+  box-shadow: none;
+}
+
+/* Calendar Header, Month Title & Full-Height Timeline */
+.vh-calendar-shell {
+  height: 100%;
+  min-height: 0;
+}
+
+.vh-cal-title-group,
+.vh-cal-nav-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.vh-cal-month-title {
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.vh-meeting-timeline-wrap {
+  flex: 1;
+  min-height: 240px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.vh-meeting-timeline-scroll {
+  max-height: none;
+  flex: 1;
+  min-height: 0;
+}
+
+.vh-timeline-row,
+.vh-cal-cell,
+.vh-model-row,
+.vh-tree-item {
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.vh-timeline-row:hover {
+  background: var(--surface-1);
+}
+
+.vh-cal-cell:hover {
+  border-color: var(--line-strong);
+}
+
+.vh-model-row:hover {
+  background: var(--surface-2);
+}
+
+/* Settings Typography Discipline & Active Tab Contrast */
+.vh-setting-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.vh-setting-heading {
+  font-size: 14px;
+  font-weight: 600;
+  margin-bottom: 2px;
+}
+
+.vh-settings-tabs .vh-seg-pill.is-active {
+  background: var(--surface-1);
+  border: 1px solid var(--line-strong);
+  color: var(--ink-primary);
+}
+
+.vh-tree-children {
+  padding-left: 6px;
+}
+
+.vh-tree-leaf-list {
+  padding-left: 6px;
+}
+
+.vh-tree-flat-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+@media (max-width: 820px) {
+  .vh-workspace-flex {
+    flex-direction: column;
+  }
+  .vh-minimal-sidebar {
+    width: 100% !important;
+    max-width: none;
+    max-height: 240px;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .vh-sidebar-resizer {
+    display: none;
   }
 }

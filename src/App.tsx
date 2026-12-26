@@ -2,10 +2,15 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { ExportModal } from "./components/ExportModal";
 import {
   IconCalendar,
+  IconCopy,
   IconMic,
+  IconMore,
   IconNote,
+  IconPanelLeft,
   IconSettings,
   IconSunMoon,
+  IconTrash,
+  VoiceHarnessLogo,
 } from "./components/Icons";
 import { ImportMediaModal } from "./components/ImportMediaModal";
 import { MinimalCalendarView } from "./components/MinimalCalendarView";
@@ -16,10 +21,12 @@ import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
 import { SpeakerBar } from "./components/SpeakerBar";
 import { TranscriptSurface } from "./components/TranscriptSurface";
 import { playRecordStartChime, playRecordStopChime } from "./lib/chime";
-import { vhIpc, type VhIpcClient } from "./lib/ipc";
+import { formatBytesLabel, formatDurationMs, vhIpc, type VhIpcClient } from "./lib/ipc";
+import { attachMagneticHover } from "./lib/magnetic";
 import type {
   AppearanceState,
   CaptureDetail,
+  CaptureKind,
   CaptureSortRule,
   CaptureSummary,
   CaptureWorkbenchPrefs,
@@ -49,8 +56,8 @@ export type AppMode = "home" | "notes" | "calendar";
 const DEFAULT_APPEARANCE: AppearanceState = {
   theme: "smoke-glass",
   accent: "cobalt",
-  tileOpacity: 0.78,
-  glassBlur: 20,
+  tileOpacity: 0.72,
+  glassBlur: 22,
   customCss: "",
   themeCssPath: "~/.config/voice-harness/theme.css",
 };
@@ -101,8 +108,23 @@ function formatElapsed(ms: number): string {
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
+function formatRecordedDateTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString(undefined, {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
 function flattenArchive(archive: GroupedArchiveView | null): CaptureSummary[] {
   if (!archive) return [];
+  if (archive.sortedCaptures && archive.sortedCaptures.length > 0) {
+    return archive.sortedCaptures;
+  }
   const seen = new Set<string>();
   const out: CaptureSummary[] = [];
   const add = (items: CaptureSummary[]) => {
@@ -136,6 +158,7 @@ export function App({
 
   const [recordingStatus, setRecordingStatus] =
     useState<RecordingSessionStatus>(DEFAULT_RECORDING);
+  const [recordMode, setRecordMode] = useState<CaptureKind>("Capture-Single");
   const [capturePrefs, setCapturePrefs] =
     useState<CaptureWorkbenchPrefs>(DEFAULT_PREFS);
   const [chimeEnabled, setChimeEnabled] = useState<boolean>(true);
@@ -150,19 +173,29 @@ export function App({
   const [tracking, setTracking] = useState<WorkspaceTrackingSnapshot | null>(null);
 
   const [sortRules, setSortRules] = useState<CaptureSortRule[]>([]);
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
+    try {
+      const v = Number(window.localStorage.getItem("vh-sidebar-width"));
+      return Number.isFinite(v) && v >= 220 && v <= 460 ? v : 300;
+    } catch {
+      return 300;
+    }
+  });
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+
   const [customFolders, setCustomFolders] = useState<string[]>(() => {
     try {
       const saved = window.localStorage.getItem("vh-custom-folders");
-      return saved ? (JSON.parse(saved) as string[]) : ["Work", "Private", "Selbstständigkeit"];
+      return saved ? (JSON.parse(saved) as string[]) : [];
     } catch {
-      return ["Work", "Private", "Selbstständigkeit"];
+      return [];
     }
   });
   const [knownSpeakersByCapture, setKnownSpeakersByCapture] = useState<
     Record<string, string[]>
   >({});
 
-  // Playback & surface state
+  // Playback & note actions state
   const [currentTimeMs, setCurrentTimeMs] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [speakerFilterId, setSpeakerFilterId] = useState<string | null>(null);
@@ -171,6 +204,11 @@ export function App({
   const [editingFolder, setEditingFolder] = useState(false);
   const [folderDraft, setFolderDraft] = useState("");
   const [tagDraft, setTagDraft] = useState("");
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState("");
+  const [noteMenuOpen, setNoteMenuOpen] = useState(false);
+  const [confirmDeleteNote, setConfirmDeleteNote] = useState(false);
+  const noteMenuRef = useRef<HTMLDivElement | null>(null);
 
   // Modals
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -186,6 +224,41 @@ export function App({
     toastTimerRef.current = window.setTimeout(() => setToast(null), 4200);
   }, []);
 
+  // Attach global magnetic hover effect once
+  useEffect(() => attachMagneticHover(document), []);
+
+  // Close Note overflow menu on click-outside / Escape
+  useEffect(() => {
+    if (!noteMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (noteMenuRef.current && !noteMenuRef.current.contains(e.target as Node)) {
+        setNoteMenuOpen(false);
+        setConfirmDeleteNote(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setNoteMenuOpen(false);
+        setConfirmDeleteNote(false);
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [noteMenuOpen]);
+
+  const handleResizeSidebar = useCallback((nextPx: number) => {
+    setSidebarWidth(nextPx);
+    try {
+      window.localStorage.setItem("vh-sidebar-width", String(nextPx));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
   const openCapture = useCallback(
     async (captureId: string, jumpMs = 0) => {
       const detail = await client.getCaptureDetail(captureId);
@@ -193,6 +266,9 @@ export function App({
       setCurrentTimeMs(jumpMs);
       setIsPlaying(false);
       setSpeakerFilterId(null);
+      setEditingTitle(false);
+      setNoteMenuOpen(false);
+      setConfirmDeleteNote(false);
       setKnownSpeakersByCapture((prev) => ({
         ...prev,
         [detail.id]: detail.speakers.filter((s) => !s.isSelf).map((s) => s.name),
@@ -238,7 +314,7 @@ export function App({
     [client]
   );
 
-  // Initial bootstrap + background model warmup ("Loading model into RAM…")
+  // Initial bootstrap + background model warmup
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -248,9 +324,10 @@ export function App({
         setWorkspaces(boot.workspaces);
         setActiveWorkspaceId(boot.activeWorkspaceId);
         setArchive(boot.archive);
-        const initialApp =
+        // Default to crisp Smoky Glassy + Cobalt accent unless user picked Light Glassy
+        const initialApp: AppearanceState =
           boot.appearance.theme === "carbon"
-            ? { ...boot.appearance, theme: "smoke-glass" as const }
+            ? { ...boot.appearance, theme: "smoke-glass", accent: "cobalt" }
             : boot.appearance;
         setAppearance(initialApp);
         applyAppearanceToDom(initialApp);
@@ -319,7 +396,7 @@ export function App({
     };
   }, [client, refreshAuxiliary, showToast]);
 
-  // Poll live recording elapsed timer while recording
+  // Poll live recording elapsed timer
   useEffect(() => {
     if (recordingStatus.state !== "recording" && recordingStatus.state !== "paused") {
       return;
@@ -330,6 +407,33 @@ export function App({
     }, 350);
     return () => window.clearInterval(id);
   }, [client, recordingStatus.state]);
+
+  const startRecordingNow = useCallback(
+    async (kind: CaptureKind, titleOverride?: string) => {
+      if (!activeWorkspaceId) return;
+      if (chimeEnabled) playRecordStartChime();
+      try {
+        const streams = await client.listCaptureStreams().catch(() => []);
+        const activeAppStream =
+          kind === "Capture-Meeting"
+            ? streams.find((s) => s.hasActiveOutput) ?? streams[0]
+            : undefined;
+        const started = await client.startRecordingSession({
+          workspaceId: activeWorkspaceId,
+          title: titleOverride ?? null,
+          captureKind: kind,
+          selectedStreamNodeIds: activeAppStream ? [activeAppStream.nodeId] : [],
+          targetArea: kind === "Capture-Meeting" ? "Meetings" : "Unsorted",
+          targetSubArea: kind === "Capture-Meeting" ? "Work" : null,
+        });
+        setRecordingStatus(started);
+        if (mode === "home") setMode("notes");
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Could not start recording");
+      }
+    },
+    [activeWorkspaceId, chimeEnabled, client, mode, showToast]
+  );
 
   const handleInstantRecordToggle = useCallback(async () => {
     if (!activeWorkspaceId) return;
@@ -370,37 +474,21 @@ export function App({
       return;
     }
 
-    // Start instant recording cleanly in-app (no intrusive OS overlay)
-    if (chimeEnabled) playRecordStartChime();
-    try {
-      const streams = await client.listCaptureStreams().catch(() => []);
-      const activeAppStream = streams.find((s) => s.hasActiveOutput);
-      const isMeeting = Boolean(activeAppStream);
-      const started = await client.startRecordingSession({
-        workspaceId: activeWorkspaceId,
-        captureKind: isMeeting ? "Capture-Meeting" : "Capture-Single",
-        selectedStreamNodeIds: activeAppStream ? [activeAppStream.nodeId] : [],
-        targetArea: isMeeting ? "Meetings" : "Unsorted",
-        targetSubArea: isMeeting ? "Work" : null,
-      });
-      setRecordingStatus(started);
-      if (mode === "home") setMode("notes");
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : "Could not start recording");
-    }
+    await startRecordingNow(recordMode);
   }, [
     activeWorkspaceId,
     capturePrefs.copyDictationToClipboard,
     chimeEnabled,
     client,
-    mode,
     openCapture,
+    recordMode,
     recordingStatus.state,
     refreshArchive,
     showToast,
+    startRecordingNow,
   ]);
 
-  // Global in-app shortcuts: Ctrl+Shift+D (Instant Record), Cmd/Ctrl+K (Search)
+  // Global in-app shortcuts: Ctrl+Shift+D (Record), Ctrl+K (Search), Ctrl+\ (Toggle sidebar)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "d") {
@@ -409,6 +497,9 @@ export function App({
       } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setSearchOpen(true);
+      } else if ((e.ctrlKey || e.metaKey) && e.key === "\\") {
+        e.preventDefault();
+        setSidebarCollapsed((v) => !v);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -418,9 +509,79 @@ export function App({
   const handleToggleGlassLook = async () => {
     const nextTheme =
       appearance.theme === "white-glass" ? "smoke-glass" : "white-glass";
-    const updated = await client.updateAppearance({ theme: nextTheme });
+    const updated = await client.updateAppearance({
+      theme: nextTheme,
+      accent: appearance.accent,
+    });
     setAppearance(updated);
     applyAppearanceToDom(updated);
+  };
+
+  const handleCopyTranscript = async () => {
+    if (!activeCapture) return;
+    const text = activeCapture.blocks
+      .map((b) => b.text.trim())
+      .filter(Boolean)
+      .join("\n\n");
+    if (!text) {
+      showToast("No transcript text to copy yet.");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast("Transcript copied to clipboard.");
+    } catch {
+      showToast("Clipboard unavailable in headless preview.");
+    }
+  };
+
+  const handleDeleteAudioOnly = async () => {
+    if (!activeCapture) return;
+    const prevSize = activeCapture.mediaSizeBytes ?? 0;
+    setBusyAction("cleanup-audio");
+    try {
+      const res = await client.manualCleanupCapture(
+        activeCapture.id,
+        "keep_transcript_and_polish_only"
+      );
+      setNoteMenuOpen(false);
+      await openCapture(activeCapture.id, 0);
+      await refreshArchive(activeWorkspaceId);
+      showToast(
+        res.deletedManagedMediaFile && prevSize > 0
+          ? `Audio deleted (${formatBytesLabel(prevSize)} freed) · Transcript kept.`
+          : "Audio removed · Transcript & summary kept."
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not delete audio");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleDeleteEntireNote = async () => {
+    if (!activeCapture) return;
+    const deletedId = activeCapture.id;
+    const deletedTitle = activeCapture.title;
+    setBusyAction("delete-note");
+    try {
+      await client.deleteCapture(deletedId);
+      setNoteMenuOpen(false);
+      setConfirmDeleteNote(false);
+      const nextArchive = await refreshArchive(activeWorkspaceId);
+      const remaining = flattenArchive(nextArchive);
+      if (remaining.length > 0) {
+        await openCapture(remaining[0].id);
+      } else {
+        setActiveCapture(null);
+        setMediaStreamUrl(null);
+      }
+      showToast(`Deleted "${deletedTitle}".`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not delete note");
+    } finally {
+      setBusyAction(null);
+    }
   };
 
   const handleSendToNotion = async () => {
@@ -501,7 +662,6 @@ export function App({
       !transcription.models.some(
         (m) => m.role === "asr" && m.availability !== "downloadable"
       ));
-
   const isHome = mode === "home";
 
   return (
@@ -509,73 +669,12 @@ export function App({
       className={`vh-v11-root ${isHome ? "is-home" : "is-workspace"}`}
       data-glass-mode={appearance.theme}
     >
-      {/* Top Centered Action Pill Bar — slides cleanly from center on Home to top-center in Workspace */}
-      <header className={`vh-action-dock ${isHome ? "is-launcher" : "is-docked"}`}>
-        {!isHome && (
+      {/* Top-right viewport controls when on Home (keeps center launcher sculptural & pure) */}
+      {isHome && (
+        <div className="vh-home-corner-controls">
           <button
             type="button"
-            className="vh-brand-pill"
-            onClick={() => setMode("home")}
-            title="Return to Home"
-          >
-            Voice Harness
-          </button>
-        )}
-
-        {isHome && (
-          <div className="vh-home-hero">
-            <h1 className="vh-home-title">Voice Harness</h1>
-            <p className="vh-home-status" role="status">
-              <span
-                className={`vh-status-dot ${
-                  needsSetup ? "is-warn" : isRecording ? "is-rec" : "is-ready"
-                }`}
-              />
-              <span>{modelWarmStatus}</span>
-            </p>
-          </div>
-        )}
-
-        <nav className="vh-primary-pills" aria-label="Primary actions">
-          <button
-            type="button"
-            className={`vh-hero-pill vh-hero-pill-record ${
-              isRecording ? "is-recording" : ""
-            }`}
-            onClick={() => void handleInstantRecordToggle()}
-            aria-pressed={isRecording}
-          >
-            <IconMic size={17} />
-            <span>
-              {isRecording
-                ? `Stop · ${formatElapsed(recordingStatus.elapsedMs)}`
-                : "Instant Record"}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            className={`vh-hero-pill ${mode === "calendar" ? "is-active" : ""}`}
-            onClick={() => setMode("calendar")}
-          >
-            <IconCalendar size={17} />
-            <span>Calendar</span>
-          </button>
-
-          <button
-            type="button"
-            className={`vh-hero-pill ${mode === "notes" ? "is-active" : ""}`}
-            onClick={() => setMode("notes")}
-          >
-            <IconNote size={17} />
-            <span>Notes</span>
-          </button>
-        </nav>
-
-        <div className="vh-dock-right">
-          <button
-            type="button"
-            className="vh-icon-pill"
+            className="vh-icon-pill vh-magnetic"
             onClick={() => void handleToggleGlassLook()}
             aria-label="Toggle Light Glassy and Smoky Glassy"
             title={
@@ -588,7 +687,7 @@ export function App({
           </button>
           <button
             type="button"
-            className="vh-icon-pill"
+            className="vh-icon-pill vh-magnetic"
             onClick={() => {
               setSettingsTab("models");
               setSettingsOpen(true);
@@ -599,9 +698,156 @@ export function App({
             <IconSettings size={16} />
           </button>
         </div>
+      )}
+
+      {/* Action Pill Dock — centered sculptural glass on Home, slides to sleek top-center in Workspace */}
+      <header className={`vh-action-dock ${isHome ? "is-launcher" : "is-docked"}`}>
+        {!isHome && (
+          <div className="vh-brand-group">
+            {sidebarCollapsed && (
+              <button
+                type="button"
+                className="vh-icon-pill vh-magnetic"
+                onClick={() => setSidebarCollapsed(false)}
+                aria-label="Show sidebar"
+                title="Show sidebar (Ctrl+\)"
+              >
+                <IconPanelLeft size={15} />
+              </button>
+            )}
+            <button
+              type="button"
+              className="vh-brand-pill vh-magnetic"
+              onClick={() => setMode("home")}
+              title="Return to Home"
+            >
+              <VoiceHarnessLogo size={22} />
+              <span>Voice Harness</span>
+            </button>
+          </div>
+        )}
+
+        {isHome && (
+          <div className="vh-home-hero">
+            <div className="vh-home-brand-row">
+              <VoiceHarnessLogo size={32} />
+              <h1 className="vh-home-title">Voice Harness</h1>
+            </div>
+            <p className="vh-home-status" role="status">
+              <span
+                className={`vh-status-dot ${
+                  needsSetup ? "is-warn" : isRecording ? "is-rec" : "is-ready"
+                }`}
+              />
+              <span>{modelWarmStatus}</span>
+            </p>
+          </div>
+        )}
+
+        <nav className="vh-primary-pills" aria-label="Primary actions">
+          <div className="vh-record-cluster">
+            <button
+              type="button"
+              className={`vh-hero-pill vh-hero-pill-record vh-magnetic ${
+                isRecording ? "is-recording" : ""
+              }`}
+              onClick={() => void handleInstantRecordToggle()}
+              aria-pressed={isRecording}
+            >
+              <IconMic size={16} />
+              <span>
+                {isRecording
+                  ? `Stop · ${formatElapsed(recordingStatus.elapsedMs)}`
+                  : recordMode === "Capture-Meeting"
+                    ? "Record Meeting"
+                    : "Instant Record"}
+              </span>
+            </button>
+            {!isRecording && (
+              <div
+                className="vh-record-mode-mini"
+                role="group"
+                aria-label="Recording mode"
+              >
+                <button
+                  type="button"
+                  className={`vh-mini-mode-btn ${
+                    recordMode === "Capture-Single" ? "is-active" : ""
+                  }`}
+                  onClick={() => setRecordMode("Capture-Single")}
+                  title="Dictate (Microphone only)"
+                >
+                  Mic
+                </button>
+                <button
+                  type="button"
+                  className={`vh-mini-mode-btn ${
+                    recordMode === "Capture-Meeting" ? "is-active" : ""
+                  }`}
+                  onClick={() => setRecordMode("Capture-Meeting")}
+                  title="Meeting (Mic + System audio)"
+                >
+                  Meeting
+                </button>
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            className={`vh-hero-pill vh-magnetic ${
+              mode === "calendar" ? "is-active" : ""
+            }`}
+            onClick={() => setMode("calendar")}
+          >
+            <IconCalendar size={16} />
+            <span>Calendar</span>
+          </button>
+
+          <button
+            type="button"
+            className={`vh-hero-pill vh-magnetic ${
+              mode === "notes" ? "is-active" : ""
+            }`}
+            onClick={() => setMode("notes")}
+          >
+            <IconNote size={16} />
+            <span>Notes</span>
+          </button>
+        </nav>
+
+        {!isHome && (
+          <div className="vh-dock-right">
+            <button
+              type="button"
+              className="vh-icon-pill vh-magnetic"
+              onClick={() => void handleToggleGlassLook()}
+              aria-label="Toggle Light Glassy and Smoky Glassy"
+              title={
+                appearance.theme === "white-glass"
+                  ? "Switch to Smoky Glassy"
+                  : "Switch to Light Glassy"
+              }
+            >
+              <IconSunMoon size={16} />
+            </button>
+            <button
+              type="button"
+              className="vh-icon-pill vh-magnetic"
+              onClick={() => {
+                setSettingsTab("models");
+                setSettingsOpen(true);
+              }}
+              aria-label="Open Settings"
+              title="Settings"
+            >
+              <IconSettings size={16} />
+            </button>
+          </div>
+        )}
       </header>
 
-      {/* Subtle in-app top recording / transcribing banner (no intrusive OS overlay) */}
+      {/* Subtle in-app recording / transcribing banner */}
       {(isRecording || isTranscribing) && (
         <div className="vh-live-banner" role="status" aria-live="polite">
           <span className="vh-live-dot" />
@@ -617,7 +863,7 @@ export function App({
           {isRecording && (
             <button
               type="button"
-              className="vh-ghost-pill"
+              className="vh-pill-btn vh-magnetic"
               onClick={() => void handleInstantRecordToggle()}
             >
               Finish &amp; Transcribe
@@ -639,7 +885,7 @@ export function App({
           </div>
           <button
             type="button"
-            className="vh-pill-btn vh-pill-btn-primary"
+            className="vh-pill-btn vh-pill-btn-primary vh-magnetic"
             onClick={() => {
               setSettingsTab("models");
               setSettingsOpen(true);
@@ -654,7 +900,7 @@ export function App({
       {isHome && !loading && (
         <div className="vh-home-footer-hints">
           <span>
-            Press <kbd>Ctrl+Shift+D</kbd> anywhere in-app to dictate
+            Press <kbd>Ctrl+Shift+D</kbd> to dictate
           </span>
           <span>·</span>
           <span>
@@ -663,71 +909,55 @@ export function App({
         </div>
       )}
 
-      {/* Clean 2-Column Workspace (Left Sidebar + Center Focus; Right Clean & Open) */}
+      {/* Clean 2-Column Workspace (Resizable Left Sidebar + Calm Center Focus; Right Open & Transparent) */}
       {!isHome && (
-        <div className="vh-workspace-grid">
-          <MinimalSidebar
-            workspaces={workspaces}
-            activeWorkspaceId={activeWorkspaceId}
-            archive={archive}
-            activeCaptureId={activeCapture?.id ?? null}
-            activeCapture={activeCapture}
-            knownSpeakersByCapture={knownSpeakersByCapture}
-            customFolders={customFolders}
-            sortRules={sortRules}
-            onSelectCapture={(id) => {
-              setMode("notes");
-              void openCapture(id);
-            }}
-            onSelectWorkspace={async (wsId) => {
-              const boot = await client.setActiveWorkspace(wsId);
-              setActiveWorkspaceId(boot.activeWorkspaceId);
-              setArchive(boot.archive);
-              if (boot.activeCapture) {
-                await openCapture(boot.activeCapture.id);
-              } else {
-                setActiveCapture(null);
-              }
-              await refreshAuxiliary(boot.activeWorkspaceId, boot.activeCapture?.id);
-            }}
-            onCreateWorkspace={async (name) => {
-              const ws = await client.createWorkspace(name);
-              const boot = await client.setActiveWorkspace(ws.id);
-              setWorkspaces(boot.workspaces);
-              setActiveWorkspaceId(boot.activeWorkspaceId);
-              setArchive(boot.archive);
-              setActiveCapture(boot.activeCapture);
-            }}
-            onCreateCustomFolder={(folderPath) => {
-              setCustomFolders((prev) => {
-                if (prev.includes(folderPath)) return prev;
-                const next = [...prev, folderPath];
-                try {
-                  window.localStorage.setItem(
-                    "vh-custom-folders",
-                    JSON.stringify(next)
-                  );
-                } catch {
-                  // ignore storage errors
-                }
-                return next;
-              });
-              showToast(`Folder "${folderPath}" added.`);
-            }}
-            onChangeSortRules={(rules) => {
-              setSortRules(rules);
-              if (activeWorkspaceId) void refreshArchive(activeWorkspaceId, rules);
-            }}
-            onOpenSearch={() => setSearchOpen(true)}
-            onOpenImport={() => setImportOpen(true)}
-          />
+        <div className="vh-workspace-flex">
+          {!sidebarCollapsed && (
+            <MinimalSidebar
+              archive={archive}
+              activeCaptureId={activeCapture?.id ?? null}
+              activeCapture={activeCapture}
+              knownSpeakersByCapture={knownSpeakersByCapture}
+              customFolders={customFolders}
+              sortRules={sortRules}
+              widthPx={sidebarWidth}
+              onResizeWidth={handleResizeSidebar}
+              onCollapse={() => setSidebarCollapsed(true)}
+              onSelectCapture={(id) => {
+                setMode("notes");
+                void openCapture(id);
+              }}
+              onCreateCustomFolder={(folderPath) => {
+                setCustomFolders((prev) => {
+                  if (prev.includes(folderPath)) return prev;
+                  const next = [...prev, folderPath];
+                  try {
+                    window.localStorage.setItem(
+                      "vh-custom-folders",
+                      JSON.stringify(next)
+                    );
+                  } catch {
+                    // ignore storage errors
+                  }
+                  return next;
+                });
+                showToast(`Folder "${folderPath}" added.`);
+              }}
+              onChangeSortRules={(rules) => {
+                setSortRules(rules);
+                if (activeWorkspaceId) void refreshArchive(activeWorkspaceId, rules);
+              }}
+              onOpenSearch={() => setSearchOpen(true)}
+              onOpenImport={() => setImportOpen(true)}
+            />
+          )}
 
           <main className="vh-focus-canvas" aria-label="Workspace content">
             {mode === "calendar" ? (
               <MinimalCalendarView
                 snapshot={calendar}
                 recentCaptures={recentCaptures}
-                onPrepareEvent={async (ev: UpcomingCalendarEvent) => {
+                onPrepareEvent={async (ev: UpcomingCalendarEvent, startRec = false) => {
                   const created = await client.prepareCaptureFromEvent(
                     activeWorkspaceId,
                     ev.id || ev.title,
@@ -736,6 +966,10 @@ export function App({
                   await refreshArchive(activeWorkspaceId);
                   await openCapture(created.id);
                   setMode("notes");
+                  if (startRec) {
+                    setRecordMode("Capture-Meeting");
+                    await startRecordingNow("Capture-Meeting", ev.title);
+                  }
                 }}
                 onSelectCapture={(id) => {
                   setMode("notes");
@@ -769,76 +1003,225 @@ export function App({
                   setCalendar(next);
                   showToast("Calendar feed connected.");
                 }}
+                onImportIcsFile={async (label, rawIcs) => {
+                  await client.importIcsContent(activeWorkspaceId, label, rawIcs);
+                  const next = await client.listCalendarView(
+                    activeWorkspaceId,
+                    7,
+                    true
+                  );
+                  setCalendar(next);
+                  showToast(`Imported "${label}".`);
+                }}
               />
             ) : activeCapture ? (
               <div className="vh-note-surface">
                 <header className="vh-note-header">
-                  <div className="vh-note-title-block">
-                    <h2 className="vh-note-title">{activeCapture.title}</h2>
-                    <div className="vh-note-meta-pills">
-                      <span className="vh-meta-pill">
-                        {activeCapture.folder || activeCapture.area}
-                      </span>
-                      <span className="vh-meta-pill">{activeCapture.asrModel}</span>
-                      {activeCapture.tags.map((t) => (
-                        <button
-                          key={t}
-                          type="button"
-                          className="vh-meta-pill"
-                          title="Click to remove tag"
-                          onClick={async () => {
-                            await client.detachTag(activeCapture.id, t);
-                            await openCapture(activeCapture.id, currentTimeMs);
-                            await refreshArchive(activeWorkspaceId);
-                          }}
-                        >
-                          #{t} ×
-                        </button>
-                      ))}
-                      <button
-                        type="button"
-                        className="vh-ghost-pill"
-                        onClick={() => {
-                          setFolderDraft(activeCapture.folder ?? "");
-                          setEditingFolder((v) => !v);
+                  <div className="vh-note-title-row">
+                    {editingTitle ? (
+                      <form
+                        className="vh-inline-add vh-title-form"
+                        onSubmit={async (e) => {
+                          e.preventDefault();
+                          if (!titleDraft.trim()) return;
+                          const updated = await client.updateCaptureTitle(
+                            activeCapture.id,
+                            titleDraft.trim()
+                          );
+                          setActiveCapture(updated);
+                          await refreshArchive(activeWorkspaceId);
+                          setEditingTitle(false);
                         }}
                       >
-                        Move / Tag
+                        <input
+                          type="text"
+                          className="vh-pill-input vh-title-input"
+                          value={titleDraft}
+                          onChange={(e) => setTitleDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Escape") setEditingTitle(false);
+                          }}
+                          aria-label="Note title"
+                          autoFocus
+                        />
+                        <button type="submit" className="vh-pill-btn vh-pill-btn-primary">
+                          Save
+                        </button>
+                      </form>
+                    ) : (
+                      <h2
+                        className="vh-note-title"
+                        onClick={() => {
+                          setTitleDraft(activeCapture.title);
+                          setEditingTitle(true);
+                        }}
+                        title="Click to rename note"
+                      >
+                        {activeCapture.title}
+                      </h2>
+                    )}
+
+                    <div className="vh-note-actions">
+                      <button
+                        type="button"
+                        className="vh-pill-btn vh-magnetic"
+                        onClick={() => void handleCopyTranscript()}
+                      >
+                        <IconCopy size={14} />
+                        <span>Copy</span>
                       </button>
+                      <button
+                        type="button"
+                        className="vh-pill-btn vh-magnetic"
+                        disabled={busyAction === "summarize"}
+                        onClick={() => void handleSummarizeCapture()}
+                      >
+                        {busyAction === "summarize" ? "Summarizing…" : "Summarize"}
+                      </button>
+                      <button
+                        type="button"
+                        className="vh-pill-btn vh-magnetic"
+                        disabled={busyAction === "notion"}
+                        onClick={() => void handleSendToNotion()}
+                      >
+                        {busyAction === "notion" ? "Sending…" : "Send to Notion"}
+                      </button>
+
+                      {/* Clean Glass Overflow Menu for Re-transcribe, Export, Delete Audio, Delete Note */}
+                      <div ref={noteMenuRef} className="vh-note-menu-wrap">
+                        <button
+                          type="button"
+                          className="vh-icon-pill vh-magnetic"
+                          aria-label="Note actions and deletion"
+                          aria-expanded={noteMenuOpen}
+                          onClick={() => {
+                            setNoteMenuOpen((v) => !v);
+                            setConfirmDeleteNote(false);
+                          }}
+                        >
+                          <IconMore size={16} />
+                        </button>
+
+                        {noteMenuOpen && (
+                          <div
+                            className="vh-glass-menu"
+                            role="menu"
+                            aria-label="Note management actions"
+                          >
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="vh-glass-menu-item"
+                              onClick={() => {
+                                setNoteMenuOpen(false);
+                                void handleRetranscribe();
+                              }}
+                              disabled={isTranscribing}
+                            >
+                              <span>Re-transcribe locally</span>
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="vh-glass-menu-item"
+                              onClick={() => {
+                                setNoteMenuOpen(false);
+                                setExportOpen(true);
+                              }}
+                            >
+                              <span>Export Markdown / Audio…</span>
+                            </button>
+                            <div className="vh-glass-menu-sep" />
+                            {activeCapture.mediaStorageKind !== "removed" && (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                className="vh-glass-menu-item"
+                                disabled={busyAction === "cleanup-audio"}
+                                onClick={() => void handleDeleteAudioOnly()}
+                              >
+                                <IconTrash size={14} />
+                                <span>
+                                  Delete audio only (keep note)
+                                  {activeCapture.mediaSizeBytes
+                                    ? ` · ${formatBytesLabel(activeCapture.mediaSizeBytes)}`
+                                    : ""}
+                                </span>
+                              </button>
+                            )}
+                            {!confirmDeleteNote ? (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                className="vh-glass-menu-item is-danger"
+                                onClick={() => setConfirmDeleteNote(true)}
+                              >
+                                <IconTrash size={14} />
+                                <span>Delete note &amp; audio…</span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                className="vh-glass-menu-item is-danger-confirm"
+                                disabled={busyAction === "delete-note"}
+                                onClick={() => void handleDeleteEntireNote()}
+                              >
+                                <IconTrash size={14} />
+                                <span>Confirm permanent delete</span>
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
 
-                  <div className="vh-note-actions">
-                    <button
-                      type="button"
-                      className="vh-pill-btn"
-                      disabled={busyAction === "summarize"}
-                      onClick={() => void handleSummarizeCapture()}
-                    >
-                      {busyAction === "summarize" ? "Summarizing…" : "Summarize"}
-                    </button>
-                    <button
-                      type="button"
-                      className="vh-pill-btn vh-pill-btn-primary"
-                      disabled={busyAction === "notion"}
-                      onClick={() => void handleSendToNotion()}
-                    >
-                      {busyAction === "notion" ? "Sending…" : "Send to Notion"}
-                    </button>
+                  {/* Essential Metadata Line: Date/Time, Duration, Audio Size & Storage State, Folder/Tags */}
+                  <div className="vh-note-meta-line" aria-label="Recording metadata">
+                    <span className="vh-meta-fact num">
+                      {formatRecordedDateTime(activeCapture.recordedAt)}
+                    </span>
+                    <span className="vh-meta-sep">·</span>
+                    <span className="vh-meta-fact num">
+                      {formatDurationMs(activeCapture.durationMs)}
+                    </span>
+                    <span className="vh-meta-sep">·</span>
+                    <span className="vh-meta-fact num">
+                      {activeCapture.mediaStorageKind === "removed"
+                        ? "Audio deleted · Transcript only"
+                        : activeCapture.mediaSizeBytes
+                          ? `${formatBytesLabel(activeCapture.mediaSizeBytes)} audio`
+                          : activeCapture.sourceLabel}
+                    </span>
+                    <span className="vh-meta-sep">·</span>
+                    <span className="vh-meta-pill">
+                      {activeCapture.folder || activeCapture.area}
+                    </span>
+                    {activeCapture.tags.map((t) => (
+                      <button
+                        key={t}
+                        type="button"
+                        className="vh-meta-pill"
+                        title="Click to remove tag"
+                        onClick={async () => {
+                          await client.detachTag(activeCapture.id, t);
+                          await openCapture(activeCapture.id, currentTimeMs);
+                          await refreshArchive(activeWorkspaceId);
+                        }}
+                      >
+                        #{t} ×
+                      </button>
+                    ))}
                     <button
                       type="button"
                       className="vh-ghost-pill"
-                      onClick={() => void handleRetranscribe()}
-                      disabled={isTranscribing}
+                      onClick={() => {
+                        setFolderDraft(activeCapture.folder ?? "");
+                        setEditingFolder((v) => !v);
+                      }}
                     >
-                      Re-transcribe
-                    </button>
-                    <button
-                      type="button"
-                      className="vh-ghost-pill"
-                      onClick={() => setExportOpen(true)}
-                    >
-                      Export
+                      Move / Tag
                     </button>
                   </div>
                 </header>
@@ -896,7 +1279,7 @@ export function App({
                   </div>
                 )}
 
-                {/* Audio Player + Waveform at top of Note */}
+                {/* Unified Audio Player + Single Integrated Speaker Talk-Time Bar */}
                 <div className="vh-player-card">
                   <PlayerWaveform
                     capture={activeCapture}
@@ -919,13 +1302,19 @@ export function App({
                     }
                     onPlaybackTimeUpdate={(ms) => setCurrentTimeMs(ms)}
                     onPlaybackEnded={() => setIsPlaying(false)}
+                    hideSpeakerBar
                   />
 
-                  {/* Speaker Talk-Time Bar + ICS Attendee Assignment Dropdown */}
                   <SpeakerBar
                     speakers={activeCapture.speakers}
+                    timelineSegments={activeCapture.timelineSegments}
                     calendarEvents={calendar?.events ?? []}
                     captureTitle={activeCapture.title}
+                    speakerFilterId={speakerFilterId}
+                    onToggleSpeakerFilter={(id) =>
+                      setSpeakerFilterId((prev) => (prev === id ? null : id))
+                    }
+                    onSeekMs={(ms) => setCurrentTimeMs(ms)}
                     onRenameSpeaker={async (speakerId, newName) => {
                       const updated = await client.renameSpeaker(
                         activeCapture.id,
@@ -944,7 +1333,7 @@ export function App({
                   />
                 </div>
 
-                {/* Latest Summary & Action Items Card (only shown when present) */}
+                {/* Summary & Action Items Card */}
                 {(activeCapture.polishOutputs.length > 0 ||
                   activeCapture.tasks.length > 0) && (
                   <section className="vh-summary-card" aria-label="Summary and tasks">
@@ -966,6 +1355,7 @@ export function App({
                           <label key={task.id} className="vh-task-row">
                             <input
                               type="checkbox"
+                              className="vh-checkbox"
                               checked={task.done}
                               onChange={async (e) => {
                                 await client.toggleTask(task.id, e.target.checked);
@@ -982,8 +1372,8 @@ export function App({
                   </section>
                 )}
 
-                {/* Clean Focus Transcript Surface */}
-                <div className="vh-transcript-card">
+                {/* Calm, borderless Transcript Reading Flow (Granola / Obsidian feel) */}
+                <div className="vh-transcript-flow">
                   <TranscriptSurface
                     capture={activeCapture}
                     currentTimeMs={currentTimeMs}
@@ -1034,13 +1424,14 @@ export function App({
               </div>
             ) : (
               <div className="vh-empty-canvas">
+                <VoiceHarnessLogo size={36} />
                 <h2>Select a note or start recording</h2>
                 <p className="vh-muted-copy">
-                  Your transcripts, speakers, and summaries live here.
+                  Your local transcripts, speakers, and summaries live here.
                 </p>
                 <button
                   type="button"
-                  className="vh-pill-btn vh-pill-btn-primary"
+                  className="vh-pill-btn vh-pill-btn-primary vh-magnetic"
                   onClick={() => void handleInstantRecordToggle()}
                 >
                   Instant Record
@@ -1051,18 +1442,39 @@ export function App({
         </div>
       )}
 
-      {/* Subtle Floating Toast */}
+      {/* Floating Glass Toast */}
       {toast && (
         <div className="vh-toast" role="status" aria-live="polite">
           {toast}
         </div>
       )}
 
-      {/* Unified Settings Drawer */}
+      {/* Unified Settings Sheet */}
       <SettingsModal
         open={settingsOpen}
         initialTab={settingsTab}
         onClose={() => setSettingsOpen(false)}
+        workspaces={workspaces}
+        activeWorkspaceId={activeWorkspaceId}
+        onSelectWorkspace={async (wsId) => {
+          const boot = await client.setActiveWorkspace(wsId);
+          setActiveWorkspaceId(boot.activeWorkspaceId);
+          setArchive(boot.archive);
+          if (boot.activeCapture) {
+            await openCapture(boot.activeCapture.id);
+          } else {
+            setActiveCapture(null);
+          }
+          await refreshAuxiliary(boot.activeWorkspaceId, boot.activeCapture?.id);
+        }}
+        onCreateWorkspace={async (name) => {
+          const ws = await client.createWorkspace(name);
+          const boot = await client.setActiveWorkspace(ws.id);
+          setWorkspaces(boot.workspaces);
+          setActiveWorkspaceId(boot.activeWorkspaceId);
+          setArchive(boot.archive);
+          setActiveCapture(boot.activeCapture);
+        }}
         appearance={appearance}
         onUpdateAppearance={async (input: UpdateAppearanceInput) => {
           const updated = await client.updateAppearance(input);
@@ -1157,6 +1569,11 @@ export function App({
         llmSettings={llmSettings}
         onSetLlmKey={async (providerId, apiKey) => {
           await client.setLlmProviderApiKey(providerId, apiKey);
+          const next = await client.listLlmProviders();
+          setLlmSettings(next);
+        }}
+        onClearLlmKey={async (providerId) => {
+          await client.clearLlmProviderApiKey(providerId);
           const next = await client.listLlmProviders();
           setLlmSettings(next);
         }}

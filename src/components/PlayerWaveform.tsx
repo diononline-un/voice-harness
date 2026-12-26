@@ -16,6 +16,7 @@ export interface PlayerWaveformProps {
   onManualCleanup?: (mode: ManualCleanupMode) => void;
   onPlaybackTimeUpdate?: (currentMs: number) => void;
   onPlaybackEnded?: () => void;
+  hideSpeakerBar?: boolean;
 }
 
 const MAX_DISPLAY_WAVEFORM_BARS = 120;
@@ -86,7 +87,9 @@ export function PlayerWaveform({
   onManualCleanup,
   onPlaybackTimeUpdate,
   onPlaybackEnded,
+  hideSpeakerBar = false,
 }: PlayerWaveformProps): React.ReactElement {
+  const [playbackRate, setPlaybackRate] = useState<number>(1);
   const [showCleanupMenu, setShowCleanupMenu] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -209,9 +212,19 @@ export function PlayerWaveform({
   }
 
   const showMeetingSpeakerTrack =
-    capture.captureKind === "Capture-Meeting" && capture.speakers.length > 0;
+    !hideSpeakerBar &&
+    capture.captureKind === "Capture-Meeting" &&
+    capture.speakers.length > 0;
   const isMediaAvailable =
     capture.mediaStorageKind !== "removed" && Boolean(mediaStreamUrl);
+
+  const cyclePlaybackRate = () => {
+    const rates = [1, 1.25, 1.5, 2];
+    const next = rates[(rates.indexOf(playbackRate) + 1) % rates.length];
+    setPlaybackRate(next);
+    if (audioRef.current) audioRef.current.playbackRate = next;
+    if (videoRef.current) videoRef.current.playbackRate = next;
+  };
 
   return (
     <section className="quiet-player" aria-label="Audio playback and waveform">
@@ -268,44 +281,62 @@ export function PlayerWaveform({
           </div>
         </div>
       ) : (
-        <div className="quiet-header-row">
-          <div className="field-inline">
+        <div className="vh-player-toolbar">
+          <div className="vh-player-controls">
             <button
               type="button"
-              className="btn btn-primary"
+              className="vh-pill-btn vh-pill-btn-primary vh-magnetic"
               aria-label={isPlaying ? "Pause" : "Play"}
               onClick={onTogglePlay}
             >
               <Icon name={isPlaying ? "pause" : "play"} />
               <span>{isPlaying ? "Pause" : "Play"}</span>
             </button>
-            <span className="mono field-label">
+            <button
+              type="button"
+              className="vh-ghost-pill vh-magnetic num"
+              aria-label="Back 10 seconds"
+              onClick={() => onSeekMs(Math.max(0, currentTimeMs - 10_000))}
+            >
+              −10s
+            </button>
+            <button
+              type="button"
+              className="vh-ghost-pill vh-magnetic num"
+              aria-label="Forward 10 seconds"
+              onClick={() =>
+                onSeekMs(Math.min(capture.durationMs, currentTimeMs + 10_000))
+              }
+            >
+              +10s
+            </button>
+            <span className="mono vh-player-time">
               {formatDurationMs(currentTimeMs)} /{" "}
               {formatDurationMs(capture.durationMs)}
             </span>
           </div>
 
-          <div className="field-inline">
+          <div className="vh-player-controls">
             <button
               type="button"
-              className="quiet-tab"
+              className="vh-ghost-pill vh-magnetic num"
+              aria-label="Playback speed"
+              title="Cycle playback speed"
+              onClick={cyclePlaybackRate}
+            >
+              {playbackRate}×
+            </button>
+            <button
+              type="button"
+              className={`vh-ghost-pill vh-magnetic ${
+                capture.pinned ? "is-pinned" : ""
+              }`}
               aria-pressed={capture.pinned}
               onClick={onTogglePin}
             >
               <Icon name="pin" />
               <span>{capture.pinned ? "Pinned" : "Pin"}</span>
             </button>
-            {onManualCleanup && (
-              <button
-                type="button"
-                className="quiet-tab"
-                aria-expanded={showCleanupMenu}
-                aria-label="Manual cleanup"
-                onClick={() => setShowCleanupMenu((v) => !v)}
-              >
-                Cleanup
-              </button>
-            )}
           </div>
         </div>
       )}

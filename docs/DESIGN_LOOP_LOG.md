@@ -1,0 +1,61 @@
+# Voice Harness v1.2 — Self-Improving Design & UX Steering Log
+
+This log records how the autonomous multi-agent design/UI/UX critique loop was steered, what comparable desktop products were benchmarked, which findings were accepted vs. rejected against our product vision, and how each fix was verified on real 1440×900 rendered captures.
+
+---
+
+## 1. Benchmark Reference Set (Blind Peer Research)
+
+Two independent critic agents — a **Visual & Interaction Design Critic** and a **Product & UX Ergonomics Critic** — inspected five blind 1440×900 rendered screenshots (`01_home_smoky`, `02_notes_smoky`, `03_calendar_smoky`, `04_notes_light`, `05_settings_smoky`) and compared Voice Harness directly against best-in-class local-first voice, notes, and calendar tools:
+
+- **Granola** — calm borderless meeting notes canvas, 1-click "Record Meeting" from upcoming agenda, unobtrusive transcript flow.
+- **Handy.computer & Superwhisper / MacWhisper** — tactile brand identity, explicit dictation vs. meeting capture clarity, 1-click copy transcript, disk hygiene (delete audio while preserving text).
+- **Obsidian** — single clean file tree (no competing Workspace + Area + SubArea chrome), draggable resizable/collapsible sidebar.
+- **Raycast, Linear & macOS Glass / Antigravity** — sculpted frosted glass with specular edge highlights, thin custom scrollbars, custom pill menus (zero raw OS `<select>` popups), disciplined accent hierarchy, and responsive micro-interactions.
+- **Notion Calendar** — readable month/year context, `< Today >` stepping, clear event pills inside day cells, and generous vertical timeline space.
+
+---
+
+## 2. Round-1 Critique Triage (Probed Against Product Vision)
+
+Every finding from both independent critics and the user's explicit feedback was triaged against our core product vision (*calm, minimal glassy local dictation & meeting archive — work instead of managing UI*).
+
+### Accepted & Implemented (v1.2)
+
+| # | Finding / Request | Source | Decision & Implementation |
+|---|---|---|---|
+| 1 | **Missing Brand Logo** | User + Visual Critic | Designed a custom geometric acoustic-capsule + 4-bar waveform SVG mark (`VoiceHarnessLogo`) placed beside `Voice Harness` in both the Home Launcher and top-left docked header. |
+| 2 | **Native `<select>` breaking glass design (`De ⌄` clipped in Settings, GTK popups)** | User + Both Critics (P0) | Built a reusable, keyboard-accessible (`Escape` + click-outside) custom glassy dropdown (`src/components/GlassSelect.tsx`) and replaced every `<select>` in `SettingsModal` and `SortPopover`. Zero native `<select>` elements remain. |
+| 3 | **"Personal Studio" / Workspace picker & empty `General (0)` noise under logo** | User + Both Critics (P0) | Removed the workspace `<select>` from the left sidebar (moved cleanly into Settings → Appearance & Audio), removed synthetic empty `General (0)` folders, and merged `Professional` into `Work` so sub-projects are never duplicated. |
+| 4 | **Missing Note Metadata & Delete Audio / Delete Note lifecycle** | User + UX Critic (P0) | Added `media_size_bytes` on `CaptureDetail` and `speaker_names` on `CaptureSummary` in `vh-core`; wired `delete_capture` (reclaiming managed audio + scratch WAVs) and `update_capture_title` in `src-tauri`; added Date/Time + Duration + Audio Size strip, inline title rename, 1-click **Copy**, and a glass `⋯` menu offering **Delete audio only (keep note)** and 2-step **Delete note & audio**. |
+| 5 | **Duplicate Speaker Talk-Time Bar eating ~110px** | Both Critics (P0) | Removed the duplicate bar from `PlayerWaveform` (`hideSpeakerBar`) and unified seekable timeline + filter chips + ICS attendee assignment dropdown (`▾`) into a single `SpeakerBar`. Upgraded player with pill `Play`, `−10s / +10s`, and `1×–2×` playback speed. |
+| 6 | **Non-resizable fixed `280px` sidebar + unhydrated `People` view** | User + Both Critics (P0/P2) | Added a smooth draggable resize sash (`220px–460px`, persisted in `localStorage`) with a subtle grip indicator, sidebar collapse toggle (`Ctrl+\`), full-title hover tooltips, platform-correct `Ctrl+K` / `⌘K`, functional flat-sorted list toggle (`SortPopover`), and immediate `People` hydration from backend `speakerNames`. |
+| 7 | **Magnetic interactive button feel & micro-interactions** | User + Visual Critic (P2) | Added `src/lib/magnetic.ts` — a zero-rerender delegated pointer tracker for `.vh-magnetic` controls that gently scales (`1.035×`) and pulls buttons up to `±4.5px` toward the mouse with spring easing (and `:active` tactile press), strictly honoring `prefers-reduced-motion: reduce`. |
+| 8 | **True Transparent Glass Mode in non-text areas + Specular depth + Accent restraint** | User + Visual Critic (P1) | Enabled `"transparent": true` on the Tauri window (`tauri.conf.json`), applied true translucent alpha ground (`rgb(13 16 21 / 0.68)` Smoky / `rgb(238 241 245 / 0.72)` Light) in non-text areas while keeping reading cards frosted and WCAG-AA legible, added specular top-edge highlights, removed double-bordered transcript boxes in favor of a calm borderless Granola-style flow, and switched default accent to crisp `Cobalt`. |
+| 9 | **Chunky native WebKitGTK scrollbars & OS checkboxes** | Both Critics (P0) | Replaced native scrollbars globally with 6px translucent zero-arrow scrollbars (`::-webkit-scrollbar-button { display: none; }` with `@supports` guard) and styled custom glass checkboxes + accessible `role="switch"` toggles + `CPU \| Vulkan GPU` segmented control. |
+| 10 | **Calendar grid empty-cell bug, missing `< Today >`, clipped `FOLLOWING` & `.ics` file picker** | Both Critics (P1) | Fixed Today/Tomorrow event ISO timestamps so events render inside day cells, added Month/Year heading + `< Today >` stepping, real `<input type="file" accept=".ics">` picker, full-height scrollable timeline, and 1-click **Record Meeting** alongside **Open Note** on `Up Next`. |
+| 11 | **Explicit Dictate vs. Meeting mode & dead legacy cleanup** | UX Critic (P1) + Ponytail | Added compact `Mic \| Meeting` mode toggle beside `Instant Record` so background music never accidentally creates a meeting; pruned 14 unused legacy 3-pane components from `src/components/`. |
+
+### Rejected / Deferred Against Vision
+
+| Finding | Source | Rationale |
+|---|---|---|
+| **Remove the 3-pill Home Launcher screen entirely** | UX Critic (P2) | **Rejected.** The user explicitly envisioned a calm glassy Home Launcher (`Instant Record`, `Calendar`, `Notes`) whose 3 pills glide to the top bar upon action. Instead of removing it, we refined its proportions, added the logo mark, and moved theme/settings icons to the top-right viewport corner. |
+| **Global OS Hotkey grabber & automated Retention Policy sliders in Settings** | UX Critic (P1) | **Deferred to v1.3.** On Linux Wayland (`niri`), compositor-level keybinds are safer than X11 grabs; immediate manual "Delete audio only (keep transcript)" already delivers clean disk hygiene without bloating Settings. |
+
+---
+
+## 3. Round-2 Independent Visual Judge & Round-3 Polish Closure
+
+An independent **Round-2 Visual & UX Judge** evaluated fresh 1440×900 captures of the v1.2 build and scored:
+- Brand identity & logo craft: **5/5**
+- Note canvas hierarchy: **5/5**
+- Custom controls: **4/5** (flagged lingering scrollbar stepper arrows in Chromium due to `scrollbar-width: thin` overriding `::-webkit-scrollbar`)
+- Sidebar cleanliness: **4/5** (flagged subtle resize-grip cue + `Unsorted` chevron alignment)
+- Glass aesthetic & accent restraint: **4/5** (flagged Light→Smoky toggle resetting accent from `cobalt` to `copper`)
+- Calendar layout & legibility: **3/5** (flagged duplicate `Tomorrow · Tomorrow, 10:00` label, 1-word clipping in 5-day cells, and dim `FOLLOWING` contrast)
+
+All three Round-2 P1 polish items were resolved immediately:
+1. Stripped duplicate relative day prefixes via `formatClockOnly()`, stacked time above title in 5-day calendar grid cells so titles get full width, and lifted `FOLLOWING` opacity (`0.86` / `0.68`) for clear legibility.
+2. Preserved active `accent` cleanly when toggling between Smoky Glassy and Light Glassy (`handleToggleGlassLook`).
+3. Scoped `scrollbar-width: thin` inside `@supports not selector(::-webkit-scrollbar)` so Chromium/WebKitGTK renders zero-arrow thin custom scrollbars cleanly, added a subtle centered grip bar on `.vh-sidebar-resizer`, and unified `Unsorted` as a collapsible tree header.

@@ -214,3 +214,105 @@ export function IconSunMoon({ size = 16 }: SizedIconProps): React.ReactElement {
     </svg>
   );
 }
+
+/** Geometric Voice Harness brand logomark (acoustic capsule + harmonic bars). */
+export function VoiceHarnessLogo({ size = 24 }: SizedIconProps): React.ReactElement {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 28 28"
+      fill="none"
+      aria-hidden="true"
+      className="vh-logo-mark"
+    >
+      <rect
+        x="1.5"
+        y="1.5"
+        width="25"
+        height="25"
+        rx="8"
+        stroke="currentColor"
+        strokeOpacity="0.24"
+        strokeWidth="1.4"
+        fill="currentColor"
+        fillOpacity="0.08"
+      />
+      <line x1="7.5" y1="11.5" x2="7.5" y2="16.5" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeOpacity="0.65" />
+      <line x1="11.8" y1="7.5" x2="11.8" y2="20.5" stroke="var(--accent-text)" strokeWidth="2.3" strokeLinecap="round" />
+      <line x1="16.2" y1="9.5" x2="16.2" y2="18.5" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+      <line x1="20.5" y1="12" x2="20.5" y2="16" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeOpacity="0.65" />
+    </svg>
+  );
+}
+
+export function IconChevronDown({ size = 14 }: SizedIconProps): React.ReactElement {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <polyline points="6 9 12 15 18 9" />
+    </svg>
+  );
+}
+
+export function IconChevronLeft({ size = 14 }: SizedIconProps): React.ReactElement {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <polyline points="15 18 9 12 15 6" />
+    </svg>
+  );
+}
+
+export function IconChevronRight({ size = 14 }: SizedIconProps): React.ReactElement {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <polyline points="9 18 15 12 9 6" />
+    </svg>
+  );
+}
+
+export function IconCopy({ size = 14 }: SizedIconProps): React.ReactElement {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="9" y="9" width="11" height="11" rx="2" />
+      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+    </svg>
+  );
+}
+
+export function IconTrash({ size = 14 }: SizedIconProps): React.ReactElement {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <polyline points="3 6 5 6 21 6" />
+      <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+      <path d="M10 11v6M14 11v6" />
+    </svg>
+  );
+}
+
+export function IconMore({ size = 16 }: SizedIconProps): React.ReactElement {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="5" cy="12" r="1.4" fill="currentColor" />
+      <circle cx="12" cy="12" r="1.4" fill="currentColor" />
+      <circle cx="19" cy="12" r="1.4" fill="currentColor" />
+    </svg>
+  );
+}
+
+export function IconPanelLeft({ size = 15 }: SizedIconProps): React.ReactElement {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="3" y="3" width="18" height="18" rx="3" />
+      <line x1="9" y1="3" x2="9" y2="21" />
+    </svg>
+  );
+}
+
+export function IconRefresh({ size = 14 }: SizedIconProps): React.ReactElement {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+      <polyline points="21 3 21 9 15 9" />
+    </svg>
+  );
+}

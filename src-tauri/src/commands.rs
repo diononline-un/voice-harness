@@ -161,6 +161,23 @@ pub fn create_capture(
 }
 
 #[tauri::command]
+pub fn update_capture_title(
+    state: State<'_, AppState>,
+    capture_id: String,
+    new_title: String,
+) -> Result<CaptureDetail, String> {
+    state
+        .service
+        .update_capture_title(&capture_id, &new_title)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn delete_capture(state: State<'_, AppState>, capture_id: String) -> Result<(), String> {
+    state.service.delete_capture(&capture_id).map_err(map_err)
+}
+
+#[tauri::command]
 pub fn update_capture_organization(
     state: State<'_, AppState>,
     capture_id: String,

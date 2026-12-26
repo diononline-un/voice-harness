@@ -316,3 +316,12 @@ export function IconRefresh({ size = 14 }: SizedIconProps): React.ReactElement {
     </svg>
   );
 }
+
+export function IconColumns({ size = 15 }: SizedIconProps): React.ReactElement {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="3" y="3" width="18" height="18" rx="3" />
+      <line x1="12" y1="3" x2="12" y2="21" />
+    </svg>
+  );
+}

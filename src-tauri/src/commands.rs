@@ -26,7 +26,9 @@ use vh_core::models::{
     PolishOutputSummary, PolishProfileSummary, TaskItem, TelemetrySnapshot, TranscriptBlock,
     UpdateAppearanceInput, WorkbenchBootstrap, WorkspaceSummary,
 };
-use vh_core::notion::{NotionConnectorConfig, NotionExportResult, UpdateNotionConfigInput};
+use vh_core::notion::{
+    NotionConnectionTestResult, NotionConnectorConfig, NotionExportResult, UpdateNotionConfigInput,
+};
 use vh_core::polish::{
     CreatePolishProfileInput, RunPolishRequest, RunPolishResult, UpdatePolishProfileInput,
 };
@@ -38,7 +40,7 @@ use vh_core::source_rules::{RecordingSetupProposal, SourceRule, UpsertSourceRule
 use vh_core::tracking::{
     ProjectTrackSummary, TrackingSettings, UpdateTrackingSettingsInput, WorkspaceTrackingSnapshot,
 };
-use vh_core::traits::DetectedAudioStream;
+use vh_core::traits::{AudioInputDevice, DetectedAudioStream};
 use vh_core::transcript::SplitTranscriptBlocks;
 use vh_core::{ThemeWatcherHandle, VhService};
 
@@ -1227,6 +1229,17 @@ pub fn clear_notion_api_key(
 }
 
 #[tauri::command]
+pub async fn test_notion_connection(
+    state: State<'_, AppState>,
+) -> Result<NotionConnectionTestResult, String> {
+    state
+        .service
+        .test_notion_connection()
+        .await
+        .map_err(map_err)
+}
+
+#[tauri::command]
 pub async fn export_capture_to_notion(
     state: State<'_, AppState>,
     capture_id: String,
@@ -1235,5 +1248,54 @@ pub async fn export_capture_to_notion(
         .service
         .export_capture_to_notion(&capture_id, Utc::now())
         .await
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn list_audio_input_devices(
+    state: State<'_, AppState>,
+) -> Result<Vec<AudioInputDevice>, String> {
+    state
+        .service
+        .list_audio_input_devices()
+        .await
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn set_google_calendar_token(
+    state: State<'_, AppState>,
+    token: String,
+) -> Result<(), String> {
+    state
+        .service
+        .set_google_calendar_token(&token)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn clear_google_calendar_token(state: State<'_, AppState>) -> Result<(), String> {
+    state
+        .service
+        .clear_google_calendar_token()
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn set_outlook_calendar_token(
+    state: State<'_, AppState>,
+    token: String,
+) -> Result<(), String> {
+    state
+        .service
+        .set_outlook_calendar_token(&token)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn clear_outlook_calendar_token(state: State<'_, AppState>) -> Result<(), String> {
+    state
+        .service
+        .clear_outlook_calendar_token()
         .map_err(map_err)
 }

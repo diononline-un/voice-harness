@@ -59,3 +59,13 @@ All three Round-2 P1 polish items were resolved immediately:
 1. Stripped duplicate relative day prefixes via `formatClockOnly()`, stacked time above title in 5-day calendar grid cells so titles get full width, and lifted `FOLLOWING` opacity (`0.86` / `0.68`) for clear legibility.
 2. Preserved active `accent` cleanly when toggling between Smoky Glassy and Light Glassy (`handleToggleGlassLook`).
 3. Scoped `scrollbar-width: thin` inside `@supports not selector(::-webkit-scrollbar)` so Chromium/WebKitGTK renders zero-arrow thin custom scrollbars cleanly, added a subtle centered grip bar on `.vh-sidebar-resizer`, and unified `Unsorted` as a collapsible tree header.
+
+---
+
+## 4. v1.3 Ergonomics, Connectors & Split View Upgrades
+
+1. **Calendar & Notes Split View (`src/App.tsx`, `src/components/MinimalCalendarView.tsx`):** Added a docked `Split` pill (preserving the pure 3-pill Home Launcher) opening a compact resizable Calendar + Timeline pane alongside the active Note/Transcript canvas, with a draggable splitter persisted in `localStorage` and in-place note switching + `Join Call` links for meetings with conferencing URLs.
+2. **Audio Device Picker & Per-Area Retention Policy UI (`src/components/SettingsModal.tsx`):** Exposed PipeWire `Audio/Source` microphone selection (`GlassSelect` + Refresh, persisted in `CaptureWorkbenchPrefs.preferredMicDeviceId`) and per-Area Retention Policy controls (`Meetings`, `Conversations`, `Recordings`, `Journal` with `7d..365d / Keep forever` + `GlassSwitch` + 1-click **Run Cleanup Sweep**). Zero native `<select>` elements introduced.
+3. **Google Calendar, Outlook / Microsoft 365 & Notion Enhancements (`crates/vh-core/src/calendar.rs`, `notion.rs`):** Added first-class Google Calendar (Secret ICS or Direct OAuth API v3) and Outlook/M365 (Published ICS or Microsoft Graph API) connectors with safe SQLite schema migration, plus Notion **Test Connection**, Database Title Property mapping, and transcript toggle.
+4. **Product Strategy & Competitive Analysis (`docs/PRODUCT_STRATEGY_V13.md`):** Benchmarked Krisp Work, Granola, Wispr Flow, Anarlog/Hyprnote, Voibe, and Otter/Fireflies, evaluated Meeting Invitee Bot feasibility vs. bot-free local capture, and defined the v1.4 Lightweight Project Hub architecture.
+

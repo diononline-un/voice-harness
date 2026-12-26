@@ -75,6 +75,7 @@ impl VhService {
              PRAGMA busy_timeout = 5000;",
         )?;
         conn.execute_batch(include_str!("schema.sql"))?;
+        migrate_calendar_sources_table(&conn)?;
         ensure_fts_triggers(&conn)?;
 
         let mut service = Self {
@@ -1717,4 +1718,42 @@ pub(crate) fn sort_capture_summaries(
         // Deterministic tie-breakers: recorded_at DESC, then id ASC
         compare_recorded_at(&b.recorded_at, &a.recorded_at).then_with(|| a.id.cmp(&b.id))
     });
+}
+
+fn migrate_calendar_sources_table(conn: &Connection) -> VhResult<()> {
+    let table_sql: Option<String> = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'calendar_sources'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(sql) = table_sql else {
+        return Ok(());
+    };
+    if sql.contains("'google_calendar'") && sql.contains("'outlook_calendar'") {
+        return Ok(());
+    }
+
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         BEGIN TRANSACTION;
+         CREATE TABLE calendar_sources_v13 (
+             id TEXT PRIMARY KEY,
+             workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+             provider TEXT NOT NULL CHECK (provider IN ('maton_google', 'google_calendar', 'outlook_calendar', 'ics_file', 'ics_url')),
+             label TEXT NOT NULL,
+             endpoint_or_path TEXT NOT NULL,
+             enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+             last_synced_at TEXT,
+             created_at TEXT NOT NULL
+         );
+         INSERT INTO calendar_sources_v13 (id, workspace_id, provider, label, endpoint_or_path, enabled, last_synced_at, created_at)
+         SELECT id, workspace_id, provider, label, endpoint_or_path, enabled, last_synced_at, created_at FROM calendar_sources;
+         DROP TABLE calendar_sources;
+         ALTER TABLE calendar_sources_v13 RENAME TO calendar_sources;
+         COMMIT;
+         PRAGMA foreign_keys = ON;",
+    )?;
+    Ok(())
 }

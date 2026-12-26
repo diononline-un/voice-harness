@@ -25,8 +25,14 @@ use crate::service::VhService;
 use crate::traits::{CalendarSource, ExternalCalendarEvent, SecretStore};
 
 pub const MATON_API_KEY_SECRET: &str = "MATON_API_KEY";
+pub const GOOGLE_CALENDAR_TOKEN_SECRET: &str = "GOOGLE_CALENDAR_TOKEN";
+pub const OUTLOOK_CALENDAR_TOKEN_SECRET: &str = "OUTLOOK_CALENDAR_TOKEN";
 pub const DEFAULT_MATON_GOOGLE_CALENDAR_ENDPOINT: &str =
     "https://gateway.maton.ai/google-calendar/calendar/v3/calendars/primary/events";
+pub const DEFAULT_GOOGLE_CALENDAR_ENDPOINT: &str =
+    "https://www.googleapis.com/calendar/v3/calendars/primary/events";
+pub const DEFAULT_OUTLOOK_CALENDAR_ENDPOINT: &str =
+    "https://graph.microsoft.com/v1.0/me/calendarview";
 pub const CALENDAR_CACHE_TTL_SECONDS: i64 = 900; // 15 minutes
 
 // ============================================================================
@@ -150,6 +156,10 @@ impl SecretStore for EnvOrMemorySecretStore {
 pub enum CalendarProviderKind {
     #[serde(rename = "maton_google")]
     MatonGoogle,
+    #[serde(rename = "google_calendar")]
+    GoogleCalendar,
+    #[serde(rename = "outlook_calendar")]
+    OutlookCalendar,
     #[serde(rename = "ics_file")]
     IcsFile,
     #[serde(rename = "ics_url")]
@@ -160,6 +170,8 @@ impl CalendarProviderKind {
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::MatonGoogle => "maton_google",
+            Self::GoogleCalendar => "google_calendar",
+            Self::OutlookCalendar => "outlook_calendar",
             Self::IcsFile => "ics_file",
             Self::IcsUrl => "ics_url",
         }
@@ -168,6 +180,8 @@ impl CalendarProviderKind {
     pub fn default_label(&self) -> &'static str {
         match self {
             Self::MatonGoogle => "Maton AI · Google Calendar",
+            Self::GoogleCalendar => "Google Calendar",
+            Self::OutlookCalendar => "Outlook Calendar",
             Self::IcsFile => "Local .ics schedule",
             Self::IcsUrl => "ICS feed",
         }
@@ -186,10 +200,12 @@ impl FromStr for CalendarProviderKind {
     fn from_str(s: &str) -> VhResult<Self> {
         match s {
             "maton_google" => Ok(Self::MatonGoogle),
+            "google_calendar" => Ok(Self::GoogleCalendar),
+            "outlook_calendar" => Ok(Self::OutlookCalendar),
             "ics_file" => Ok(Self::IcsFile),
             "ics_url" => Ok(Self::IcsUrl),
             other => Err(VhError::Validation(format!(
-                "Invalid calendar provider '{other}'; expected 'maton_google', 'ics_file', or 'ics_url'"
+                "Invalid calendar provider '{other}'; expected 'maton_google', 'google_calendar', 'outlook_calendar', 'ics_file', or 'ics_url'"
             ))),
         }
     }
@@ -253,6 +269,10 @@ pub struct UpcomingCalendarSnapshot {
     pub events: Vec<UpcomingCalendarEvent>,
     pub sources: Vec<CalendarSourceConfig>,
     pub has_maton_api_key: bool,
+    #[serde(default)]
+    pub has_google_calendar_token: bool,
+    #[serde(default)]
+    pub has_outlook_calendar_token: bool,
     pub sync_state: CalendarSyncState,
     pub status_notice: Option<String>,
     pub last_synced_at: Option<String>,
@@ -503,6 +523,415 @@ fn parse_google_time(t: &GoogleEventTime) -> Option<(DateTime<Utc>, bool)> {
             let dt = naive_date.and_hms_opt(0, 0, 0)?.and_utc();
             return Some((dt, true));
         }
+    }
+    None
+}
+
+// ============================================================================
+// 1b. Direct Google Calendar API v3 & Outlook / Microsoft Graph Calendar
+// ============================================================================
+
+pub struct DirectGoogleCalendarSource {
+    endpoint_url: String,
+    secret_store: Arc<dyn SecretStore>,
+}
+
+impl DirectGoogleCalendarSource {
+    pub fn with_endpoint(
+        endpoint_url: impl Into<String>,
+        secret_store: Arc<dyn SecretStore>,
+    ) -> Self {
+        Self {
+            endpoint_url: endpoint_url.into(),
+            secret_store,
+        }
+    }
+
+    pub async fn fetch_window(
+        &self,
+        from: DateTime<Utc>,
+        horizon_end: DateTime<Utc>,
+        limit: usize,
+    ) -> VhResult<Vec<ExternalCalendarEvent>> {
+        let token = self
+            .secret_store
+            .get_secret(GOOGLE_CALENDAR_TOKEN_SECRET)?
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                VhError::Provider("GOOGLE_CALENDAR_TOKEN is not set in SecretStore".to_string())
+            })?;
+
+        let time_min = from.to_rfc3339_opts(SecondsFormat::Secs, true);
+        let time_max = horizon_end.to_rfc3339_opts(SecondsFormat::Secs, true);
+        let max_results = limit.max(1).to_string();
+
+        let client = build_http_client(&self.endpoint_url)?;
+        let response = client
+            .get(&self.endpoint_url)
+            .query(&[
+                ("singleEvents", "true"),
+                ("orderBy", "startTime"),
+                ("timeMin", time_min.as_str()),
+                ("timeMax", time_max.as_str()),
+                ("maxResults", max_results.as_str()),
+            ])
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Accept", "application/json")
+            .send()
+            .await
+            .map_err(|e| VhError::Provider(format!("Google Calendar API request failed: {e}")))?;
+
+        if !response.status().is_success() {
+            return Err(VhError::Provider(format!(
+                "Google Calendar API returned HTTP {}",
+                response.status()
+            )));
+        }
+
+        let parsed: GoogleCalendarEventsResponse = response
+            .json()
+            .await
+            .map_err(|e| VhError::Provider(format!("Invalid Google Calendar JSON: {e}")))?;
+
+        let mut events: Vec<(DateTime<Utc>, ExternalCalendarEvent)> = Vec::new();
+        for (idx, item) in parsed.items.into_iter().enumerate() {
+            if item
+                .status
+                .as_deref()
+                .map(|s| s.eq_ignore_ascii_case("cancelled"))
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            let Some((start_dt, is_all_day)) = item.start.as_ref().and_then(parse_google_time)
+            else {
+                continue;
+            };
+            let end_dt = item
+                .end
+                .as_ref()
+                .and_then(parse_google_time)
+                .map(|(dt, _)| dt)
+                .unwrap_or_else(|| {
+                    if is_all_day {
+                        start_dt + Duration::days(1)
+                    } else {
+                        start_dt + Duration::minutes(30)
+                    }
+                });
+            if end_dt <= from || start_dt >= horizon_end {
+                continue;
+            }
+            let title = item
+                .summary
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Untitled meeting")
+                .to_string();
+            let external_id = item
+                .id
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| format!("gcal-evt-{idx}-{}", start_dt.timestamp()));
+            let attendees = item
+                .attendees
+                .into_iter()
+                .filter_map(|a| {
+                    let name = a.display_name.as_deref().map(str::trim).filter(|s| !s.is_empty());
+                    let email = a.email.as_deref().map(str::trim).filter(|s| !s.is_empty());
+                    match (name, email) {
+                        (Some(n), Some(e)) if !n.eq_ignore_ascii_case(e) => {
+                            Some(format!("{n} <{e}>"))
+                        }
+                        (_, Some(e)) => Some(e.to_string()),
+                        (Some(n), None) => Some(n.to_string()),
+                        (None, None) => None,
+                    }
+                })
+                .collect();
+            let location_or_url = item
+                .hangout_link
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    item.location
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                })
+                .map(String::from);
+
+            events.push((
+                start_dt,
+                ExternalCalendarEvent {
+                    external_id,
+                    title,
+                    starts_at: start_dt.to_rfc3339_opts(SecondsFormat::Secs, true),
+                    ends_at: end_dt.to_rfc3339_opts(SecondsFormat::Secs, true),
+                    attendees,
+                    location_or_url,
+                    suggested_area: Area::Meetings,
+                    suggested_sub_area: Some("Work".into()),
+                },
+            ));
+        }
+
+        events.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| a.1.external_id.cmp(&b.1.external_id))
+        });
+        Ok(events
+            .into_iter()
+            .take(limit.max(1))
+            .map(|(_, ev)| ev)
+            .collect())
+    }
+}
+
+pub struct OutlookGraphCalendarSource {
+    endpoint_url: String,
+    secret_store: Arc<dyn SecretStore>,
+}
+
+impl OutlookGraphCalendarSource {
+    pub fn with_endpoint(
+        endpoint_url: impl Into<String>,
+        secret_store: Arc<dyn SecretStore>,
+    ) -> Self {
+        Self {
+            endpoint_url: endpoint_url.into(),
+            secret_store,
+        }
+    }
+
+    pub async fn fetch_window(
+        &self,
+        from: DateTime<Utc>,
+        horizon_end: DateTime<Utc>,
+        limit: usize,
+    ) -> VhResult<Vec<ExternalCalendarEvent>> {
+        let token = self
+            .secret_store
+            .get_secret(OUTLOOK_CALENDAR_TOKEN_SECRET)?
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                VhError::Provider("OUTLOOK_CALENDAR_TOKEN is not set in SecretStore".to_string())
+            })?;
+
+        let start_dt_str = from.to_rfc3339_opts(SecondsFormat::Secs, true);
+        let end_dt_str = horizon_end.to_rfc3339_opts(SecondsFormat::Secs, true);
+        let top_str = limit.max(1).to_string();
+
+        let client = build_http_client(&self.endpoint_url)?;
+        let response = client
+            .get(&self.endpoint_url)
+            .query(&[
+                ("startDateTime", start_dt_str.as_str()),
+                ("endDateTime", end_dt_str.as_str()),
+                ("$top", top_str.as_str()),
+                ("$orderby", "start/dateTime"),
+            ])
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Prefer", "outlook.timezone=\"UTC\"")
+            .header("Accept", "application/json")
+            .send()
+            .await
+            .map_err(|e| VhError::Provider(format!("Outlook Graph calendar request failed: {e}")))?;
+
+        if !response.status().is_success() {
+            return Err(VhError::Provider(format!(
+                "Outlook Graph calendar returned HTTP {}",
+                response.status()
+            )));
+        }
+
+        let parsed: OutlookCalendarEventsResponse = response
+            .json()
+            .await
+            .map_err(|e| VhError::Provider(format!("Invalid Outlook Graph calendar JSON: {e}")))?;
+
+        let mut events: Vec<(DateTime<Utc>, ExternalCalendarEvent)> = Vec::new();
+        for (idx, item) in parsed.value.into_iter().enumerate() {
+            if item.is_cancelled.unwrap_or(false) {
+                continue;
+            }
+            let Some(start_dt) = item.start.as_ref().and_then(parse_outlook_time) else {
+                continue;
+            };
+            let end_dt = item
+                .end
+                .as_ref()
+                .and_then(parse_outlook_time)
+                .unwrap_or_else(|| start_dt + Duration::minutes(30));
+            if end_dt <= from || start_dt >= horizon_end {
+                continue;
+            }
+
+            let title = item
+                .subject
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Untitled meeting")
+                .to_string();
+            let external_id = item
+                .id
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| format!("outlook-evt-{idx}-{}", start_dt.timestamp()));
+            let attendees = item
+                .attendees
+                .into_iter()
+                .filter_map(|a| {
+                    let addr = a.email_address?;
+                    let name = addr.name.as_deref().map(str::trim).filter(|s| !s.is_empty());
+                    let email = addr
+                        .address
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    match (name, email) {
+                        (Some(n), Some(e)) if !n.eq_ignore_ascii_case(e) => {
+                            Some(format!("{n} <{e}>"))
+                        }
+                        (_, Some(e)) => Some(e.to_string()),
+                        (Some(n), None) => Some(n.to_string()),
+                        (None, None) => None,
+                    }
+                })
+                .collect();
+            let location_or_url = item
+                .online_meeting
+                .and_then(|m| m.join_url)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    item.online_meeting_url
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from)
+                })
+                .or_else(|| {
+                    item.location
+                        .and_then(|l| l.display_name)
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                });
+
+            events.push((
+                start_dt,
+                ExternalCalendarEvent {
+                    external_id,
+                    title,
+                    starts_at: start_dt.to_rfc3339_opts(SecondsFormat::Secs, true),
+                    ends_at: end_dt.to_rfc3339_opts(SecondsFormat::Secs, true),
+                    attendees,
+                    location_or_url,
+                    suggested_area: Area::Meetings,
+                    suggested_sub_area: Some("Work".into()),
+                },
+            ));
+        }
+
+        events.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| a.1.external_id.cmp(&b.1.external_id))
+        });
+        Ok(events
+            .into_iter()
+            .take(limit.max(1))
+            .map(|(_, ev)| ev)
+            .collect())
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct OutlookCalendarEventsResponse {
+    #[serde(default)]
+    value: Vec<OutlookCalendarItem>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OutlookCalendarItem {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    subject: Option<String>,
+    #[serde(default)]
+    is_cancelled: Option<bool>,
+    #[serde(default)]
+    start: Option<OutlookEventTime>,
+    #[serde(default)]
+    end: Option<OutlookEventTime>,
+    #[serde(default)]
+    attendees: Vec<OutlookAttendee>,
+    #[serde(default)]
+    online_meeting: Option<OutlookOnlineMeeting>,
+    #[serde(default)]
+    online_meeting_url: Option<String>,
+    #[serde(default)]
+    location: Option<OutlookLocation>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OutlookEventTime {
+    #[serde(default)]
+    date_time: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OutlookAttendee {
+    #[serde(default)]
+    email_address: Option<OutlookEmailAddress>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OutlookEmailAddress {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    address: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OutlookOnlineMeeting {
+    #[serde(default)]
+    join_url: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OutlookLocation {
+    #[serde(default)]
+    display_name: Option<String>,
+}
+
+fn parse_outlook_time(t: &OutlookEventTime) -> Option<DateTime<Utc>> {
+    let raw = t.date_time.as_deref()?.trim();
+    if let Ok(dt) = DateTime::parse_from_rfc3339(raw) {
+        return Some(dt.with_timezone(&Utc));
+    }
+    // Microsoft Graph returns UTC strings without trailing Z, e.g. `2026-12-27T10:00:00.0000000`
+    let trimmed = raw.trim_end_matches('Z');
+    for fmt in [
+        "%Y-%m-%dT%H:%M:%S%.f",
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%d %H:%M:%S",
+    ] {
+        if let Ok(ndt) = NaiveDateTime::parse_from_str(trimmed, fmt) {
+            return Some(Utc.from_utc_datetime(&ndt));
+        }
+    }
+    if let Ok(nd) = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") {
+        return nd.and_hms_opt(0, 0, 0).map(|ndt| Utc.from_utc_datetime(&ndt));
     }
     None
 }
@@ -1461,6 +1890,42 @@ impl VhService {
             .unwrap_or(false))
     }
 
+    pub fn set_google_calendar_token(&self, token: &str) -> VhResult<()> {
+        self.secret_store()
+            .set_secret(GOOGLE_CALENDAR_TOKEN_SECRET, token)
+    }
+
+    pub fn clear_google_calendar_token(&self) -> VhResult<()> {
+        self.secret_store()
+            .delete_secret(GOOGLE_CALENDAR_TOKEN_SECRET)
+    }
+
+    pub fn has_google_calendar_token(&self) -> VhResult<bool> {
+        Ok(self
+            .secret_store()
+            .get_secret(GOOGLE_CALENDAR_TOKEN_SECRET)?
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false))
+    }
+
+    pub fn set_outlook_calendar_token(&self, token: &str) -> VhResult<()> {
+        self.secret_store()
+            .set_secret(OUTLOOK_CALENDAR_TOKEN_SECRET, token)
+    }
+
+    pub fn clear_outlook_calendar_token(&self) -> VhResult<()> {
+        self.secret_store()
+            .delete_secret(OUTLOOK_CALENDAR_TOKEN_SECRET)
+    }
+
+    pub fn has_outlook_calendar_token(&self) -> VhResult<bool> {
+        Ok(self
+            .secret_store()
+            .get_secret(OUTLOOK_CALENDAR_TOKEN_SECRET)?
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false))
+    }
+
     pub fn list_calendar_sources(&self, workspace_id: &str) -> VhResult<Vec<CalendarSourceConfig>> {
         let conn = self.lock_conn()?;
         load_calendar_sources_in_conn(&conn, workspace_id)
@@ -1491,6 +1956,20 @@ impl VhService {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .unwrap_or(DEFAULT_MATON_GOOGLE_CALENDAR_ENDPOINT)
+                .to_string(),
+            CalendarProviderKind::GoogleCalendar => input
+                .endpoint_or_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(DEFAULT_GOOGLE_CALENDAR_ENDPOINT)
+                .to_string(),
+            CalendarProviderKind::OutlookCalendar => input
+                .endpoint_or_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(DEFAULT_OUTLOOK_CALENDAR_ENDPOINT)
                 .to_string(),
             CalendarProviderKind::IcsFile => input
                 .endpoint_or_path
@@ -1530,15 +2009,18 @@ impl VhService {
         let enabled = input.enabled.unwrap_or(true);
         let created_at = now.to_rfc3339();
 
-        // Reuse existing source row for maton_google (singleton per Workspace) or identical endpoint/path
-        let existing: Option<(String, String, String)> = if input.provider
-            == CalendarProviderKind::MatonGoogle
-        {
+        // Reuse existing singleton source row for OAuth/API providers or identical endpoint/path
+        let existing: Option<(String, String, String)> = if matches!(
+            input.provider,
+            CalendarProviderKind::MatonGoogle
+                | CalendarProviderKind::GoogleCalendar
+                | CalendarProviderKind::OutlookCalendar
+        ) {
             conn.query_row(
                 "SELECT id, endpoint_or_path, created_at FROM calendar_sources
-                 WHERE workspace_id = ?1 AND provider = 'maton_google'
+                 WHERE workspace_id = ?1 AND provider = ?2
                  LIMIT 1",
-                params![input.workspace_id],
+                params![input.workspace_id, input.provider.as_str()],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?
@@ -1646,6 +2128,8 @@ impl VhService {
         now: DateTime<Utc>,
     ) -> VhResult<UpcomingCalendarSnapshot> {
         let has_key = self.has_maton_api_key()?;
+        let has_google = self.has_google_calendar_token()?;
+        let has_outlook = self.has_outlook_calendar_token()?;
         let conn = self.lock_conn()?;
         let sources = load_calendar_sources_in_conn(&conn, workspace_id)?;
         let enabled_count = sources.iter().filter(|s| s.enabled).count();
@@ -1663,6 +2147,8 @@ impl VhService {
             events,
             sources,
             has_maton_api_key: has_key,
+            has_google_calendar_token: has_google,
+            has_outlook_calendar_token: has_outlook,
             sync_state,
             status_notice: None,
             last_synced_at,
@@ -1675,7 +2161,7 @@ impl VhService {
     /// - Returns SQLite-cached rows with ZERO network I/O when `fetched_at` is
     ///   `< 15 minutes` (`900 seconds`) old and `!force_refresh`.
     /// - Falls back quietly to cached SQLite rows (with a non-intrusive status notice)
-    ///   when offline, unreachable, or `MATON_API_KEY` is unset.
+    ///   when offline, unreachable, or API token is unset.
     pub async fn list_upcoming_calendar(
         &self,
         workspace_id: &str,
@@ -1708,6 +2194,8 @@ impl VhService {
         now: DateTime<Utc>,
     ) -> VhResult<UpcomingCalendarSnapshot> {
         let has_key = self.has_maton_api_key()?;
+        let has_google = self.has_google_calendar_token()?;
+        let has_outlook = self.has_outlook_calendar_token()?;
         let sources = self.list_calendar_sources(workspace_id)?;
         let enabled_sources: Vec<CalendarSourceConfig> =
             sources.iter().filter(|s| s.enabled).cloned().collect();
@@ -1726,6 +2214,8 @@ impl VhService {
                 events,
                 sources,
                 has_maton_api_key: has_key,
+                has_google_calendar_token: has_google,
+                has_outlook_calendar_token: has_outlook,
                 sync_state: CalendarSyncState::Unconfigured,
                 status_notice: None,
                 last_synced_at: None,
@@ -1747,10 +2237,34 @@ impl VhService {
                     Some("Maton API key not set · showing cached schedule".to_string());
                 continue;
             }
+            if src.provider == CalendarProviderKind::GoogleCalendar && !has_google {
+                offline_or_missing_reason =
+                    Some("Google Calendar token not set · showing cached schedule".to_string());
+                continue;
+            }
+            if src.provider == CalendarProviderKind::OutlookCalendar && !has_outlook {
+                offline_or_missing_reason =
+                    Some("Outlook Calendar token not set · showing cached schedule".to_string());
+                continue;
+            }
 
             let fetch_res = match src.provider {
                 CalendarProviderKind::MatonGoogle => {
                     let adapter = MatonGoogleCalendarSource::with_endpoint(
+                        src.endpoint_or_path.clone(),
+                        self.secret_store().clone(),
+                    );
+                    adapter.fetch_window(now, sync_until, 200).await
+                }
+                CalendarProviderKind::GoogleCalendar => {
+                    let adapter = DirectGoogleCalendarSource::with_endpoint(
+                        src.endpoint_or_path.clone(),
+                        self.secret_store().clone(),
+                    );
+                    adapter.fetch_window(now, sync_until, 200).await
+                }
+                CalendarProviderKind::OutlookCalendar => {
+                    let adapter = OutlookGraphCalendarSource::with_endpoint(
                         src.endpoint_or_path.clone(),
                         self.secret_store().clone(),
                     );
@@ -1805,6 +2319,8 @@ impl VhService {
             events,
             sources: refreshed_sources,
             has_maton_api_key: has_key,
+            has_google_calendar_token: has_google,
+            has_outlook_calendar_token: has_outlook,
             sync_state,
             status_notice,
             last_synced_at,

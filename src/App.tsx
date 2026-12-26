@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { ExportModal } from "./components/ExportModal";
 import {
   IconCalendar,
+  IconColumns,
   IconCopy,
   IconMic,
   IconMore,
@@ -25,6 +26,9 @@ import { formatBytesLabel, formatDurationMs, vhIpc, type VhIpcClient } from "./l
 import { attachMagneticHover } from "./lib/magnetic";
 import type {
   AppearanceState,
+  Area,
+  AreaRetentionPolicy,
+  AudioInputDevice,
   CaptureDetail,
   CaptureKind,
   CaptureSortRule,
@@ -51,7 +55,7 @@ export interface AppProps {
   initialView?: AppMode;
 }
 
-export type AppMode = "home" | "notes" | "calendar";
+export type AppMode = "home" | "notes" | "calendar" | "split";
 
 const DEFAULT_APPEARANCE: AppearanceState = {
   theme: "smoke-glass",
@@ -81,6 +85,7 @@ const DEFAULT_PREFS: CaptureWorkbenchPrefs = {
   autoMeetingMonitor: false,
   autoStartOnRuleMatch: false,
   copyDictationToClipboard: false,
+  preferredMicDeviceId: null,
 };
 
 function applyAppearanceToDom(appearance: AppearanceState): void {
@@ -161,6 +166,8 @@ export function App({
   const [recordMode, setRecordMode] = useState<CaptureKind>("Capture-Single");
   const [capturePrefs, setCapturePrefs] =
     useState<CaptureWorkbenchPrefs>(DEFAULT_PREFS);
+  const [audioInputDevices, setAudioInputDevices] = useState<AudioInputDevice[]>([]);
+  const [retentionPolicies, setRetentionPolicies] = useState<AreaRetentionPolicy[]>([]);
   const [chimeEnabled, setChimeEnabled] = useState<boolean>(true);
   const [isTranscribing, setIsTranscribing] = useState(false);
 
@@ -182,6 +189,15 @@ export function App({
     }
   });
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [splitCalendarWidth, setSplitCalendarWidth] = useState<number>(() => {
+    try {
+      const v = Number(window.localStorage.getItem("vh-split-cal-width"));
+      return Number.isFinite(v) && v >= 320 && v <= 560 ? v : 400;
+    } catch {
+      return 400;
+    }
+  });
+  const [splitDragging, setSplitDragging] = useState(false);
 
   const [customFolders, setCustomFolders] = useState<string[]>(() => {
     try {
@@ -259,6 +275,29 @@ export function App({
     }
   }, []);
 
+  const handleSplitResizePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = splitCalendarWidth;
+    setSplitDragging(true);
+    const onMove = (ev: PointerEvent) => {
+      const next = Math.max(320, Math.min(560, Math.round(startW + (ev.clientX - startX))));
+      setSplitCalendarWidth(next);
+      try {
+        window.localStorage.setItem("vh-split-cal-width", String(next));
+      } catch {
+        // ignore storage errors
+      }
+    };
+    const onUp = () => {
+      setSplitDragging(false);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
   const openCapture = useCallback(
     async (captureId: string, jumpMs = 0) => {
       const detail = await client.getCaptureDetail(captureId);
@@ -293,15 +332,18 @@ export function App({
 
   const refreshAuxiliary = useCallback(
     async (wsId: string, capId?: string | null) => {
-      const [tr, cal, notion, mcp, llm, trk, prefs] = await Promise.all([
-        client.getTranscriptionEngineSnapshot(wsId, capId).catch(() => null),
-        client.listCalendarView(wsId, 7, false).catch(() => null),
-        client.getNotionConfig().catch(() => null),
-        client.getMcpConnectorStatus().catch(() => null),
-        client.listLlmProviders().catch(() => null),
-        client.getTrackingSnapshot(wsId, capId).catch(() => null),
-        client.getCaptureWorkbenchPrefs().catch(() => DEFAULT_PREFS),
-      ]);
+      const [tr, cal, notion, mcp, llm, trk, prefs, devices, policies] =
+        await Promise.all([
+          client.getTranscriptionEngineSnapshot(wsId, capId).catch(() => null),
+          client.listCalendarView(wsId, 7, false).catch(() => null),
+          client.getNotionConfig().catch(() => null),
+          client.getMcpConnectorStatus().catch(() => null),
+          client.listLlmProviders().catch(() => null),
+          client.getTrackingSnapshot(wsId, capId).catch(() => null),
+          client.getCaptureWorkbenchPrefs().catch(() => DEFAULT_PREFS),
+          client.listAudioInputDevices().catch(() => []),
+          client.listRetentionPolicies(wsId).catch(() => []),
+        ]);
       if (tr) setTranscription(tr);
       if (cal) setCalendar(cal);
       if (notion) setNotionConfig(notion);
@@ -309,6 +351,8 @@ export function App({
       if (llm) setLlmSettings(llm);
       if (trk) setTracking(trk);
       setCapturePrefs(prefs);
+      setAudioInputDevices(devices);
+      setRetentionPolicies(policies);
       return tr;
     },
     [client]
@@ -422,6 +466,7 @@ export function App({
           workspaceId: activeWorkspaceId,
           title: titleOverride ?? null,
           captureKind: kind,
+          micDeviceId: capturePrefs.preferredMicDeviceId ?? null,
           selectedStreamNodeIds: activeAppStream ? [activeAppStream.nodeId] : [],
           targetArea: kind === "Capture-Meeting" ? "Meetings" : "Unsorted",
           targetSubArea: kind === "Capture-Meeting" ? "Work" : null,
@@ -432,7 +477,14 @@ export function App({
         showToast(err instanceof Error ? err.message : "Could not start recording");
       }
     },
-    [activeWorkspaceId, chimeEnabled, client, mode, showToast]
+    [
+      activeWorkspaceId,
+      capturePrefs.preferredMicDeviceId,
+      chimeEnabled,
+      client,
+      mode,
+      showToast,
+    ]
   );
 
   const handleInstantRecordToggle = useCallback(async () => {
@@ -804,6 +856,20 @@ export function App({
             <span>Calendar</span>
           </button>
 
+          {!isHome && (
+            <button
+              type="button"
+              className={`vh-hero-pill vh-magnetic ${
+                mode === "split" ? "is-active" : ""
+              }`}
+              onClick={() => setMode((m) => (m === "split" ? "notes" : "split"))}
+              title="Calendar & Notes Split View"
+            >
+              <IconColumns size={15} />
+              <span>Split</span>
+            </button>
+          )}
+
           <button
             type="button"
             className={`vh-hero-pill vh-magnetic ${
@@ -924,7 +990,7 @@ export function App({
               onResizeWidth={handleResizeSidebar}
               onCollapse={() => setSidebarCollapsed(true)}
               onSelectCapture={(id) => {
-                setMode("notes");
+                if (mode !== "split") setMode("notes");
                 void openCapture(id);
               }}
               onCreateCustomFolder={(folderPath) => {
@@ -952,69 +1018,95 @@ export function App({
             />
           )}
 
-          <main className="vh-focus-canvas" aria-label="Workspace content">
-            {mode === "calendar" ? (
-              <MinimalCalendarView
-                snapshot={calendar}
-                recentCaptures={recentCaptures}
-                onPrepareEvent={async (ev: UpcomingCalendarEvent, startRec = false) => {
-                  const created = await client.prepareCaptureFromEvent(
-                    activeWorkspaceId,
-                    ev.id || ev.title,
-                    ev.suggestedSubArea
-                  );
-                  await refreshArchive(activeWorkspaceId);
-                  await openCapture(created.id);
-                  setMode("notes");
-                  if (startRec) {
-                    setRecordMode("Capture-Meeting");
-                    await startRecordingNow("Capture-Meeting", ev.title);
-                  }
-                }}
-                onSelectCapture={(id) => {
-                  setMode("notes");
-                  void openCapture(id);
-                }}
-                onRefresh={async (days) => {
-                  const next = await client.listCalendarView(
-                    activeWorkspaceId,
-                    days,
-                    true
-                  );
-                  setCalendar(next);
-                }}
-                onOpenCalendarSettings={() => {
-                  setSettingsTab("calendar");
-                  setSettingsOpen(true);
-                }}
-                onQuickAddIcsUrl={async (url) => {
-                  await client.upsertCalendarSource({
-                    workspaceId: activeWorkspaceId,
-                    provider: "ics_url",
-                    label: "ICS Calendar",
-                    endpointOrPath: url,
-                    enabled: true,
-                  });
-                  const next = await client.listCalendarView(
-                    activeWorkspaceId,
-                    7,
-                    true
-                  );
-                  setCalendar(next);
-                  showToast("Calendar feed connected.");
-                }}
-                onImportIcsFile={async (label, rawIcs) => {
-                  await client.importIcsContent(activeWorkspaceId, label, rawIcs);
-                  const next = await client.listCalendarView(
-                    activeWorkspaceId,
-                    7,
-                    true
-                  );
-                  setCalendar(next);
-                  showToast(`Imported "${label}".`);
-                }}
+          <main
+            className={`vh-focus-canvas ${mode === "split" ? "is-split" : ""}`}
+            aria-label="Workspace content"
+          >
+            {(mode === "calendar" || mode === "split") && (
+              <div
+                className={mode === "split" ? "vh-split-cal-pane" : "vh-cal-full-pane"}
+                style={
+                  mode === "split" ? { width: `${splitCalendarWidth}px` } : undefined
+                }
+              >
+                <MinimalCalendarView
+                  snapshot={calendar}
+                  recentCaptures={recentCaptures}
+                  compact={mode === "split"}
+                  activeCaptureId={activeCapture?.id ?? null}
+                  onPrepareEvent={async (ev: UpcomingCalendarEvent, startRec = false) => {
+                    const created = await client.prepareCaptureFromEvent(
+                      activeWorkspaceId,
+                      ev.id || ev.title,
+                      ev.suggestedSubArea
+                    );
+                    await refreshArchive(activeWorkspaceId);
+                    await openCapture(created.id);
+                    if (mode !== "split") setMode("notes");
+                    if (startRec) {
+                      setRecordMode("Capture-Meeting");
+                      await startRecordingNow("Capture-Meeting", ev.title);
+                    }
+                  }}
+                  onSelectCapture={(id) => {
+                    if (mode !== "split") setMode("notes");
+                    void openCapture(id);
+                  }}
+                  onRefresh={async (days) => {
+                    const next = await client.listCalendarView(
+                      activeWorkspaceId,
+                      days,
+                      true
+                    );
+                    setCalendar(next);
+                  }}
+                  onOpenCalendarSettings={() => {
+                    setSettingsTab("calendar");
+                    setSettingsOpen(true);
+                  }}
+                  onQuickAddIcsUrl={async (url) => {
+                    await client.upsertCalendarSource({
+                      workspaceId: activeWorkspaceId,
+                      provider: "ics_url",
+                      label: "ICS Calendar",
+                      endpointOrPath: url,
+                      enabled: true,
+                    });
+                    const next = await client.listCalendarView(
+                      activeWorkspaceId,
+                      7,
+                      true
+                    );
+                    setCalendar(next);
+                    showToast("Calendar feed connected.");
+                  }}
+                  onImportIcsFile={async (label, rawIcs) => {
+                    await client.importIcsContent(activeWorkspaceId, label, rawIcs);
+                    const next = await client.listCalendarView(
+                      activeWorkspaceId,
+                      7,
+                      true
+                    );
+                    setCalendar(next);
+                    showToast(`Imported "${label}".`);
+                  }}
+                />
+              </div>
+            )}
+
+            {mode === "split" && (
+              <div
+                className={`vh-split-resizer ${splitDragging ? "is-dragging" : ""}`}
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize calendar and notes split"
+                onPointerDown={handleSplitResizePointerDown}
               />
-            ) : activeCapture ? (
+            )}
+
+            {(mode === "notes" || mode === "split") && (
+              <div className={mode === "split" ? "vh-split-note-pane" : "vh-note-full-pane"}>
+                {activeCapture ? (
               <div className="vh-note-surface">
                 <header className="vh-note-header">
                   <div className="vh-note-title-row">
@@ -1437,6 +1529,8 @@ export function App({
                   Instant Record
                 </button>
               </div>
+                )}
+              </div>
             )}
           </main>
         </div>
@@ -1488,6 +1582,34 @@ export function App({
           const updated = await client.updateCaptureWorkbenchPrefs(prefs);
           setCapturePrefs(updated);
         }}
+        audioInputDevices={audioInputDevices}
+        onRefreshAudioDevices={async () => {
+          const devices = await client.listAudioInputDevices();
+          setAudioInputDevices(devices);
+        }}
+        retentionPolicies={retentionPolicies}
+        onUpdateRetentionPolicy={async (
+          area: Area,
+          retainDays: number | null,
+          enabled: boolean
+        ) => {
+          await client.updateRetentionPolicy(
+            activeWorkspaceId,
+            area,
+            retainDays,
+            enabled
+          );
+          const updated = await client.listRetentionPolicies(activeWorkspaceId);
+          setRetentionPolicies(updated);
+        }}
+        onRunRetentionSweep={async () => {
+          const report = await client.runRetentionSweep(activeWorkspaceId);
+          await refreshArchive(activeWorkspaceId);
+          if (activeCapture) {
+            await openCapture(activeCapture.id, currentTimeMs);
+          }
+          return report;
+        }}
         transcription={transcription}
         onSelectLocalModel={async (modelId, useVulkan, languageHint) => {
           await client.setWorkspaceTranscriptionSelection(activeWorkspaceId, {
@@ -1532,6 +1654,38 @@ export function App({
           const next = await client.listCalendarView(activeWorkspaceId, 7, true);
           setCalendar(next);
         }}
+        onConnectGoogleCalendar={async (token, label) => {
+          await client.setGoogleCalendarToken(token);
+          await client.upsertCalendarSource({
+            workspaceId: activeWorkspaceId,
+            provider: "google_calendar",
+            label: label || "Google Calendar",
+            enabled: true,
+          });
+          const next = await client.listCalendarView(activeWorkspaceId, 7, true);
+          setCalendar(next);
+        }}
+        onClearGoogleCalendar={async () => {
+          await client.clearGoogleCalendarToken();
+          const next = await client.listCalendarView(activeWorkspaceId, 7, false);
+          setCalendar(next);
+        }}
+        onConnectOutlookCalendar={async (token, label) => {
+          await client.setOutlookCalendarToken(token);
+          await client.upsertCalendarSource({
+            workspaceId: activeWorkspaceId,
+            provider: "outlook_calendar",
+            label: label || "Outlook Calendar",
+            enabled: true,
+          });
+          const next = await client.listCalendarView(activeWorkspaceId, 7, true);
+          setCalendar(next);
+        }}
+        onClearOutlookCalendar={async () => {
+          await client.clearOutlookCalendarToken();
+          const next = await client.listCalendarView(activeWorkspaceId, 7, false);
+          setCalendar(next);
+        }}
         onImportIcsText={async (label, raw) => {
           await client.importIcsContent(activeWorkspaceId, label, raw);
           const next = await client.listCalendarView(activeWorkspaceId, 7, true);
@@ -1546,7 +1700,9 @@ export function App({
         onSaveNotionConfig={async (
           parentKind: NotionParentKind,
           parentId: string,
-          apiKey: string
+          apiKey: string,
+          titleProperty?: string,
+          includeTranscript?: boolean
         ) => {
           if (apiKey.trim()) {
             await client.setNotionApiKey(apiKey.trim());
@@ -1554,6 +1710,8 @@ export function App({
           const updated = await client.updateNotionConfig({
             parentKind,
             parentId,
+            titleProperty,
+            includeTranscript,
           });
           setNotionConfig(updated);
         }}
@@ -1561,6 +1719,7 @@ export function App({
           const updated = await client.clearNotionApiKey();
           setNotionConfig(updated);
         }}
+        onTestNotionConnection={async () => client.testNotionConnection()}
         mcpStatus={mcpStatus}
         onInstallMcp={async () => {
           const updated = await client.installClaudeDesktopMcp();

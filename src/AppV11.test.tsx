@@ -234,4 +234,109 @@ describe("Voice Harness v1.2 Minimal Glassy Experience", () => {
     expect(await screen.findByText(/Sent ".*" to Notion/i)).toBeInTheDocument();
     openSpy.mockRestore();
   });
+
+  it("supports Calendar & Notes Split View, Audio Device Picker, Retention Policy UI, Google/Outlook calendars, and Notion connection test", async () => {
+    const user = userEvent.setup();
+    const client = createInMemoryIpcClient();
+    render(<App client={client} initialView="notes" />);
+
+    await screen.findByRole("main", { name: "Workspace content" });
+
+    // Switch to Calendar & Notes Split View
+    await user.click(screen.getByRole("button", { name: "Split" }));
+    expect(await screen.findByRole("region", { name: "Calendar" })).toHaveClass(
+      "is-compact"
+    );
+    expect(
+      screen.getByRole("separator", { name: "Resize calendar and notes split" })
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("Recording metadata")).toBeInTheDocument();
+
+    // Open Settings -> Audio, Storage & Look -> Microphone Picker & Retention Policy UI
+    await user.click(screen.getByRole("button", { name: "Open Settings" }));
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    expect(dialog.querySelector("select")).toBeNull();
+
+    await user.click(
+      within(dialog).getByRole("button", { name: "Audio, Storage & Look" })
+    );
+    const micTrigger = await within(dialog).findByRole("button", {
+      name: "Microphone input device",
+    });
+    await user.click(micTrigger);
+    await user.click(
+      await within(dialog).findByRole("option", { name: /Shure MV7 USB Microphone/i })
+    );
+    expect(
+      await within(dialog).findByText(/Microphone input updated/i)
+    ).toBeInTheDocument();
+
+    // Retention Policy UI: update Meetings retention & run cleanup sweep
+    const retSection = within(dialog).getByLabelText("Audio retention policies");
+    const meetingsSelect = within(retSection).getByRole("button", {
+      name: "Retention window for Meetings",
+    });
+    await user.click(meetingsSelect);
+    await user.click(
+      await within(retSection).findByRole("option", { name: "30 days" })
+    );
+    expect(
+      await within(dialog).findByText(/Meetings retention updated/i)
+    ).toBeInTheDocument();
+
+    await user.click(
+      within(retSection).getByRole("button", { name: "Run Cleanup Sweep" })
+    );
+    expect(
+      await within(dialog).findByText(/Cleaned \d+ audio|No expired audio files to clean up/i)
+    ).toBeInTheDocument();
+
+    // Calendars tab: connect Google Calendar OAuth API & Outlook Graph API
+    await user.click(within(dialog).getByRole("button", { name: "Calendars" }));
+    const googleGroup = within(dialog).getByRole("group", {
+      name: "Google Calendar connection mode",
+    });
+    await user.click(within(googleGroup).getByRole("button", { name: "OAuth API" }));
+    await user.type(
+      within(dialog).getByLabelText("Google Calendar credentials or ICS URL"),
+      "ya29_test_google_token"
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Connect Google" }));
+    expect(
+      await within(dialog).findByText(/Google Calendar API connected/i)
+    ).toBeInTheDocument();
+
+    const outlookGroup = within(dialog).getByRole("group", {
+      name: "Outlook Calendar connection mode",
+    });
+    await user.click(within(outlookGroup).getByRole("button", { name: "Graph API" }));
+    await user.type(
+      within(dialog).getByLabelText("Outlook Calendar credentials or ICS URL"),
+      "msgraph_test_outlook_token"
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Connect Outlook" }));
+    expect(
+      await within(dialog).findByText(/Outlook Calendar Graph API connected/i)
+    ).toBeInTheDocument();
+
+    // Notion Test Connection
+    await user.click(
+      within(dialog).getByRole("button", { name: "Notion & Connectors" })
+    );
+    await user.type(
+      within(dialog).getByLabelText("Notion target ID"),
+      "0123456789abcdef0123456789abcdef"
+    );
+    await user.type(
+      within(dialog).getByLabelText("Notion API token"),
+      "ntn_verify_key"
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Save Notion" }));
+    await user.click(
+      await within(dialog).findByRole("button", { name: "Test Connection" })
+    );
+    expect(
+      await within(dialog).findByText(/Connected to Voice Harness Inbox/i)
+    ).toBeInTheDocument();
+  });
 });

@@ -185,7 +185,7 @@ CREATE TABLE IF NOT EXISTS workspace_context_sources (
 CREATE TABLE IF NOT EXISTS calendar_sources (
     id TEXT PRIMARY KEY,
     workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
-    provider TEXT NOT NULL CHECK (provider IN ('maton_google', 'ics_file', 'ics_url')),
+    provider TEXT NOT NULL CHECK (provider IN ('maton_google', 'google_calendar', 'outlook_calendar', 'ics_file', 'ics_url')),
     label TEXT NOT NULL,
     endpoint_or_path TEXT NOT NULL,
     enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),

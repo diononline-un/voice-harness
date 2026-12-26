@@ -373,7 +373,12 @@ export interface HorizonEvent {
   defaultSubArea: string | null;
 }
 
-export type CalendarProviderKind = "maton_google" | "ics_file" | "ics_url";
+export type CalendarProviderKind =
+  | "maton_google"
+  | "google_calendar"
+  | "outlook_calendar"
+  | "ics_file"
+  | "ics_url";
 
 export type CalendarSyncState =
   | "unconfigured"
@@ -422,6 +427,8 @@ export interface UpcomingCalendarSnapshot {
   events: UpcomingCalendarEvent[];
   sources: CalendarSourceConfig[];
   hasMatonApiKey: boolean;
+  hasGoogleCalendarToken?: boolean;
+  hasOutlookCalendarToken?: boolean;
   syncState: CalendarSyncState;
   statusNotice: string | null;
   lastSyncedAt: string | null;
@@ -980,10 +987,18 @@ export interface WorkspaceTrackingSnapshot {
   projectTracks: ProjectTrackSummary[];
 }
 
+export interface AudioInputDevice {
+  id: string;
+  name: string;
+  description: string;
+  isDefault: boolean;
+}
+
 export interface CaptureWorkbenchPrefs {
   autoMeetingMonitor: boolean;
   autoStartOnRuleMatch: boolean;
   copyDictationToClipboard: boolean;
+  preferredMicDeviceId?: string | null;
 }
 
 export type NotionParentKind = "page" | "database";
@@ -993,12 +1008,24 @@ export interface NotionConnectorConfig {
   parentId: string;
   apiBaseUrl: string | null;
   hasApiKey: boolean;
+  titleProperty?: string;
+  includeTranscript?: boolean;
 }
 
 export interface UpdateNotionConfigInput {
   parentKind?: NotionParentKind;
   parentId?: string;
   apiBaseUrl?: string;
+  titleProperty?: string;
+  includeTranscript?: boolean;
+}
+
+export interface NotionConnectionTestResult {
+  ok: boolean;
+  botName: string | null;
+  targetTitle: string | null;
+  targetKind: NotionParentKind;
+  message: string;
 }
 
 export interface NotionExportResult {

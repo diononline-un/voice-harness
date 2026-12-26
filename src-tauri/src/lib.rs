@@ -183,7 +183,13 @@ pub fn run() {
             commands::update_notion_config,
             commands::set_notion_api_key,
             commands::clear_notion_api_key,
+            commands::test_notion_connection,
             commands::export_capture_to_notion,
+            commands::list_audio_input_devices,
+            commands::set_google_calendar_token,
+            commands::clear_google_calendar_token,
+            commands::set_outlook_calendar_token,
+            commands::clear_outlook_calendar_token,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Voice Harness Tauri application");

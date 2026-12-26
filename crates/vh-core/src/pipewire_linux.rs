@@ -31,7 +31,8 @@ use crate::error::{VhError, VhResult};
 use crate::models::CaptureKind;
 use crate::source_rules::{normalize_binary_basename, prioritize_detected_streams};
 use crate::traits::{
-    AudioCaptureSource, CaptureSessionArtifacts, CaptureSessionConfig, DetectedAudioStream,
+    AudioCaptureSource, AudioInputDevice, CaptureSessionArtifacts, CaptureSessionConfig,
+    DetectedAudioStream,
 };
 
 // ============================================================================
@@ -633,6 +634,75 @@ mod pw_native {
         Ok(aggregate_pipewire_streams(&nodes_vec, &clients_map))
     }
 
+    pub(super) fn enumerate_input_devices_blocking() -> VhResult<Vec<AudioInputDevice>> {
+        pw::init();
+        let mainloop = pw::main_loop::MainLoopRc::new(None)
+            .map_err(|e| VhError::Provider(format!("PipeWire MainLoop init failed: {e}")))?;
+        let context = pw::context::ContextRc::new(&mainloop, None)
+            .map_err(|e| VhError::Provider(format!("PipeWire Context init failed: {e}")))?;
+        let core = context
+            .connect_rc(None)
+            .map_err(|e| VhError::Provider(format!("PipeWire Core connect failed: {e}")))?;
+        let registry = core
+            .get_registry_rc()
+            .map_err(|e| VhError::Provider(format!("PipeWire Registry bind failed: {e}")))?;
+
+        let sources: Rc<RefCell<Vec<AudioInputDevice>>> = Rc::new(RefCell::new(Vec::new()));
+        let sources_cb = Rc::clone(&sources);
+
+        let _reg_listener = registry
+            .add_listener_local()
+            .global(move |global| {
+                if global.type_ != ObjectType::Node {
+                    return;
+                }
+                let global_props = global.props.map(dict_to_btreemap).unwrap_or_default();
+                let media_class = global_props
+                    .get("media.class")
+                    .map(String::as_str)
+                    .unwrap_or("");
+                if media_class != "Audio/Source" && media_class != "Audio/Source/Virtual" {
+                    return;
+                }
+                let node_name = global_props
+                    .get("node.name")
+                    .cloned()
+                    .unwrap_or_else(|| format!("node-{}", global.id));
+                let display_name = global_props
+                    .get("node.description")
+                    .or_else(|| global_props.get("node.nick"))
+                    .or_else(|| global_props.get("device.description"))
+                    .cloned()
+                    .unwrap_or_else(|| node_name.clone());
+                let desc = global_props
+                    .get("device.product.name")
+                    .or_else(|| global_props.get("media.class"))
+                    .cloned()
+                    .unwrap_or_else(|| "PipeWire Audio Input".to_string());
+                sources_cb.borrow_mut().push(AudioInputDevice {
+                    id: node_name,
+                    name: display_name,
+                    description: desc,
+                    is_default: false,
+                });
+            })
+            .register();
+
+        do_roundtrip(&mainloop, &core)?;
+
+        let mut list = vec![AudioInputDevice {
+            id: "default".to_string(),
+            name: "System Default".to_string(),
+            description: "Follows active desktop microphone".to_string(),
+            is_default: true,
+        }];
+        let mut discovered = sources.borrow().clone();
+        discovered.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        discovered.dedup_by(|a, b| a.id == b.id);
+        list.extend(discovered);
+        Ok(list)
+    }
+
     fn build_f32_mono_48k_pod_bytes() -> VhResult<Vec<u8>> {
         let mut audio_info = spa::param::audio::AudioInfoRaw::new();
         audio_info.set_format(spa::param::audio::AudioFormat::F32LE);
@@ -1017,6 +1087,32 @@ impl AudioCaptureSource for LinuxPipewireCaptureSource {
         #[cfg(not(all(target_os = "linux", feature = "pipewire-linux")))]
         {
             Ok(Vec::new())
+        }
+    }
+
+    async fn list_input_devices(&self) -> VhResult<Vec<AudioInputDevice>> {
+        let fallback = || {
+            vec![AudioInputDevice {
+                id: "default".to_string(),
+                name: "System Default".to_string(),
+                description: "Follows active desktop microphone".to_string(),
+                is_default: true,
+            }]
+        };
+        if !self.has_live_daemon_socket() {
+            return Ok(fallback());
+        }
+
+        #[cfg(all(target_os = "linux", feature = "pipewire-linux"))]
+        {
+            tokio::task::spawn_blocking(pw_native::enumerate_input_devices_blocking)
+                .await
+                .map_err(|e| VhError::Concurrency(format!("PipeWire device join error: {e}")))?
+        }
+
+        #[cfg(not(all(target_os = "linux", feature = "pipewire-linux")))]
+        {
+            Ok(fallback())
         }
     }
 

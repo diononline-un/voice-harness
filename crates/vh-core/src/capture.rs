@@ -37,7 +37,8 @@ use crate::source_rules::{
     build_recording_setup_proposal, RecordingSetupProposal, SourceRuleMatchResult,
 };
 use crate::traits::{
-    AudioCaptureSource, CaptureSessionArtifacts, CaptureSessionConfig, DetectedAudioStream,
+    AudioCaptureSource, AudioInputDevice, CaptureSessionArtifacts, CaptureSessionConfig,
+    DetectedAudioStream,
 };
 
 /// Native PipeWire & Opus live capture sample rate (`48,000 Hz`).
@@ -737,6 +738,23 @@ impl AudioCaptureSource for FixtureAudioCaptureSource {
         Ok(guard.clone())
     }
 
+    async fn list_input_devices(&self) -> VhResult<Vec<AudioInputDevice>> {
+        Ok(vec![
+            AudioInputDevice {
+                id: "default".to_string(),
+                name: "System Default".to_string(),
+                description: "Follows active desktop microphone".to_string(),
+                is_default: true,
+            },
+            AudioInputDevice {
+                id: "alsa_input.usb-Shure_MV7-00.mono-fallback".to_string(),
+                name: "Shure MV7 USB Microphone".to_string(),
+                description: "USB Audio · Mono 48 kHz".to_string(),
+                is_default: false,
+            },
+        ])
+    }
+
     async fn start_session(&self, config: CaptureSessionConfig) -> VhResult<()> {
         let is_dual = config.capture_kind == CaptureKind::CaptureMeeting
             && !config.selected_stream_node_ids.is_empty();
@@ -999,6 +1017,7 @@ pub struct CaptureWorkbenchPrefs {
     pub auto_meeting_monitor: bool,
     pub auto_start_on_rule_match: bool,
     pub copy_dictation_to_clipboard: bool,
+    pub preferred_mic_device_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1245,6 +1264,10 @@ impl VhService {
         Ok(crate::source_rules::prioritize_detected_streams(raw))
     }
 
+    pub async fn list_audio_input_devices(&self) -> VhResult<Vec<AudioInputDevice>> {
+        self.capture_source().list_input_devices().await
+    }
+
     /// Evaluates live audio streams against enabled **Source Rules** to pre-select stream(s),
     /// **Capture Kind**, and target **Area** / sub-area — strictly WITHOUT auto-starting capture.
     pub async fn inspect_recording_setup(
@@ -1332,10 +1355,18 @@ impl VhService {
         let live_output_dir = self.scratch_dir().join("live_sessions");
         fs::create_dir_all(&live_output_dir)?;
 
+        let effective_mic = normalize_optional_str(req.mic_device_id)
+            .or_else(|| {
+                self.get_capture_workbench_prefs()
+                    .ok()
+                    .and_then(|p| normalize_optional_str(p.preferred_mic_device_id))
+            })
+            .filter(|id| id != "default");
+
         let session_cfg = CaptureSessionConfig {
             session_id: session_id.clone(),
             capture_kind,
-            mic_device_id: normalize_optional_str(req.mic_device_id),
+            mic_device_id: effective_mic,
             selected_stream_node_ids: if capture_kind == CaptureKind::CaptureMeeting {
                 selected_ids
             } else {

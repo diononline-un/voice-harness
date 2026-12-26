@@ -16,6 +16,8 @@ export type CalendarRangeMode = "5d" | "7d" | "month";
 export interface MinimalCalendarViewProps {
   snapshot: UpcomingCalendarSnapshot | null;
   recentCaptures: CaptureSummary[];
+  compact?: boolean;
+  activeCaptureId?: string | null;
   onPrepareEvent: (event: UpcomingCalendarEvent, startRecording?: boolean) => Promise<void>;
   onSelectCapture: (captureId: string) => void;
   onRefresh: (horizonDays: number) => Promise<void>;
@@ -42,9 +44,19 @@ function formatClockOnly(ev: UpcomingCalendarEvent): string {
   return cleaned || ev.timeLabel;
 }
 
+function extractHttpMeetingUrl(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  const match = trimmed.match(/https?:\/\/[^\s<>")]+/i);
+  return match ? match[0] : null;
+}
+
 export function MinimalCalendarView({
   snapshot,
   recentCaptures,
+  compact = false,
+  activeCaptureId = null,
   onPrepareEvent,
   onSelectCapture,
   onRefresh,
@@ -59,6 +71,7 @@ export function MinimalCalendarView({
   const [busy, setBusy] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const effectiveRange: CalendarRangeMode = compact ? "5d" : range;
   const hasSources = (snapshot?.sources.length ?? 0) > 0;
   const events = snapshot?.events ?? [];
 
@@ -69,7 +82,7 @@ export function MinimalCalendarView({
     await onRefresh(days);
   };
 
-  const stepDays = range === "5d" ? 5 : range === "7d" ? 7 : 28;
+  const stepDays = effectiveRange === "5d" ? 5 : effectiveRange === "7d" ? 7 : 28;
 
   const anchorDate = useMemo(() => {
     const d = new Date();
@@ -89,7 +102,7 @@ export function MinimalCalendarView({
 
   const dayColumns = useMemo(() => {
     const todayKey = sameDayKey(new Date());
-    const count = range === "5d" ? 5 : range === "7d" ? 7 : 28;
+    const count = effectiveRange === "5d" ? 5 : effectiveRange === "7d" ? 7 : 28;
     const cols: {
       key: string;
       weekday: string;
@@ -113,7 +126,7 @@ export function MinimalCalendarView({
       });
     }
     return cols;
-  }, [range, anchorDate, events]);
+  }, [effectiveRange, anchorDate, events]);
 
   const pastFive = useMemo(
     () =>
@@ -124,6 +137,7 @@ export function MinimalCalendarView({
   );
 
   const currentOrNext = events[0] ?? null;
+  const currentMeetingUrl = extractHttpMeetingUrl(currentOrNext?.locationOrUrl);
   const following = events.slice(1, 9);
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -141,13 +155,16 @@ export function MinimalCalendarView({
 
   if (!hasSources && events.length === 0) {
     return (
-      <section className="vh-calendar-shell" aria-label="Calendar">
+      <section
+        className={`vh-calendar-shell ${compact ? "is-compact" : ""}`}
+        aria-label="Calendar"
+      >
         <div className="vh-glass-card vh-calendar-empty">
           <div className="vh-calendar-empty-head">
             <div>
               <h2>Calendar</h2>
               <p className="vh-muted-copy">
-                Connect any ICS subscription (<code>webcal://</code> or <code>.ics</code>) to view meetings and auto-suggest speaker names from invitees.
+                Connect Google Calendar, Outlook, or any ICS feed (<code>webcal://</code> / <code>.ics</code>) to prepare meetings and auto-suggest speaker names from invitees.
               </p>
             </div>
             <button
@@ -202,6 +219,13 @@ export function MinimalCalendarView({
               >
                 Import .ics file
               </button>
+              <button
+                type="button"
+                className="vh-ghost-pill vh-magnetic"
+                onClick={onOpenCalendarSettings}
+              >
+                Google / Outlook…
+              </button>
             </form>
           )}
         </div>
@@ -211,7 +235,9 @@ export function MinimalCalendarView({
 
   return (
     <section
-      className={`vh-calendar-shell ${range === "month" ? "is-wide" : ""}`}
+      className={`vh-calendar-shell ${effectiveRange === "month" ? "is-wide" : ""} ${
+        compact ? "is-compact" : ""
+      }`}
       aria-label="Calendar"
     >
       <div className="vh-calendar-header">
@@ -244,24 +270,26 @@ export function MinimalCalendarView({
           </div>
         </div>
 
-        <div className="vh-cal-range-pills" role="group" aria-label="Calendar range">
-          {(["5d", "7d", "month"] as const).map((m) => (
-            <button
-              key={m}
-              type="button"
-              className={`vh-seg-pill ${range === m ? "is-active" : ""}`}
-              onClick={() => void switchRange(m)}
-            >
-              {m === "5d" ? "5 Days" : m === "7d" ? "7 Days" : "Month"}
-            </button>
-          ))}
-        </div>
+        {!compact && (
+          <div className="vh-cal-range-pills" role="group" aria-label="Calendar range">
+            {(["5d", "7d", "month"] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                className={`vh-seg-pill ${range === m ? "is-active" : ""}`}
+                onClick={() => void switchRange(m)}
+              >
+                {m === "5d" ? "5 Days" : m === "7d" ? "7 Days" : "Month"}
+              </button>
+            ))}
+          </div>
+        )}
 
         <div className="vh-cal-header-actions">
           <button
             type="button"
             className="vh-pill-btn vh-magnetic"
-            onClick={() => void switchRange(range)}
+            onClick={() => void switchRange(effectiveRange)}
           >
             <IconRefresh size={13} />
             <span>Sync</span>
@@ -276,7 +304,7 @@ export function MinimalCalendarView({
         </div>
       </div>
 
-      <div className={`vh-cal-grid vh-cal-grid-${range}`}>
+      <div className={`vh-cal-grid vh-cal-grid-${effectiveRange}`}>
         {dayColumns.map((col) => (
           <div
             key={col.key}
@@ -287,18 +315,22 @@ export function MinimalCalendarView({
               <span className="vh-cal-daynum num">{col.dayNum}</span>
             </div>
             <div className="vh-cal-cell-events">
-              {col.events.slice(0, range === "month" ? 2 : 4).map((ev) => (
-                <button
-                  key={ev.id}
-                  type="button"
-                  className="vh-cal-event-dot-row"
-                  onClick={() => void onPrepareEvent(ev, false)}
-                  title={`${ev.title} (${formatClockOnly(ev)})`}
-                >
-                  <span className="vh-cal-event-time num">{formatClockOnly(ev)}</span>
-                  <span className="vh-cal-event-title">{ev.title}</span>
-                </button>
-              ))}
+              {col.events
+                .slice(0, effectiveRange === "month" ? 2 : compact ? 3 : 4)
+                .map((ev) => (
+                  <button
+                    key={ev.id}
+                    type="button"
+                    className="vh-cal-event-dot-row"
+                    onClick={() => void onPrepareEvent(ev, false)}
+                    title={`${ev.title} (${formatClockOnly(ev)})`}
+                  >
+                    <span className="vh-cal-event-time num">
+                      {formatClockOnly(ev)}
+                    </span>
+                    <span className="vh-cal-event-title">{ev.title}</span>
+                  </button>
+                ))}
             </div>
           </div>
         ))}
@@ -313,7 +345,9 @@ export function MinimalCalendarView({
                 <button
                   key={cap.id}
                   type="button"
-                  className="vh-timeline-row"
+                  className={`vh-timeline-row ${
+                    activeCaptureId === cap.id ? "is-active" : ""
+                  }`}
                   onClick={() => onSelectCapture(cap.id)}
                 >
                   <span className="vh-timeline-title">{cap.title}</span>
@@ -338,7 +372,17 @@ export function MinimalCalendarView({
                       : ""}
                   </span>
                 </div>
-                <div className="vh-inline-actions">
+                <div className="vh-inline-actions vh-timeline-actions">
+                  {currentMeetingUrl && (
+                    <a
+                      href={currentMeetingUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="vh-ghost-pill vh-magnetic"
+                    >
+                      Join Call
+                    </a>
+                  )}
                   <button
                     type="button"
                     className="vh-pill-btn vh-magnetic"

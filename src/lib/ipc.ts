@@ -6,6 +6,7 @@ import {
   type Area,
   type AreaRetentionPolicy,
   type AssembledWorkspaceContext,
+  type AudioInputDevice,
   type CalendarProviderKind,
   type CalendarSourceConfig,
   type CaptureAnalysisInsight,
@@ -49,6 +50,7 @@ import {
   type MeetingProgressSummary,
   type ModelDownloadProgress,
   type NativeRuntimeStatus,
+  type NotionConnectionTestResult,
   type NotionConnectorConfig,
   type NotionExportResult,
   type PolishOutputSummary,
@@ -315,7 +317,13 @@ export interface VhIpcClient {
   ): Promise<NotionConnectorConfig>;
   setNotionApiKey(apiKey: string): Promise<NotionConnectorConfig>;
   clearNotionApiKey(): Promise<NotionConnectorConfig>;
+  testNotionConnection(): Promise<NotionConnectionTestResult>;
   exportCaptureToNotion(captureId: string): Promise<NotionExportResult>;
+  listAudioInputDevices(): Promise<AudioInputDevice[]>;
+  setGoogleCalendarToken(token: string): Promise<void>;
+  clearGoogleCalendarToken(): Promise<void>;
+  setOutlookCalendarToken(token: string): Promise<void>;
+  clearOutlookCalendarToken(): Promise<void>;
 }
 
 function isTauriRuntime(): boolean {
@@ -759,8 +767,18 @@ function createTauriIpcClient(): VhIpcClient {
       call<NotionConnectorConfig>("set_notion_api_key", { apiKey }),
     clearNotionApiKey: () =>
       call<NotionConnectorConfig>("clear_notion_api_key"),
+    testNotionConnection: () =>
+      call<NotionConnectionTestResult>("test_notion_connection"),
     exportCaptureToNotion: (captureId) =>
       call<NotionExportResult>("export_capture_to_notion", { captureId }),
+    listAudioInputDevices: () =>
+      call<AudioInputDevice[]>("list_audio_input_devices"),
+    setGoogleCalendarToken: (token) =>
+      call<void>("set_google_calendar_token", { token }),
+    clearGoogleCalendarToken: () => call<void>("clear_google_calendar_token"),
+    setOutlookCalendarToken: (token) =>
+      call<void>("set_outlook_calendar_token", { token }),
+    clearOutlookCalendarToken: () => call<void>("clear_outlook_calendar_token"),
   };
 }
 
@@ -845,6 +863,8 @@ function normalizeTag(raw: string): string | null {
 
 function defaultLabelForProvider(provider: CalendarProviderKind): string {
   if (provider === "maton_google") return "Maton AI · Google Calendar";
+  if (provider === "google_calendar") return "Google Calendar";
+  if (provider === "outlook_calendar") return "Outlook Calendar";
   if (provider === "ics_file") return "Local .ics schedule";
   return "ICS feed";
 }
@@ -1241,13 +1261,38 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
     autoMeetingMonitor: false,
     autoStartOnRuleMatch: false,
     copyDictationToClipboard: false,
+    preferredMicDeviceId: null,
   };
   let mockNotionConfig: NotionConnectorConfig = {
     parentKind: "page",
     parentId: "",
     apiBaseUrl: null,
     hasApiKey: false,
+    titleProperty: "Name",
+    includeTranscript: true,
   };
+  let googleCalendarTokenSecret: string | null = null;
+  let outlookCalendarTokenSecret: string | null = null;
+  const mockInputDevices: AudioInputDevice[] = [
+    {
+      id: "default",
+      name: "System Default",
+      description: "Follows active desktop microphone",
+      isDefault: true,
+    },
+    {
+      id: "alsa_input.usb-Shure_MV7-00.mono-fallback",
+      name: "Shure MV7 USB Microphone",
+      description: "USB Audio · Mono 48 kHz",
+      isDefault: false,
+    },
+    {
+      id: "alsa_input.pci-0000_00_1f.3.analog-stereo",
+      name: "Built-in Laptop Array Mic",
+      description: "PipeWire Analog Stereo",
+      isDefault: false,
+    },
+  ];
   const blockEditBursts = new Map<
     string,
     {
@@ -3216,7 +3261,13 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       const rawEndpoint =
         input.provider === "maton_google"
           ? input.endpointOrPath?.trim() || DEFAULT_MATON_ENDPOINT
-          : (input.endpointOrPath ?? "").trim();
+          : input.provider === "google_calendar"
+            ? input.endpointOrPath?.trim() ||
+              "https://www.googleapis.com/calendar/v3/calendars/primary/events"
+            : input.provider === "outlook_calendar"
+              ? input.endpointOrPath?.trim() ||
+                "https://graph.microsoft.com/v1.0/me/calendarview"
+              : (input.endpointOrPath ?? "").trim();
       const endpointOrPath =
         input.provider === "ics_url"
           ? normalizeCalendarEndpointUrl(rawEndpoint)
@@ -3228,11 +3279,15 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
         input.label?.trim() || defaultLabelForProvider(input.provider);
       const enabled = input.enabled ?? true;
 
+      const isSingletonProvider =
+        input.provider === "maton_google" ||
+        input.provider === "google_calendar" ||
+        input.provider === "outlook_calendar";
       const existing = calendarSources.find(
         (s) =>
           s.workspaceId === input.workspaceId &&
-          (input.provider === "maton_google"
-            ? s.provider === "maton_google"
+          (isSingletonProvider
+            ? s.provider === input.provider
             : s.provider === input.provider &&
               s.endpointOrPath === endpointOrPath)
       );
@@ -5063,6 +5118,14 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
           input.apiBaseUrl !== undefined
             ? input.apiBaseUrl.trim() || null
             : mockNotionConfig.apiBaseUrl,
+        titleProperty:
+          input.titleProperty !== undefined
+            ? input.titleProperty.trim() || "Name"
+            : mockNotionConfig.titleProperty ?? "Name",
+        includeTranscript:
+          input.includeTranscript !== undefined
+            ? input.includeTranscript
+            : mockNotionConfig.includeTranscript ?? true,
       };
       return structuredClone(mockNotionConfig);
     },
@@ -5074,6 +5137,40 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
     clearNotionApiKey: async () => {
       mockNotionConfig = { ...mockNotionConfig, hasApiKey: false };
       return structuredClone(mockNotionConfig);
+    },
+    testNotionConnection: async () => {
+      if (!mockNotionConfig.hasApiKey) {
+        return {
+          ok: false,
+          botName: null,
+          targetTitle: null,
+          targetKind: mockNotionConfig.parentKind,
+          message: "Notion API token is not configured.",
+        };
+      }
+      if (!mockNotionConfig.parentId) {
+        return {
+          ok: true,
+          botName: "Voice Harness Integration",
+          targetTitle: null,
+          targetKind: mockNotionConfig.parentKind,
+          message: "Token valid (Voice Harness Integration), set a target Page/Database ID.",
+        };
+      }
+      return {
+        ok: true,
+        botName: "Voice Harness Integration",
+        targetTitle:
+          mockNotionConfig.parentKind === "database"
+            ? "Meetings Database"
+            : "Voice Harness Inbox",
+        targetKind: mockNotionConfig.parentKind,
+        message: `Connected to ${
+          mockNotionConfig.parentKind === "database"
+            ? "Meetings Database"
+            : "Voice Harness Inbox"
+        } via Voice Harness Integration.`,
+      };
     },
     exportCaptureToNotion: async (captureId) => {
       const cap = captures.find((c) => c.id === captureId);
@@ -5088,6 +5185,21 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
         title: cap.title,
         blocksSent: Math.max(3, cap.blocks.length + 2),
       };
+    },
+    listAudioInputDevices: async () => structuredClone(mockInputDevices),
+    setGoogleCalendarToken: async (token) => {
+      if (!token.trim()) throw new Error("Google Calendar token cannot be empty");
+      googleCalendarTokenSecret = token.trim();
+    },
+    clearGoogleCalendarToken: async () => {
+      googleCalendarTokenSecret = null;
+    },
+    setOutlookCalendarToken: async (token) => {
+      if (!token.trim()) throw new Error("Outlook Calendar token cannot be empty");
+      outlookCalendarTokenSecret = token.trim();
+    },
+    clearOutlookCalendarToken: async () => {
+      outlookCalendarTokenSecret = null;
     },
   };
 
@@ -5333,6 +5445,8 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
         ),
         sources: structuredClone(wsSources),
         hasMatonApiKey: Boolean(matonApiKeySecret),
+        hasGoogleCalendarToken: Boolean(googleCalendarTokenSecret),
+        hasOutlookCalendarToken: Boolean(outlookCalendarTokenSecret),
         syncState: "offlineCached",
         statusNotice:
           existingCache.length > 0
@@ -5355,6 +5469,8 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
         ),
         sources: structuredClone(wsSources),
         hasMatonApiKey: Boolean(matonApiKeySecret),
+        hasGoogleCalendarToken: Boolean(googleCalendarTokenSecret),
+        hasOutlookCalendarToken: Boolean(outlookCalendarTokenSecret),
         syncState: existingCache.length > 0 ? "cached" : "unconfigured",
         statusNotice: null,
         lastSyncedAt: null,
@@ -5363,7 +5479,9 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
 
     let missingKeyNotice: string | null = null;
     let didSync = false;
-    const nowIso = "2026-12-15T16:00:00Z";
+    const nowIso = new Date().toISOString();
+    const todayDate = nowIso.slice(0, 10);
+    const tomorrowDate = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
     const nextEvents: UpcomingCalendarEvent[] = [];
 
     for (const src of enabledSources) {
@@ -5393,12 +5511,12 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
             title: item.title,
             startsAt:
               item.dayGroup === "Today"
-                ? `2026-12-15T18:0${idx}:00Z`
-                : `2026-12-16T09:0${idx}:00Z`,
+                ? `${todayDate}T18:0${idx}:00Z`
+                : `${tomorrowDate}T09:0${idx}:00Z`,
             endsAt:
               item.dayGroup === "Today"
-                ? `2026-12-15T18:4${idx}:00Z`
-                : `2026-12-16T09:4${idx}:00Z`,
+                ? `${todayDate}T18:4${idx}:00Z`
+                : `${tomorrowDate}T09:4${idx}:00Z`,
             dayGroup: item.dayGroup,
             timeLabel: item.timeLabel,
             attendees: [],
@@ -5406,6 +5524,56 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
             suggestedArea: "Meetings",
             suggestedSubArea: item.suggestedSubArea ?? "Work",
           });
+        });
+      } else if (src.provider === "google_calendar") {
+        if (!googleCalendarTokenSecret) {
+          missingKeyNotice = "Google Calendar token not set · showing cached schedule";
+          continue;
+        }
+        if (forceRefresh || !src.lastSyncedAt) {
+          src.lastSyncedAt = nowIso;
+          didSync = true;
+        }
+        nextEvents.push({
+          id: `calevt-${src.id}-gcal-sync`,
+          sourceId: src.id,
+          sourceProvider: src.provider,
+          sourceLabel: src.label,
+          externalId: "gcal-sync-1",
+          title: "Google Meet · Architecture Sync",
+          startsAt: `${todayDate}T15:00:00Z`,
+          endsAt: `${todayDate}T15:45:00Z`,
+          dayGroup: "Today",
+          timeLabel: "15:00",
+          attendees: ["Lea Weber <lea@example.com>", "Jonas Klein <jonas@example.com>"],
+          locationOrUrl: "https://meet.google.com/abc-defg-hij",
+          suggestedArea: "Meetings",
+          suggestedSubArea: "Work",
+        });
+      } else if (src.provider === "outlook_calendar") {
+        if (!outlookCalendarTokenSecret) {
+          missingKeyNotice = "Outlook Calendar token not set · showing cached schedule";
+          continue;
+        }
+        if (forceRefresh || !src.lastSyncedAt) {
+          src.lastSyncedAt = nowIso;
+          didSync = true;
+        }
+        nextEvents.push({
+          id: `calevt-${src.id}-outlook-sync`,
+          sourceId: src.id,
+          sourceProvider: src.provider,
+          sourceLabel: src.label,
+          externalId: "outlook-sync-1",
+          title: "Teams · Client Quarterly Review",
+          startsAt: `${tomorrowDate}T11:00:00Z`,
+          endsAt: `${tomorrowDate}T11:45:00Z`,
+          dayGroup: "Tomorrow",
+          timeLabel: "11:00",
+          attendees: ["Dr. Hannah Berg <hannah@client.de>"],
+          locationOrUrl: "https://teams.microsoft.com/l/meetup-join/example",
+          suggestedArea: "Meetings",
+          suggestedSubArea: "Work",
         });
       } else {
         if (forceRefresh || !src.lastSyncedAt) {
@@ -5427,12 +5595,12 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
               title: item.title,
               startsAt:
                 item.dayGroup === "Today"
-                  ? `2026-12-15T19:0${idx}:00Z`
-                  : `2026-12-16T09:3${idx}:00Z`,
+                  ? `${todayDate}T19:0${idx}:00Z`
+                  : `${tomorrowDate}T09:3${idx}:00Z`,
               endsAt:
                 item.dayGroup === "Today"
-                  ? `2026-12-15T19:3${idx}:00Z`
-                  : `2026-12-16T10:1${idx}:00Z`,
+                  ? `${todayDate}T19:3${idx}:00Z`
+                  : `${tomorrowDate}T10:1${idx}:00Z`,
               dayGroup: item.dayGroup,
               timeLabel: item.timeLabel,
               attendees: [],
@@ -5457,6 +5625,8 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
         calendarSources.filter((s) => s.workspaceId === workspaceId)
       ),
       hasMatonApiKey: Boolean(matonApiKeySecret),
+      hasGoogleCalendarToken: Boolean(googleCalendarTokenSecret),
+      hasOutlookCalendarToken: Boolean(outlookCalendarTokenSecret),
       syncState: missingKeyNotice
         ? "offlineCached"
         : didSync

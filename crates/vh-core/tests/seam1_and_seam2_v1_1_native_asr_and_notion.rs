@@ -257,6 +257,8 @@ async fn notion_connector_exports_summary_tasks_and_transcript_blocks() {
                 "https://www.notion.so/Inbox-0123456789abcdef0123456789abcdef?pvs=4".into(),
             ),
             api_base_url: Some(format!("http://{addr}/v1")),
+            title_property: None,
+            include_transcript: None,
         })
         .unwrap();
     assert!(cfg.has_api_key);

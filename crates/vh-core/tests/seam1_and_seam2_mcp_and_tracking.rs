@@ -974,10 +974,15 @@ fn capture_workbench_prefs_persist_across_reopen() {
                 auto_meeting_monitor: true,
                 auto_start_on_rule_match: false,
                 copy_dictation_to_clipboard: true,
+                preferred_mic_device_id: Some("alsa_input.usb-Shure_MV7-00.mono-fallback".into()),
             })
             .unwrap();
         assert!(updated.auto_meeting_monitor);
         assert!(updated.copy_dictation_to_clipboard);
+        assert_eq!(
+            updated.preferred_mic_device_id.as_deref(),
+            Some("alsa_input.usb-Shure_MV7-00.mono-fallback")
+        );
     }
 
     let reopened = VhService::open(&db_path, &cfg_dir).unwrap();
@@ -985,6 +990,10 @@ fn capture_workbench_prefs_persist_across_reopen() {
     assert!(loaded.auto_meeting_monitor);
     assert!(!loaded.auto_start_on_rule_match);
     assert!(loaded.copy_dictation_to_clipboard);
+    assert_eq!(
+        loaded.preferred_mic_device_id.as_deref(),
+        Some("alsa_input.usb-Shure_MV7-00.mono-fallback")
+    );
 }
 
 #[tokio::test]

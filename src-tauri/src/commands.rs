@@ -14,7 +14,13 @@ use vh_core::context::{
 };
 use vh_core::export::{ExportedCaptureFiles, WorkspaceExportReport};
 use vh_core::http_range::BackgroundMediaServer;
+use vh_core::hub::{
+    ClientRecapDraft, CommitmentItem, PersonHubSummary, PrivateNoteRecord, ProjectHubSummary,
+    UpsertCommitmentInput, UpsertPersonInput, UpsertProjectInput, WorkspaceHubSnapshot,
+};
+use vh_core::listener::{CallDetectionProposal, ListenerConfig};
 use vh_core::llm::{ConfigureLlmProviderInput, LlmProviderStatus, LlmSettingsSnapshot};
+use vh_core::local_llm::{LocalLlmConfig, LocalLlmStatusSnapshot, PseudonymizeResult};
 use vh_core::mcp::McpConnectorStatus;
 use vh_core::media::{IngestMediaRequest, IngestMediaResult, MediaProbeResult};
 use vh_core::memory::{
@@ -1299,3 +1305,222 @@ pub fn clear_outlook_calendar_token(state: State<'_, AppState>) -> Result<(), St
         .clear_outlook_calendar_token()
         .map_err(map_err)
 }
+
+// ============================================================================
+// v1.4 / v1.5 — Unified Hub, Commitments, Daily Scrub, Private Notes, Recap
+// ============================================================================
+
+#[tauri::command]
+pub fn get_workspace_hub(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<WorkspaceHubSnapshot, String> {
+    state
+        .service
+        .get_workspace_hub(&workspace_id, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn upsert_person(
+    state: State<'_, AppState>,
+    input: UpsertPersonInput,
+) -> Result<PersonHubSummary, String> {
+    state
+        .service
+        .upsert_person(input, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn upsert_project(
+    state: State<'_, AppState>,
+    input: UpsertProjectInput,
+) -> Result<ProjectHubSummary, String> {
+    state
+        .service
+        .upsert_project(input, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn link_capture_to_project(
+    state: State<'_, AppState>,
+    capture_id: String,
+    project_id: String,
+) -> Result<(), String> {
+    state
+        .service
+        .link_capture_to_project(&capture_id, &project_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn upsert_commitment(
+    state: State<'_, AppState>,
+    input: UpsertCommitmentInput,
+) -> Result<CommitmentItem, String> {
+    state
+        .service
+        .upsert_commitment(input, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn update_commitment_status(
+    state: State<'_, AppState>,
+    commitment_id: String,
+    status: String,
+    new_deadline_at: Option<String>,
+) -> Result<CommitmentItem, String> {
+    state
+        .service
+        .update_commitment_status(&commitment_id, &status, new_deadline_at, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn list_commitments(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<Vec<CommitmentItem>, String> {
+    state
+        .service
+        .list_commitments(&workspace_id, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn extract_commitments_locally_for_capture(
+    state: State<'_, AppState>,
+    capture_id: String,
+) -> Result<Vec<CommitmentItem>, String> {
+    state
+        .service
+        .extract_commitments_locally_for_capture(&capture_id, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn get_private_note(
+    state: State<'_, AppState>,
+    capture_id: String,
+) -> Result<PrivateNoteRecord, String> {
+    state
+        .service
+        .get_private_note(&capture_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn upsert_private_note(
+    state: State<'_, AppState>,
+    capture_id: String,
+    content_md: String,
+) -> Result<PrivateNoteRecord, String> {
+    state
+        .service
+        .upsert_private_note(&capture_id, &content_md, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn generate_client_recap(
+    state: State<'_, AppState>,
+    capture_id: String,
+) -> Result<ClientRecapDraft, String> {
+    state
+        .service
+        .generate_client_recap(&capture_id, Utc::now())
+        .map_err(map_err)
+}
+
+// ============================================================================
+// Always-On Call Listener & Native Desktop Notifications
+// ============================================================================
+
+#[tauri::command]
+pub fn get_listener_config(state: State<'_, AppState>) -> Result<ListenerConfig, String> {
+    state.service.get_listener_config().map_err(map_err)
+}
+
+#[tauri::command]
+pub fn update_listener_config(
+    state: State<'_, AppState>,
+    config: ListenerConfig,
+) -> Result<ListenerConfig, String> {
+    state
+        .service
+        .update_listener_config(config)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn poll_call_listener(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<Option<CallDetectionProposal>, String> {
+    state
+        .service
+        .poll_call_listener(&workspace_id, Utc::now())
+        .await
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn send_desktop_notification(title: String, body: String) -> Result<bool, String> {
+    #[cfg(target_os = "linux")]
+    {
+        let status = std::process::Command::new("notify-send")
+            .args([
+                "--app-name=Voice Harness",
+                "--expire-time=6000",
+                &title,
+                &body,
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        Ok(status.is_ok())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (title, body);
+        Ok(false)
+    }
+}
+
+// ============================================================================
+// On-Device Local Polishing LLM (`llama-server`) & PII Pseudonymizer
+// ============================================================================
+
+#[tauri::command]
+pub fn get_local_llm_status(state: State<'_, AppState>) -> Result<LocalLlmStatusSnapshot, String> {
+    state.service.get_local_llm_status().map_err(map_err)
+}
+
+#[tauri::command]
+pub fn update_local_llm_config(
+    state: State<'_, AppState>,
+    config: LocalLlmConfig,
+) -> Result<LocalLlmStatusSnapshot, String> {
+    state
+        .service
+        .update_local_llm_config(config)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn pseudonymize_capture_for_handoff(
+    state: State<'_, AppState>,
+    capture_id: String,
+    known_names: Option<Vec<String>>,
+) -> Result<PseudonymizeResult, String> {
+    let names = known_names.unwrap_or_default();
+    state
+        .service
+        .pseudonymize_capture_for_handoff(&capture_id, &names, Utc::now())
+        .map_err(map_err)
+}
+

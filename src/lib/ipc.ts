@@ -87,10 +87,27 @@ import {
   type UpsertCalendarSourceInput,
   type UpsertHarnessVocabInput,
   type UpsertSourceRuleInput,
+  type CallDetectionProposal,
+  type ClientRecapDraft,
+  type CommitmentItem,
+  type CuratedLocalLlmModel,
+  type DailyScrubRecapItem,
+  type ListenerConfig,
+  type LocalLlmConfig,
+  type LocalLlmStatusSnapshot,
+  type PersonHubSummary,
+  type PreCallBrief,
+  type PrivateNoteRecord,
+  type ProjectHubSummary,
+  type PseudonymizeResult,
+  type UpsertCommitmentInput,
+  type UpsertPersonInput,
+  type UpsertProjectInput,
   type WordAnchor,
   type WorkbenchBootstrap,
   type WorkspaceContextSource,
   type WorkspaceExportReport,
+  type WorkspaceHubSnapshot,
   type WorkspaceSummary,
   type WorkspaceTrackingSnapshot,
 } from "../types";
@@ -324,6 +341,36 @@ export interface VhIpcClient {
   clearGoogleCalendarToken(): Promise<void>;
   setOutlookCalendarToken(token: string): Promise<void>;
   clearOutlookCalendarToken(): Promise<void>;
+  getWorkspaceHub(workspaceId: string): Promise<WorkspaceHubSnapshot>;
+  upsertPerson(input: UpsertPersonInput): Promise<PersonHubSummary>;
+  upsertProject(input: UpsertProjectInput): Promise<ProjectHubSummary>;
+  linkCaptureToProject(captureId: string, projectId: string): Promise<void>;
+  upsertCommitment(input: UpsertCommitmentInput): Promise<CommitmentItem>;
+  updateCommitmentStatus(
+    commitmentId: string,
+    status: string,
+    newDeadlineAt?: string | null
+  ): Promise<CommitmentItem>;
+  listCommitments(workspaceId: string): Promise<CommitmentItem[]>;
+  extractCommitmentsLocallyForCapture(
+    captureId: string
+  ): Promise<CommitmentItem[]>;
+  getPrivateNote(captureId: string): Promise<PrivateNoteRecord>;
+  upsertPrivateNote(
+    captureId: string,
+    contentMd: string
+  ): Promise<PrivateNoteRecord>;
+  generateClientRecap(captureId: string): Promise<ClientRecapDraft>;
+  getListenerConfig(): Promise<ListenerConfig>;
+  updateListenerConfig(config: ListenerConfig): Promise<ListenerConfig>;
+  pollCallListener(workspaceId: string): Promise<CallDetectionProposal | null>;
+  sendDesktopNotification(title: string, body: string): Promise<boolean>;
+  getLocalLlmStatus(): Promise<LocalLlmStatusSnapshot>;
+  updateLocalLlmConfig(config: LocalLlmConfig): Promise<LocalLlmStatusSnapshot>;
+  pseudonymizeCaptureForHandoff(
+    captureId: string,
+    knownNames?: string[]
+  ): Promise<PseudonymizeResult>;
 }
 
 function isTauriRuntime(): boolean {
@@ -779,6 +826,47 @@ function createTauriIpcClient(): VhIpcClient {
     setOutlookCalendarToken: (token) =>
       call<void>("set_outlook_calendar_token", { token }),
     clearOutlookCalendarToken: () => call<void>("clear_outlook_calendar_token"),
+    getWorkspaceHub: (workspaceId) =>
+      call<WorkspaceHubSnapshot>("get_workspace_hub", { workspaceId }),
+    upsertPerson: (input) => call<PersonHubSummary>("upsert_person", { input }),
+    upsertProject: (input) => call<ProjectHubSummary>("upsert_project", { input }),
+    linkCaptureToProject: (captureId, projectId) =>
+      call<void>("link_capture_to_project", { captureId, projectId }),
+    upsertCommitment: (input) =>
+      call<CommitmentItem>("upsert_commitment", { input }),
+    updateCommitmentStatus: (commitmentId, status, newDeadlineAt) =>
+      call<CommitmentItem>("update_commitment_status", {
+        commitmentId,
+        status,
+        newDeadlineAt: newDeadlineAt ?? null,
+      }),
+    listCommitments: (workspaceId) =>
+      call<CommitmentItem[]>("list_commitments", { workspaceId }),
+    extractCommitmentsLocallyForCapture: (captureId) =>
+      call<CommitmentItem[]>("extract_commitments_locally_for_capture", {
+        captureId,
+      }),
+    getPrivateNote: (captureId) =>
+      call<PrivateNoteRecord>("get_private_note", { captureId }),
+    upsertPrivateNote: (captureId, contentMd) =>
+      call<PrivateNoteRecord>("upsert_private_note", { captureId, contentMd }),
+    generateClientRecap: (captureId) =>
+      call<ClientRecapDraft>("generate_client_recap", { captureId }),
+    getListenerConfig: () => call<ListenerConfig>("get_listener_config"),
+    updateListenerConfig: (config) =>
+      call<ListenerConfig>("update_listener_config", { config }),
+    pollCallListener: (workspaceId) =>
+      call<CallDetectionProposal | null>("poll_call_listener", { workspaceId }),
+    sendDesktopNotification: (title, body) =>
+      call<boolean>("send_desktop_notification", { title, body }),
+    getLocalLlmStatus: () => call<LocalLlmStatusSnapshot>("get_local_llm_status"),
+    updateLocalLlmConfig: (config) =>
+      call<LocalLlmStatusSnapshot>("update_local_llm_config", { config }),
+    pseudonymizeCaptureForHandoff: (captureId, knownNames) =>
+      call<PseudonymizeResult>("pseudonymize_capture_for_handoff", {
+        captureId,
+        knownNames: knownNames ?? null,
+      }),
   };
 }
 
@@ -1291,6 +1379,170 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       name: "Built-in Laptop Array Mic",
       description: "PipeWire Analog Stereo",
       isDefault: false,
+    },
+  ];
+  const mockCustomProjects = new Map<
+    string,
+    { id: string; workspaceId: string; name: string; description: string; status: string; rollingBrief: string; updatedAt: string }
+  >();
+  const mockCustomPersons = new Map<
+    string,
+    { id: string; workspaceId: string; name: string; email: string | null; roleOrOrg: string; notes: string; firstSeenAt: string; lastSeenAt: string }
+  >();
+  const mockCaptureProjectLinks = new Map<string, Set<string>>();
+  const mockPrivateNotes = new Map<string, PrivateNoteRecord>();
+  let mockCommitments: CommitmentItem[] = [
+    {
+      id: "cmt-seed-1",
+      workspaceId: "ws-engineering",
+      captureId: "cap-standup",
+      captureTitle: "PipeWire Audio Routing Sync",
+      projectId: "prj-auto-pipewire",
+      projectName: "PipeWire Audio",
+      personId: "per-auto-lea-weber",
+      personName: "Lea Weber",
+      direction: "i_owe",
+      text: "Send revised PipeWire routing spec & latency benchmark by Thursday",
+      ownerName: "You",
+      evidenceQuote: "I will send the revised PipeWire routing spec by Thursday.",
+      sourceMs: 42_000,
+      deadlineAt: new Date(Date.now() + 86_400_000).toISOString(),
+      status: "open",
+      timesDeferred: 0,
+      confirmed: true,
+      createdAt: new Date(Date.now() - 86_400_000).toISOString(),
+      updatedAt: new Date(Date.now() - 3_600_000).toISOString(),
+    },
+    {
+      id: "cmt-seed-2",
+      workspaceId: "ws-engineering",
+      captureId: "cap-standup",
+      captureTitle: "PipeWire Audio Routing Sync",
+      projectId: "prj-auto-pipewire",
+      projectName: "PipeWire Audio",
+      personId: "per-auto-lea-weber",
+      personName: "Lea Weber",
+      direction: "they_owe",
+      text: "Share signed DPA & Vulkan QA device checklist",
+      ownerName: "Lea Weber",
+      evidenceQuote: "Lea will share the signed DPA and Vulkan QA checklist.",
+      sourceMs: 95_000,
+      deadlineAt: new Date(Date.now() - 43_200_000).toISOString(),
+      status: "open",
+      timesDeferred: 2,
+      confirmed: true,
+      createdAt: new Date(Date.now() - 259_200_000).toISOString(),
+      updatedAt: new Date(Date.now() - 43_200_000).toISOString(),
+    },
+  ];
+  let mockListenerConfig: ListenerConfig = {
+    mode: "notify",
+    monitorMicStreams: true,
+    monitorCameraV4l2: true,
+    minCaptureSeconds: 30,
+    autoRecordCountdownSecs: 5,
+    autoStopCountdownSecs: 9,
+    desktopNotificationsEnabled: true,
+    ignoredApps: ["spotify", "vlc", "mpv", "rhythmbox", "firefox-media"],
+  };
+  let mockLocalLlmConfig: LocalLlmConfig = {
+    enabled: true,
+    selectedModelId: "qwen3.5-9b-q4km",
+    preferGpuVulkan: true,
+    ctxSize: 16384,
+    sidecarBinaryOverride: null,
+    pseudonymizeExternalHandoff: true,
+  };
+  const mockLocalLlmCatalog: CuratedLocalLlmModel[] = [
+    {
+      id: "qwen3.5-4b-q4km",
+      displayName: "Qwen 3.5 4B",
+      tier: "tier1_cpu",
+      role: "chat",
+      quantization: "Q4_K_M",
+      sizeMib: 2850,
+      recommendedRamGb: 8,
+      contextWindow: 262144,
+      germanQualityNote: "Apache 2.0 · DE+EN verified · Ultra-low KV cache for CPU laptops",
+      downloadUrl: "https://huggingface.co/Qwen/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf",
+      filename: "Qwen3.5-4B-Q4_K_M.gguf",
+      installed: false,
+      localPath: null,
+    },
+    {
+      id: "qwen3.5-9b-q4km",
+      displayName: "Qwen 3.5 9B Text-Only",
+      tier: "tier2_igpu_mac",
+      role: "chat",
+      quantization: "Q4_K_M",
+      sizeMib: 5800,
+      recommendedRamGb: 16,
+      contextWindow: 262144,
+      germanQualityNote: "Apache 2.0 · DE+EN verified · Hybrid DeltaNet 5x smaller KV cache",
+      downloadUrl: "https://huggingface.co/Qwen/Qwen3.5-9B-Text-Only-GGUF/resolve/main/Qwen3.5-9B-Text-Only-Q4_K_M.gguf",
+      filename: "Qwen3.5-9B-Text-Only-Q4_K_M.gguf",
+      installed: true,
+      localPath: "~/.local/share/voice-harness/models/llm/Qwen3.5-9B-Text-Only-Q4_K_M.gguf",
+    },
+    {
+      id: "gemma-4-12b-it-q4km",
+      displayName: "Gemma 4 12B Instruct",
+      tier: "tier2_igpu_mac",
+      role: "chat",
+      quantization: "Q4_K_M",
+      sizeMib: 7700,
+      recommendedRamGb: 16,
+      contextWindow: 256000,
+      germanQualityNote: "Apache 2.0 · DE+EN verified · Top German prose fidelity under 10 GB",
+      downloadUrl: "https://huggingface.co/ggml-org/gemma-4-12b-it-GGUF/resolve/main/gemma-4-12b-it-Q4_K_M.gguf",
+      filename: "gemma-4-12b-it-Q4_K_M.gguf",
+      installed: false,
+      localPath: null,
+    },
+    {
+      id: "gemma-4-26b-a4b-it-q4km",
+      displayName: "Gemma 4 26B-A4B MoE",
+      tier: "tier3_gpu",
+      role: "chat",
+      quantization: "Q4_K_M",
+      sizeMib: 15200,
+      recommendedRamGb: 24,
+      contextWindow: 256000,
+      germanQualityNote: "Apache 2.0 · DE+EN verified · Fast sparse MoE throughput",
+      downloadUrl: "https://huggingface.co/ggml-org/gemma-4-26b-a4b-it-GGUF/resolve/main/gemma-4-26b-a4b-it-Q4_K_M.gguf",
+      filename: "gemma-4-26b-a4b-it-Q4_K_M.gguf",
+      installed: false,
+      localPath: null,
+    },
+    {
+      id: "qwen3.8-27b-q4km",
+      displayName: "Qwen 3.8 27B",
+      tier: "tier3_gpu",
+      role: "chat",
+      quantization: "Q4_K_M",
+      sizeMib: 17600,
+      recommendedRamGb: 32,
+      contextWindow: 262144,
+      germanQualityNote: "Apache 2.0 · DE+EN verified · Top German synthesis and commitment tracking",
+      downloadUrl: "https://huggingface.co/Qwen/Qwen3.8-27B-GGUF/resolve/main/Qwen3.8-27B-Q4_K_M.gguf",
+      filename: "Qwen3.8-27B-Q4_K_M.gguf",
+      installed: false,
+      localPath: null,
+    },
+    {
+      id: "qwen3-embedding-0.6b-q8",
+      displayName: "Qwen 3 Embedding 0.6B",
+      tier: "embedding",
+      role: "embedding",
+      quantization: "Q8_0",
+      sizeMib: 640,
+      recommendedRamGb: 8,
+      contextWindow: 32768,
+      germanQualityNote: "Apache 2.0 · DE+EN verified · Multilingual topic clustering & lookup",
+      downloadUrl: "https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF/resolve/main/Qwen3-Embedding-0.6B-Q8_0.gguf",
+      filename: "Qwen3-Embedding-0.6B-Q8_0.gguf",
+      installed: true,
+      localPath: "~/.local/share/voice-harness/models/llm/Qwen3-Embedding-0.6B-Q8_0.gguf",
     },
   ];
   const blockEditBursts = new Map<
@@ -5201,7 +5453,517 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
     clearOutlookCalendarToken: async () => {
       outlookCalendarTokenSecret = null;
     },
+    getWorkspaceHub: async (workspaceId) => buildMockWorkspaceHub(workspaceId),
+    upsertPerson: async (input) => {
+      const name = input.name.trim();
+      if (!name) throw new Error("Person name cannot be empty");
+      const nowIso = new Date().toISOString();
+      const key = `${input.workspaceId}::${name.toLowerCase()}`;
+      const existing = mockCustomPersons.get(key);
+      const id = existing?.id ?? nextId("per");
+      mockCustomPersons.set(key, {
+        id,
+        workspaceId: input.workspaceId,
+        name,
+        email: input.email?.trim() || existing?.email || null,
+        roleOrOrg: input.roleOrOrg?.trim() ?? existing?.roleOrOrg ?? "",
+        notes: input.notes ?? existing?.notes ?? "",
+        firstSeenAt: existing?.firstSeenAt ?? nowIso,
+        lastSeenAt: nowIso,
+      });
+      const hub = buildMockWorkspaceHub(input.workspaceId);
+      const found = hub.persons.find((p) => p.name.toLowerCase() === name.toLowerCase());
+      if (!found) throw new Error("Person not found after upsert");
+      return found;
+    },
+    upsertProject: async (input) => {
+      const name = input.name.trim();
+      if (!name) throw new Error("Project name cannot be empty");
+      const nowIso = new Date().toISOString();
+      const key = `${input.workspaceId}::${name.toLowerCase()}`;
+      const existing = mockCustomProjects.get(key);
+      const id = existing?.id ?? nextId("prj");
+      mockCustomProjects.set(key, {
+        id,
+        workspaceId: input.workspaceId,
+        name,
+        description: input.description?.trim() ?? existing?.description ?? "",
+        status: input.status?.trim() || existing?.status || "active",
+        rollingBrief: input.rollingBrief ?? existing?.rollingBrief ?? "",
+        updatedAt: nowIso,
+      });
+      const hub = buildMockWorkspaceHub(input.workspaceId);
+      const found = hub.projects.find((p) => p.name.toLowerCase() === name.toLowerCase());
+      if (!found) throw new Error("Project not found after upsert");
+      return found;
+    },
+    linkCaptureToProject: async (captureId, projectId) => {
+      const set = mockCaptureProjectLinks.get(captureId) ?? new Set<string>();
+      set.add(projectId);
+      mockCaptureProjectLinks.set(captureId, set);
+    },
+    upsertCommitment: async (input) => {
+      const text = input.text.trim();
+      if (!text) throw new Error("Commitment text cannot be empty");
+      const nowIso = new Date().toISOString();
+      const cap = input.captureId ? captures.find((c) => c.id === input.captureId) : null;
+      const item: CommitmentItem = {
+        id: nextId("cmt"),
+        workspaceId: input.workspaceId,
+        captureId: input.captureId ?? null,
+        captureTitle: cap?.title ?? null,
+        projectId: input.projectId ?? null,
+        projectName: null,
+        personId: input.personId ?? null,
+        personName: null,
+        direction: input.direction ?? "i_owe",
+        text,
+        ownerName: input.ownerName?.trim() || (input.direction === "they_owe" ? "Partner" : "You"),
+        evidenceQuote: input.evidenceQuote?.trim() || text,
+        sourceMs: input.sourceMs ?? 0,
+        deadlineAt: input.deadlineAt ?? (input.dueHint ? new Date(Date.now() + 86_400_000).toISOString() : null),
+        status: "open",
+        timesDeferred: 0,
+        confirmed: true,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      mockCommitments = [item, ...mockCommitments];
+      return structuredClone(item);
+    },
+    updateCommitmentStatus: async (commitmentId, status, newDeadlineAt) => {
+      const idx = mockCommitments.findIndex((c) => c.id === commitmentId);
+      if (idx === -1) throw new Error(`Commitment '${commitmentId}' not found`);
+      const cur = mockCommitments[idx];
+      const isDefer = status === "deferred";
+      const updated: CommitmentItem = {
+        ...cur,
+        status: isDefer ? "open" : status,
+        timesDeferred: isDefer ? cur.timesDeferred + 1 : cur.timesDeferred,
+        deadlineAt: newDeadlineAt !== undefined && newDeadlineAt !== null ? newDeadlineAt : cur.deadlineAt,
+        updatedAt: new Date().toISOString(),
+      };
+      mockCommitments[idx] = updated;
+      return structuredClone(updated);
+    },
+    listCommitments: async (workspaceId) =>
+      structuredClone(mockCommitments.filter((c) => c.workspaceId === workspaceId)),
+    extractCommitmentsLocallyForCapture: async (captureId) => {
+      const cap = captures.find((c) => c.id === captureId);
+      if (!cap) throw new Error(`Capture '${captureId}' not found`);
+      const nowIso = new Date().toISOString();
+      const extracted: CommitmentItem[] = [];
+      for (const blk of cap.blocks) {
+        const lower = blk.text.toLowerCase();
+        if (
+          /(schon erledigt|already done|just merged|hab ich gerade)/i.test(lower)
+        ) {
+          continue;
+        }
+        if (
+          /(ich schicke|i will send|i'll send|follow up|bis donnerstag|by thursday|action item|next step|share)/i.test(
+            lower
+          )
+        ) {
+          const dup = mockCommitments.some(
+            (c) => c.captureId === captureId && c.text.toLowerCase() === blk.text.trim().toLowerCase()
+          );
+          if (!dup) {
+            const spk = cap.speakers.find((s) => s.id === blk.speakerId);
+            const item: CommitmentItem = {
+              id: nextId("cmt"),
+              workspaceId: cap.workspaceId,
+              captureId: cap.id,
+              captureTitle: cap.title,
+              projectId: null,
+              projectName: cap.folder ?? null,
+              personId: null,
+              personName: spk && !spk.isSelf ? spk.name : null,
+              direction: spk?.isSelf === false ? "they_owe" : "i_owe",
+              text: blk.text.trim(),
+              ownerName: spk?.name ?? "You",
+              evidenceQuote: blk.text.trim(),
+              sourceMs: blk.startMs,
+              deadlineAt: new Date(Date.now() + 2 * 86_400_000).toISOString(),
+              status: "open",
+              timesDeferred: 0,
+              confirmed: true,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            };
+            mockCommitments = [item, ...mockCommitments];
+            extracted.push(item);
+          }
+        }
+      }
+      return structuredClone(
+        mockCommitments.filter((c) => c.captureId === captureId)
+      );
+    },
+    getPrivateNote: async (captureId) =>
+      structuredClone(
+        mockPrivateNotes.get(captureId) ?? {
+          captureId,
+          contentMd: "",
+          updatedAt: null,
+        }
+      ),
+    upsertPrivateNote: async (captureId, contentMd) => {
+      const rec: PrivateNoteRecord = {
+        captureId,
+        contentMd,
+        updatedAt: new Date().toISOString(),
+      };
+      mockPrivateNotes.set(captureId, rec);
+      return structuredClone(rec);
+    },
+    generateClientRecap: async (captureId) => {
+      const cap = captures.find((c) => c.id === captureId);
+      if (!cap) throw new Error(`Capture '${captureId}' not found`);
+      // HARD FIREWALL: never reads `mockPrivateNotes` and never dumps raw transcript
+      const openCmts = mockCommitments.filter(
+        (c) => c.captureId === captureId && c.status === "open"
+      );
+      const dateShort = cap.recordedAt.slice(0, 10);
+      const attendees = cap.speakers
+        .map((s) => s.name.trim())
+        .filter((n) => n && !/^speaker\s/i.test(n));
+      const summary =
+        cap.polishOutputs[0]?.summary ||
+        cap.polishOutputs[0]?.contentMd ||
+        cap.blocks
+          .slice(0, 2)
+          .map((b) => b.text.trim())
+          .join(" ") ||
+        "Thank you for the conversation today.";
+      const lines = [
+        `# ${cap.title}`,
+        `Date: ${dateShort}`,
+        attendees.length > 0 ? `Participants: ${attendees.join(", ")}` : "",
+        "",
+        "## Summary",
+        summary,
+        "",
+        "## Agreed Next Steps",
+        ...(openCmts.length > 0
+          ? openCmts.map(
+              (c) =>
+                `- **${c.ownerName || "Team"}**: ${c.text}${
+                  c.deadlineAt ? ` (by ${c.deadlineAt.slice(0, 10)})` : ""
+                }`
+            )
+          : cap.tasks.length > 0
+            ? cap.tasks.map((t) => `- [${t.done ? "x" : " "}] ${t.text}`)
+            : ["- No open follow-up items recorded."]),
+      ].filter((line, idx, arr) => !(line === "" && arr[idx - 1] === ""));
+      return {
+        captureId: cap.id,
+        subject: `Recap: ${cap.title} (${dateShort})`,
+        bodyMd: lines.join("\n"),
+        excludedPrivateNotes: true,
+        includedCommitmentsCount: openCmts.length,
+      };
+    },
+    getListenerConfig: async () => structuredClone(mockListenerConfig),
+    updateListenerConfig: async (config) => {
+      mockListenerConfig = structuredClone(config);
+      return structuredClone(mockListenerConfig);
+    },
+    pollCallListener: async () => null,
+    sendDesktopNotification: async () => true,
+    getLocalLlmStatus: async () => ({
+      config: structuredClone(mockLocalLlmConfig),
+      sidecarInstalled: true,
+      sidecarPath: "~/.local/share/voice-harness/llm-runtime/llama-server",
+      sidecarRunning: false,
+      sidecarEndpoint: null,
+      detectedExternalServers: [],
+      recommendedModelId: "qwen3.5-9b-q4km",
+      models: structuredClone(mockLocalLlmCatalog),
+    }),
+    updateLocalLlmConfig: async (config) => {
+      mockLocalLlmConfig = structuredClone(config);
+      return {
+        config: structuredClone(mockLocalLlmConfig),
+        sidecarInstalled: true,
+        sidecarPath: "~/.local/share/voice-harness/llm-runtime/llama-server",
+        sidecarRunning: false,
+        sidecarEndpoint: null,
+        detectedExternalServers: [],
+        recommendedModelId: "qwen3.5-9b-q4km",
+        models: structuredClone(mockLocalLlmCatalog),
+      };
+    },
+    pseudonymizeCaptureForHandoff: async (captureId, knownNames) => {
+      const cap = captures.find((c) => c.id === captureId);
+      if (!cap) throw new Error(`Capture '${captureId}' not found`);
+      const replacements: Array<[string, string]> = [];
+      let text = [
+        `# ${cap.title}`,
+        ...cap.blocks.map((b) => {
+          const spk = cap.speakers.find((s) => s.id === b.speakerId);
+          return `[${formatDurationMs(b.startMs)}] ${spk?.name ?? "Speaker"}: ${b.text}`;
+        }),
+      ].join("\n");
+      let emailIdx = 0;
+      text = text.replace(/\b[\w.+-]+@[\w-]+\.[\w.-]+\b/g, (m) => {
+        emailIdx += 1;
+        const ph = `[EMAIL_${emailIdx}]`;
+        replacements.push([ph, m]);
+        return ph;
+      });
+      const people = [
+        ...cap.speakers.filter((s) => !s.isSelf).map((s) => s.name),
+        ...(knownNames ?? []),
+      ].filter((n) => n && !/^speaker\s/i.test(n));
+      let personIdx = 0;
+      for (const name of new Set(people)) {
+        const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const re = new RegExp(`\\b${escaped}\\b`, "gi");
+        if (re.test(text)) {
+          personIdx += 1;
+          const ph = `[PERSON_${personIdx}]`;
+          replacements.push([ph, name]);
+          text = text.replace(re, ph);
+        }
+      }
+      return { sanitizedText: text, replacements };
+    },
   };
+
+  function buildMockWorkspaceHub(workspaceId: string): WorkspaceHubSnapshot {
+    const wsCaptures = captures.filter((c) => c.workspaceId === workspaceId);
+    const wsCommitments = mockCommitments.filter((c) => c.workspaceId === workspaceId);
+    const nowMs = Date.now();
+    const endOfTodayMs = nowMs + 86_400_000;
+
+    // 1. Hydrate Persons from speakers + custom persons
+    const personMap = new Map<string, PersonHubSummary>();
+    for (const custom of mockCustomPersons.values()) {
+      if (custom.workspaceId !== workspaceId) continue;
+      personMap.set(custom.name.toLowerCase(), {
+        id: custom.id,
+        workspaceId,
+        name: custom.name,
+        email: custom.email,
+        roleOrOrg: custom.roleOrOrg,
+        notes: custom.notes,
+        firstSeenAt: custom.firstSeenAt,
+        lastSeenAt: custom.lastSeenAt,
+        meetingCount: 0,
+        totalMeetingMs: 0,
+        openIOweCount: 0,
+        openTheyOweCount: 0,
+        deferredCount: 0,
+        captureIds: [],
+      });
+    }
+    for (const cap of wsCaptures) {
+      for (const spk of cap.speakers) {
+        if (spk.isSelf || !spk.name.trim() || /^speaker\s/i.test(spk.name)) continue;
+        const key = spk.name.trim().toLowerCase();
+        const existing = personMap.get(key) ?? {
+          id: `per-auto-${key.replace(/[^a-z0-9]+/g, "-")}`,
+          workspaceId,
+          name: spk.name.trim(),
+          email: null,
+          roleOrOrg: "",
+          notes: "",
+          firstSeenAt: cap.recordedAt,
+          lastSeenAt: cap.recordedAt,
+          meetingCount: 0,
+          totalMeetingMs: 0,
+          openIOweCount: 0,
+          openTheyOweCount: 0,
+          deferredCount: 0,
+          captureIds: [],
+        };
+        if (!existing.captureIds.includes(cap.id)) {
+          existing.captureIds.push(cap.id);
+          existing.meetingCount += 1;
+          existing.totalMeetingMs += cap.durationMs;
+        }
+        if (cap.recordedAt > existing.lastSeenAt) existing.lastSeenAt = cap.recordedAt;
+        personMap.set(key, existing);
+      }
+    }
+    for (const p of personMap.values()) {
+      const capSet = new Set(p.captureIds);
+      for (const c of wsCommitments) {
+        const matches =
+          c.personId === p.id ||
+          c.personName?.toLowerCase() === p.name.toLowerCase() ||
+          (c.captureId !== null && capSet.has(c.captureId));
+        if (!matches) continue;
+        if (c.status === "open") {
+          if (c.direction === "i_owe") p.openIOweCount += 1;
+          else if (c.direction === "they_owe") p.openTheyOweCount += 1;
+        }
+        if (c.timesDeferred > 0) p.deferredCount += c.timesDeferred;
+      }
+    }
+    const persons = Array.from(personMap.values()).sort(
+      (a, b) => b.totalMeetingMs - a.totalMeetingMs || a.name.localeCompare(b.name)
+    );
+
+    // 2. Hydrate Projects from folders + custom projects
+    const projMap = new Map<string, ProjectHubSummary>();
+    for (const custom of mockCustomProjects.values()) {
+      if (custom.workspaceId !== workspaceId) continue;
+      projMap.set(custom.name.toLowerCase(), {
+        id: custom.id,
+        workspaceId,
+        name: custom.name,
+        description: custom.description,
+        status: custom.status,
+        rollingBrief: custom.rollingBrief,
+        updatedAt: custom.updatedAt,
+        meetingCount: 0,
+        totalMeetingMs: 0,
+        openIOweCount: 0,
+        openTheyOweCount: 0,
+        overdueCount: 0,
+        deferredTotal: 0,
+        recurringTopics: [],
+        asyncCandidateNotice: null,
+        captureIds: [],
+        personNames: [],
+      });
+    }
+    for (const cap of wsCaptures) {
+      const projName = (cap.folder || cap.subArea || "").trim();
+      if (!projName || /^(work|professional|private|unsorted|general)$/i.test(projName)) {
+        continue;
+      }
+      const key = projName.toLowerCase();
+      const existing = projMap.get(key) ?? {
+        id: `prj-auto-${key.replace(/[^a-z0-9]+/g, "-")}`,
+        workspaceId,
+        name: projName,
+        description: "",
+        status: "active",
+        rollingBrief: cap.polishOutputs[0]?.summary ?? "",
+        updatedAt: cap.recordedAt,
+        meetingCount: 0,
+        totalMeetingMs: 0,
+        openIOweCount: 0,
+        openTheyOweCount: 0,
+        overdueCount: 0,
+        deferredTotal: 0,
+        recurringTopics: [],
+        asyncCandidateNotice: null,
+        captureIds: [],
+        personNames: [],
+      };
+      if (!existing.captureIds.includes(cap.id)) {
+        existing.captureIds.push(cap.id);
+        existing.meetingCount += 1;
+        existing.totalMeetingMs += cap.durationMs;
+      }
+      for (const t of cap.tags) {
+        if (!existing.recurringTopics.includes(t)) existing.recurringTopics.push(t);
+      }
+      for (const s of cap.speakers) {
+        if (!s.isSelf && s.name && !existing.personNames.includes(s.name)) {
+          existing.personNames.push(s.name);
+        }
+      }
+      projMap.set(key, existing);
+    }
+    for (const prj of projMap.values()) {
+      const capSet = new Set(prj.captureIds);
+      for (const c of wsCommitments) {
+        const matches =
+          c.projectId === prj.id ||
+          c.projectName?.toLowerCase() === prj.name.toLowerCase() ||
+          (c.captureId !== null && capSet.has(c.captureId));
+        if (!matches) continue;
+        if (c.status === "open") {
+          if (c.direction === "i_owe") prj.openIOweCount += 1;
+          else if (c.direction === "they_owe") prj.openTheyOweCount += 1;
+          if (c.deadlineAt && Date.parse(c.deadlineAt) < nowMs) prj.overdueCount += 1;
+        }
+        prj.deferredTotal += c.timesDeferred;
+      }
+    }
+    const projects = Array.from(projMap.values()).sort(
+      (a, b) => b.totalMeetingMs - a.totalMeetingMs || a.name.localeCompare(b.name)
+    );
+
+    // 3. Build Daily Scrub + Pre-Call Briefs (silence-over-filler)
+    const dueTodayOrOverdue = wsCommitments.filter(
+      (c) => c.status === "open" && (!c.deadlineAt || Date.parse(c.deadlineAt) <= endOfTodayMs)
+    );
+    const recentlyDeferred = wsCommitments.filter(
+      (c) => c.status === "open" && c.timesDeferred > 0
+    );
+    const yesterdayRecaps: DailyScrubRecapItem[] = wsCaptures.slice(0, 4).map((cap) => ({
+      captureId: cap.id,
+      title: cap.title,
+      recordedAt: cap.recordedAt,
+      durationMs: cap.durationMs,
+      openCommitmentCount: wsCommitments.filter(
+        (c) => c.captureId === cap.id && c.status === "open"
+      ).length,
+      summaryExcerpt:
+        cap.polishOutputs[0]?.summary ||
+        cap.blocks[0]?.text.slice(0, 140) ||
+        "Recorded locally.",
+    }));
+
+    const wsCalendarEvents = calendarCacheByWorkspace.get(workspaceId) ?? [];
+    const preCallBriefs: PreCallBrief[] = [];
+    for (const ev of wsCalendarEvents.slice(0, 4)) {
+      const matchedPerson = persons.find((p) =>
+        ev.attendees.some((a) => a.toLowerCase().includes(p.name.toLowerCase().split(" ")[0] ?? ""))
+      );
+      const lastCapId = matchedPerson?.captureIds[0] ?? wsCaptures[0]?.id ?? null;
+      const lastCap = lastCapId ? wsCaptures.find((c) => c.id === lastCapId) : null;
+      const iOweItems = wsCommitments.filter(
+        (c) =>
+          c.status === "open" &&
+          c.direction === "i_owe" &&
+          (matchedPerson ? c.personName === matchedPerson.name || c.captureId === lastCapId : false)
+      );
+      const theyOweItems = wsCommitments.filter(
+        (c) =>
+          c.status === "open" &&
+          c.direction === "they_owe" &&
+          (matchedPerson ? c.personName === matchedPerson.name || c.captureId === lastCapId : false)
+      );
+      if (!lastCap && iOweItems.length === 0 && theyOweItems.length === 0) {
+        continue; // Granola silence-over-filler rule
+      }
+      preCallBriefs.push({
+        calendarEventId: ev.id,
+        eventTitle: ev.title,
+        startsAt: ev.startsAt,
+        timeLabel: ev.timeLabel,
+        attendees: ev.attendees,
+        lastMeetingCaptureId: lastCap?.id ?? null,
+        lastMeetingTitle: lastCap?.title ?? null,
+        lastMeetingSummary: lastCap?.polishOutputs[0]?.summary ?? lastCap?.blocks[0]?.text ?? null,
+        iOweItems,
+        theyOweItems,
+      });
+    }
+
+    return structuredClone({
+      workspaceId,
+      projects,
+      persons,
+      commitments: wsCommitments,
+      dailyScrub: {
+        workspaceId,
+        generatedAt: new Date().toISOString(),
+        dueTodayOrOverdue,
+        recentlyDeferred,
+        yesterdayRecaps,
+        preCallBriefs,
+        totalMeetingMsLast7d: wsCaptures.reduce((acc, c) => acc + c.durationMs, 0),
+      },
+    });
+  }
 
   function normalizeCalendarEndpointUrl(raw: string): string {
     return raw.trim().replace(/^webcals?:\/\//i, "https://");

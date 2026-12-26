@@ -6,7 +6,11 @@ import type {
   AreaRetentionPolicy,
   AudioInputDevice,
   CaptureWorkbenchPrefs,
+  ListenerConfig,
+  ListenerMode,
   LlmSettingsSnapshot,
+  LocalLlmConfig,
+  LocalLlmStatusSnapshot,
   McpConnectorStatus,
   NotionConnectionTestResult,
   NotionConnectorConfig,
@@ -56,6 +60,10 @@ export interface SettingsModalProps {
   onDownloadModel: (modelId: string) => Promise<void>;
   onInstallRuntime: () => Promise<void>;
   onWarmupModel: () => Promise<void>;
+  localLlmStatus?: LocalLlmStatusSnapshot | null;
+  onUpdateLocalLlmConfig?: (config: LocalLlmConfig) => Promise<void>;
+  listenerConfig?: ListenerConfig | null;
+  onUpdateListenerConfig?: (config: ListenerConfig) => Promise<void>;
   calendar: UpcomingCalendarSnapshot | null;
   onAddIcsUrl: (label: string, url: string) => Promise<void>;
   onConnectGoogleCalendar: (token: string, label?: string) => Promise<void>;
@@ -175,6 +183,10 @@ export function SettingsModal({
   onDownloadModel,
   onInstallRuntime,
   onWarmupModel,
+  localLlmStatus = null,
+  onUpdateLocalLlmConfig,
+  listenerConfig = null,
+  onUpdateListenerConfig,
   calendar,
   onAddIcsUrl,
   onConnectGoogleCalendar,
@@ -508,7 +520,8 @@ export function SettingsModal({
                           <div className="vh-model-meta">
                             <span className="vh-model-name">
                               {m.displayName}
-                              {m.id === "parakeet-ultra-Q8_0" && (
+                              {(m.id === "parakeet-ultra-Q8_0" ||
+                                m.id === "Nemotron-3-Diarization") && (
                                 <span className="vh-rec-badge">Recommended</span>
                               )}
                               {m.role === "diarize" && (
@@ -525,7 +538,7 @@ export function SettingsModal({
                               m.role === "asr" ? (
                                 <button
                                   type="button"
-                                  className={`vh-pill-btn vh-magnetic ${
+                                  className={`vh-pill-btn ${
                                     isSelected ? "vh-pill-btn-primary" : ""
                                   }`}
                                   onClick={() =>
@@ -551,7 +564,7 @@ export function SettingsModal({
                             ) : (
                               <button
                                 type="button"
-                                className="vh-pill-btn vh-magnetic"
+                                className="vh-pill-btn"
                                 disabled={busyId === `dl-${m.id}`}
                                 onClick={() =>
                                   void runAction(
@@ -570,6 +583,136 @@ export function SettingsModal({
                     })}
                 </div>
               </div>
+
+              {localLlmStatus && onUpdateLocalLlmConfig && (
+                <div
+                  className="vh-setting-card"
+                  aria-label="Local polishing LLM engine"
+                >
+                  <div className="vh-setting-row">
+                    <div className="vh-setting-copy">
+                      <h3 className="vh-setting-heading">
+                        Local Polishing &amp; Analyzing LLM (llama-server)
+                      </h3>
+                      <p className="vh-muted-copy">
+                        {localLlmStatus.sidecarInstalled
+                          ? `llama-server detected · ${
+                              localLlmStatus.sidecarRunning
+                                ? "Running on 127.0.0.1"
+                                : "Starts on demand"
+                            }`
+                          : "Place llama-server on PATH or connect Ollama/LM Studio for offline summaries and commitment checks."}
+                      </p>
+                    </div>
+                    <GlassSwitch
+                      checked={localLlmStatus.config.enabled}
+                      label="Enable local polishing LLM"
+                      onChange={(enabled) =>
+                        void runAction(
+                          "local-llm-en",
+                          () =>
+                            onUpdateLocalLlmConfig({
+                              ...localLlmStatus.config,
+                              enabled,
+                            }),
+                          enabled
+                            ? "Local polishing LLM enabled."
+                            : "Local polishing LLM paused."
+                        )
+                      }
+                    />
+                  </div>
+
+                  <div className="vh-setting-row">
+                    <div className="vh-setting-copy">
+                      <span className="vh-muted-copy">
+                        Curated Apache-2.0 DE+EN GGUF preset (recommended for this device:{" "}
+                        <strong>{localLlmStatus.recommendedModelId}</strong>)
+                      </span>
+                    </div>
+                    <GlassSelect
+                      value={localLlmStatus.config.selectedModelId}
+                      options={localLlmStatus.models
+                        .filter((m) => m.role === "chat")
+                        .map((m) => ({
+                          value: m.id,
+                          label: `${m.displayName} (${Math.round(m.sizeMib / 1024 * 10) / 10} GB)`,
+                          hint: m.installed
+                            ? "Installed"
+                            : `${m.recommendedRamGb} GB RAM`,
+                        }))}
+                      ariaLabel="Local polishing LLM preset"
+                      align="right"
+                      className="vh-setting-select"
+                      onChange={(selectedModelId) =>
+                        void runAction(
+                          "local-llm-model",
+                          () =>
+                            onUpdateLocalLlmConfig({
+                              ...localLlmStatus.config,
+                              selectedModelId,
+                            }),
+                          "Local polishing model preset updated."
+                        )
+                      }
+                    />
+                  </div>
+
+                  <div className="vh-setting-row">
+                    <div className="vh-setting-copy">
+                      <h3 className="vh-setting-heading">GPU / Vulkan Offload</h3>
+                      <p className="vh-muted-copy">
+                        Offload transformer layers to Vulkan/Metal with quantized Q8_0 KV cache.
+                      </p>
+                    </div>
+                    <GlassSwitch
+                      checked={localLlmStatus.config.preferGpuVulkan}
+                      label="Local LLM Vulkan GPU offload"
+                      onChange={(preferGpuVulkan) =>
+                        void runAction(
+                          "local-llm-gpu",
+                          () =>
+                            onUpdateLocalLlmConfig({
+                              ...localLlmStatus.config,
+                              preferGpuVulkan,
+                            }),
+                          preferGpuVulkan
+                            ? "Local LLM GPU offload enabled."
+                            : "Local LLM switched to CPU-only."
+                        )
+                      }
+                    />
+                  </div>
+
+                  <div className="vh-setting-row">
+                    <div className="vh-setting-copy">
+                      <h3 className="vh-setting-heading">
+                        Pseudonymize External Claude / MCP Handoff
+                      </h3>
+                      <p className="vh-muted-copy">
+                        Replace emails, IBANs, phone numbers, and client names with local placeholders before external handoff.
+                      </p>
+                    </div>
+                    <GlassSwitch
+                      checked={localLlmStatus.config.pseudonymizeExternalHandoff}
+                      label="Pseudonymize external AI handoff"
+                      onChange={(pseudonymizeExternalHandoff) =>
+                        void runAction(
+                          "local-llm-pii",
+                          () =>
+                            onUpdateLocalLlmConfig({
+                              ...localLlmStatus.config,
+                              pseudonymizeExternalHandoff,
+                            }),
+                          pseudonymizeExternalHandoff
+                            ? "External handoff PII pseudonymizer enabled."
+                            : "External handoff PII pseudonymizer disabled."
+                        )
+                      }
+                    />
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -1316,6 +1459,114 @@ export function SettingsModal({
                   />
                 </div>
               </div>
+
+              {listenerConfig && onUpdateListenerConfig && (
+                <div
+                  className="vh-setting-card"
+                  aria-label="Always-on call listener"
+                >
+                  <div className="vh-setting-row">
+                    <div className="vh-setting-copy">
+                      <h3 className="vh-setting-heading">
+                        Always-On Call Listener
+                      </h3>
+                      <p className="vh-muted-copy">
+                        Detect active calls via PipeWire duplex audio or camera activity and reverse-match your calendar within 15 minutes.
+                      </p>
+                    </div>
+                    <div
+                      className="vh-seg-group"
+                      role="group"
+                      aria-label="Call listener mode"
+                    >
+                      {(
+                        [
+                          ["off", "Off"],
+                          ["notify", "Notify"],
+                          ["auto_record", "Auto-Record"],
+                        ] as [ListenerMode, string][]
+                      ).map(([modeVal, label]) => (
+                        <button
+                          key={modeVal}
+                          type="button"
+                          className={`vh-seg-pill ${
+                            listenerConfig.mode === modeVal ? "is-active" : ""
+                          }`}
+                          onClick={() =>
+                            void runAction(
+                              `lst-${modeVal}`,
+                              () =>
+                                onUpdateListenerConfig({
+                                  ...listenerConfig,
+                                  mode: modeVal,
+                                }),
+                              `Call listener set to ${label}.`
+                            )
+                          }
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="vh-setting-row">
+                    <div className="vh-setting-copy">
+                      <h3 className="vh-setting-heading">
+                        Monitor Camera Activity (Linux V4L2)
+                      </h3>
+                      <p className="vh-muted-copy">
+                        Detect active webcam calls via <code>/dev/video*</code> alongside microphone usage.
+                      </p>
+                    </div>
+                    <GlassSwitch
+                      checked={listenerConfig.monitorCameraV4l2}
+                      label="Monitor V4L2 camera activity"
+                      onChange={(monitorCameraV4l2) =>
+                        void runAction(
+                          "lst-cam",
+                          () =>
+                            onUpdateListenerConfig({
+                              ...listenerConfig,
+                              monitorCameraV4l2,
+                            }),
+                          monitorCameraV4l2
+                            ? "Camera call detection enabled."
+                            : "Camera call detection paused."
+                        )
+                      }
+                    />
+                  </div>
+
+                  <div className="vh-setting-row">
+                    <div className="vh-setting-copy">
+                      <h3 className="vh-setting-heading">
+                        Desktop Notifications
+                      </h3>
+                      <p className="vh-muted-copy">
+                        Show native desktop notifications for detected calls and overdue commitment reminders.
+                      </p>
+                    </div>
+                    <GlassSwitch
+                      checked={listenerConfig.desktopNotificationsEnabled}
+                      label="Desktop notifications"
+                      onChange={(desktopNotificationsEnabled) =>
+                        void runAction(
+                          "lst-notif",
+                          () =>
+                            onUpdateListenerConfig({
+                              ...listenerConfig,
+                              desktopNotificationsEnabled,
+                            }),
+                          desktopNotificationsEnabled
+                            ? "Desktop notifications enabled."
+                            : "Desktop notifications muted."
+                        )
+                      }
+                    />
+                  </div>
+                </div>
+              )}
 
               <div className="vh-setting-card" aria-label="Audio retention policies">
                 <div className="vh-setting-row">

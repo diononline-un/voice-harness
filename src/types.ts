@@ -1036,3 +1036,231 @@ export interface NotionExportResult {
   blocksSent: number;
 }
 
+// ============================================================================
+// v1.4 / v1.5 — Unified Hub (Persons, Projects, Commitments, Daily Scrub,
+// Firewalled Client Recap), Always-On Call Listener, and Local Polishing LLM
+// ============================================================================
+
+export type CommitmentDirection = "i_owe" | "they_owe" | "mutual";
+export type CommitmentStatus =
+  | "open"
+  | "done"
+  | "deferred"
+  | "cancelled"
+  | "resolved_in_call";
+
+export interface PersonHubSummary {
+  id: string;
+  workspaceId: string;
+  name: string;
+  email: string | null;
+  roleOrOrg: string;
+  notes: string;
+  firstSeenAt: string;
+  lastSeenAt: string;
+  meetingCount: number;
+  totalMeetingMs: number;
+  openIOweCount: number;
+  openTheyOweCount: number;
+  deferredCount: number;
+  captureIds: string[];
+}
+
+export interface ProjectHubSummary {
+  id: string;
+  workspaceId: string;
+  name: string;
+  description: string;
+  status: string;
+  rollingBrief: string;
+  updatedAt: string;
+  meetingCount: number;
+  totalMeetingMs: number;
+  openIOweCount: number;
+  openTheyOweCount: number;
+  overdueCount: number;
+  deferredTotal: number;
+  recurringTopics: string[];
+  asyncCandidateNotice: string | null;
+  captureIds: string[];
+  personNames: string[];
+}
+
+export interface CommitmentItem {
+  id: string;
+  workspaceId: string;
+  captureId: string | null;
+  captureTitle: string | null;
+  projectId: string | null;
+  projectName: string | null;
+  personId: string | null;
+  personName: string | null;
+  direction: CommitmentDirection | (string & {});
+  text: string;
+  ownerName: string;
+  evidenceQuote: string;
+  sourceMs: number;
+  deadlineAt: string | null;
+  status: CommitmentStatus | (string & {});
+  timesDeferred: number;
+  confirmed: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UpsertCommitmentInput {
+  workspaceId: string;
+  captureId?: string | null;
+  projectId?: string | null;
+  personId?: string | null;
+  direction?: CommitmentDirection | null;
+  text: string;
+  ownerName?: string | null;
+  evidenceQuote?: string | null;
+  sourceMs?: number | null;
+  deadlineAt?: string | null;
+  dueHint?: string | null;
+}
+
+export interface UpsertProjectInput {
+  workspaceId: string;
+  name: string;
+  description?: string | null;
+  status?: string | null;
+  rollingBrief?: string | null;
+}
+
+export interface UpsertPersonInput {
+  workspaceId: string;
+  name: string;
+  email?: string | null;
+  roleOrOrg?: string | null;
+  notes?: string | null;
+}
+
+export interface PreCallBrief {
+  calendarEventId: string;
+  eventTitle: string;
+  startsAt: string;
+  timeLabel: string;
+  attendees: string[];
+  lastMeetingCaptureId: string | null;
+  lastMeetingTitle: string | null;
+  lastMeetingSummary: string | null;
+  iOweItems: CommitmentItem[];
+  theyOweItems: CommitmentItem[];
+}
+
+export interface DailyScrubRecapItem {
+  captureId: string;
+  title: string;
+  recordedAt: string;
+  durationMs: number;
+  openCommitmentCount: number;
+  summaryExcerpt: string;
+}
+
+export interface DailyScrubSnapshot {
+  workspaceId: string;
+  generatedAt: string;
+  dueTodayOrOverdue: CommitmentItem[];
+  recentlyDeferred: CommitmentItem[];
+  yesterdayRecaps: DailyScrubRecapItem[];
+  preCallBriefs: PreCallBrief[];
+  totalMeetingMsLast7d: number;
+}
+
+export interface PrivateNoteRecord {
+  captureId: string;
+  contentMd: string;
+  updatedAt: string | null;
+}
+
+export interface ClientRecapDraft {
+  captureId: string;
+  subject: string;
+  bodyMd: string;
+  excludedPrivateNotes: boolean;
+  includedCommitmentsCount: number;
+}
+
+export interface WorkspaceHubSnapshot {
+  workspaceId: string;
+  projects: ProjectHubSummary[];
+  persons: PersonHubSummary[];
+  commitments: CommitmentItem[];
+  dailyScrub: DailyScrubSnapshot;
+}
+
+export type ListenerMode = "off" | "notify" | "auto_record";
+
+export interface ListenerConfig {
+  mode: ListenerMode;
+  monitorMicStreams: boolean;
+  monitorCameraV4l2: boolean;
+  minCaptureSeconds: number;
+  autoRecordCountdownSecs: number;
+  autoStopCountdownSecs: number;
+  desktopNotificationsEnabled: boolean;
+  ignoredApps: string[];
+}
+
+export interface CallDetectionProposal {
+  detectionKey: string;
+  mode: ListenerMode;
+  triggerReason: string;
+  appDisplayName: string;
+  streamNodeId: string | null;
+  cameraActive: boolean;
+  matchedCalendarEventId: string | null;
+  matchedCalendarTitle: string | null;
+  matchedAttendees: string[];
+  matchedMeetingUrl: string | null;
+  suggestedTitle: string;
+  countdownSecs: number;
+}
+
+export type LocalLlmTier = "tier1_cpu" | "tier2_igpu_mac" | "tier3_gpu" | "embedding";
+
+export interface CuratedLocalLlmModel {
+  id: string;
+  displayName: string;
+  tier: LocalLlmTier;
+  role: string;
+  quantization: string;
+  sizeMib: number;
+  recommendedRamGb: number;
+  contextWindow: number;
+  germanQualityNote: string;
+  downloadUrl: string;
+  filename: string;
+  installed: boolean;
+  localPath: string | null;
+}
+
+export interface LocalLlmConfig {
+  enabled: boolean;
+  selectedModelId: string;
+  preferGpuVulkan: boolean;
+  ctxSize: number;
+  sidecarBinaryOverride: string | null;
+  pseudonymizeExternalHandoff: boolean;
+}
+
+export interface LocalLlmStatusSnapshot {
+  config: LocalLlmConfig;
+  sidecarInstalled: boolean;
+  sidecarPath: string | null;
+  sidecarRunning: boolean;
+  sidecarEndpoint: string | null;
+  detectedExternalServers: string[];
+  recommendedModelId: string;
+  models: CuratedLocalLlmModel[];
+}
+
+export interface PseudonymizeResult {
+  sanitizedText: string;
+  replacements: Array<[string, string]>;
+}
+
+

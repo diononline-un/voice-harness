@@ -22,14 +22,15 @@ function tomorrowIcsStamp(hourUtc: number): string {
 }
 
 describe("Voice Harness v1.2 Minimal Glassy Experience", () => {
-  it("renders calm Home Launcher with brand logo & 3 primary pills and slides into resizable 2-column workspace", async () => {
+  it("renders calm Home Launcher with brand logo & direct Record Meeting + Dictate pills and slides into resizable 2-column workspace", async () => {
     const user = userEvent.setup();
     const client = createInMemoryIpcClient();
     const { container } = render(<App client={client} />);
 
     expect(await screen.findByRole("heading", { name: "Voice Harness" })).toBeInTheDocument();
     expect(container.querySelector(".vh-logo-mark")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Instant Record/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Record Meeting/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Dictate/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Calendar" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Notes" })).toBeInTheDocument();
 
@@ -65,7 +66,7 @@ describe("Voice Harness v1.2 Minimal Glassy Experience", () => {
     });
   });
 
-  it("supports Files (custom Obsidian folders, no empty General clutter), Topics, and hydrated People views", async () => {
+  it("supports Files (custom Obsidian folders, no empty General clutter), Projects, Persons, and Topics views", async () => {
     const user = userEvent.setup();
     const client = createInMemoryIpcClient();
     render(<App client={client} initialView="notes" />);
@@ -89,9 +90,9 @@ describe("Voice Harness v1.2 Minimal Glassy Experience", () => {
       "true"
     );
 
-    // People view is hydrated immediately on boot from CaptureSummary.speakerNames
-    await user.click(within(sidebar).getByRole("tab", { name: "People" }));
-    expect(within(sidebar).getByText("Lea Weber")).toBeInTheDocument();
+    // Persons view is hydrated immediately from unified Hub / speakers
+    await user.click(within(sidebar).getByRole("tab", { name: "Persons" }));
+    expect(await within(sidebar).findByText("Lea Weber")).toBeInTheDocument();
   });
 
   it("displays recording metadata and supports Delete audio only (keep note) and Delete entire note", async () => {
@@ -129,13 +130,13 @@ describe("Voice Harness v1.2 Minimal Glassy Experience", () => {
     });
   });
 
-  it("starts and stops Instant Record with live in-app banner and transcribes into Notes", async () => {
+  it("starts and stops Dictate in one click with live in-app banner and transcribes into Notes", async () => {
     const user = userEvent.setup();
     const client = createInMemoryIpcClient();
     render(<App client={client} />);
 
     await screen.findByRole("heading", { name: "Voice Harness" });
-    await user.click(screen.getByRole("button", { name: /Instant Record/i }));
+    await user.click(screen.getByRole("button", { name: /^Dictate$/i }));
 
     const finishBtn = await screen.findByRole("button", {
       name: /Finish & Transcribe/i,
@@ -202,7 +203,7 @@ describe("Voice Harness v1.2 Minimal Glassy Experience", () => {
 
     expect(await screen.findByRole("button", { name: "5 Days" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Today" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Record Meeting/i })).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: /Record Meeting/i }).length).toBeGreaterThan(0);
 
     await user.click(screen.getByRole("button", { name: "Month" }));
     expect(screen.getByRole("region", { name: "Calendar" })).toHaveClass("is-wide");
@@ -337,6 +338,102 @@ describe("Voice Harness v1.2 Minimal Glassy Experience", () => {
     );
     expect(
       await within(dialog).findByText(/Connected to Voice Harness Inbox/i)
+    ).toBeInTheDocument();
+  });
+
+  it("supports v1.4/v1.5 Unified Projects & Persons Hub, Daily Scrub, Blurred Private Notes firewall, Client Recap + Pseudonymizer, Local LLM, and Always-On Listener settings", async () => {
+    const user = userEvent.setup();
+    const client = createInMemoryIpcClient();
+    render(<App client={client} initialView="notes" />);
+
+    const sidebar = await screen.findByRole("complementary", {
+      name: "Library navigation",
+    });
+
+    // 1. Projects tab: create project & open HubDetailPanel
+    await user.click(within(sidebar).getByRole("tab", { name: "Projects" }));
+    await user.click(within(sidebar).getByRole("button", { name: "+ Project" }));
+    await user.type(
+      within(sidebar).getByPlaceholderText(/Project \/ topic cluster/i),
+      "Kunde Nordwind"
+    );
+    await user.click(within(sidebar).getByRole("button", { name: "Save" }));
+
+    const hubCard = await screen.findByLabelText("Project Kunde Nordwind");
+    expect(hubCard).toBeInTheDocument();
+    await user.type(
+      within(hubCard).getByLabelText("New commitment text"),
+      "Send architecture proposal"
+    );
+    await user.click(within(hubCard).getByRole("button", { name: "Add" }));
+    expect(
+      await within(hubCard).findByText("Send architecture proposal")
+    ).toBeInTheDocument();
+
+    // 2. Blurred Private Notes + Firewalled Client Recap & PII Pseudonymizer
+    const privateArea = screen.getByLabelText("Private scratchpad notes");
+    expect(privateArea).toHaveClass("is-blurred");
+    await user.click(privateArea);
+    expect(privateArea).not.toHaveClass("is-blurred");
+    await user.type(privateArea, "TOP_SECRET_MARGIN_42PCT");
+    await user.click(screen.getByRole("button", { name: "Save Private Note" }));
+
+    await user.click(screen.getByRole("button", { name: /Client Recap/i }));
+    const recapDialog = await screen.findByRole("dialog", { name: "Client Recap" });
+    expect(
+      within(recapDialog).getByText(/Private Notes Excluded/i)
+    ).toBeInTheDocument();
+    const recapBody = within(recapDialog).getByLabelText("Recap body") as HTMLTextAreaElement;
+    expect(recapBody.value).not.toContain("TOP_SECRET_MARGIN_42PCT");
+
+    // Switch to Pseudonymized Transcript (Claude / MCP) tab
+    await user.click(
+      within(recapDialog).getByRole("button", { name: /Pseudonymized Transcript/i })
+    );
+    const pseudoBox = (await within(recapDialog).findByLabelText(
+      "Pseudonymized transcript"
+    )) as HTMLTextAreaElement;
+    await waitFor(() => {
+      expect(pseudoBox.value).toContain("[PERSON_1]");
+    });
+    await user.click(within(recapDialog).getByRole("button", { name: "Close Client Recap" }));
+
+    // 3. Daily Scrub view: Morning Brief, Due Today, Defer action
+    await user.click(screen.getByRole("button", { name: /Daily Scrub/i }));
+    const scrubRegion = await screen.findByRole("region", { name: "Daily Scrub" });
+    expect(
+      within(scrubRegion).getByText(/Due Today & Overdue/i)
+    ).toBeInTheDocument();
+    const deferButtons = within(scrubRegion).getAllByRole("button", { name: "Defer" });
+    await user.click(deferButtons[0]);
+    expect(await screen.findByText(/Commitment deferred/i)).toBeInTheDocument();
+
+    // 4. Settings -> Local Polishing LLM preset & Always-On Call Listener mode (zero native <select>)
+    await user.click(screen.getByRole("button", { name: "Open Settings" }));
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    expect(dialog.querySelector("select")).toBeNull();
+
+    const localLlmSection = within(dialog).getByLabelText("Local polishing LLM engine");
+    const presetTrigger = within(localLlmSection).getByRole("button", {
+      name: "Local polishing LLM preset",
+    });
+    await user.click(presetTrigger);
+    await user.click(
+      await within(localLlmSection).findByRole("option", { name: /Gemma 4 12B/i })
+    );
+    expect(
+      await within(dialog).findByText(/Local polishing model preset updated/i)
+    ).toBeInTheDocument();
+
+    await user.click(
+      within(dialog).getByRole("button", { name: "Audio, Storage & Look" })
+    );
+    const listenerSection = within(dialog).getByLabelText("Always-on call listener");
+    await user.click(
+      within(listenerSection).getByRole("button", { name: "Auto-Record" })
+    );
+    expect(
+      await within(dialog).findByText(/Call listener set to Auto-Record/i)
     ).toBeInTheDocument();
   });
 });

@@ -4,9 +4,13 @@ import type {
   CaptureSortRule,
   CaptureSummary,
   GroupedArchiveView,
+  PersonHubSummary,
+  ProjectHubSummary,
+  WorkspaceHubSnapshot,
 } from "../types";
 import {
   IconFolder,
+  IconLayers,
   IconPanelLeft,
   IconSearch,
   IconTag,
@@ -14,12 +18,15 @@ import {
 } from "./Icons";
 import { SortPopover } from "./SortPopover";
 
-export type SidebarTreeMode = "files" | "topics" | "people";
+export type SidebarTreeMode = "files" | "projects" | "persons" | "topics";
 
 export interface MinimalSidebarProps {
   archive: GroupedArchiveView | null;
+  hub?: WorkspaceHubSnapshot | null;
   activeCaptureId: string | null;
   activeCapture: CaptureDetail | null;
+  selectedProjectId?: string | null;
+  selectedPersonId?: string | null;
   knownSpeakersByCapture: Record<string, string[]>;
   customFolders: string[];
   sortRules: CaptureSortRule[];
@@ -27,6 +34,9 @@ export interface MinimalSidebarProps {
   onResizeWidth: (nextPx: number) => void;
   onCollapse: () => void;
   onSelectCapture: (captureId: string) => void;
+  onSelectProject?: (project: ProjectHubSummary) => void;
+  onSelectPerson?: (person: PersonHubSummary) => void;
+  onCreateProject?: (name: string) => Promise<void>;
   onCreateCustomFolder: (folderPath: string) => void;
   onChangeSortRules: (rules: CaptureSortRule[]) => void;
   onOpenSearch: () => void;
@@ -38,6 +48,14 @@ function formatDurationShort(ms: number): string {
   const m = Math.floor(s / 60);
   const rem = s % 60;
   return `${m}:${String(rem).padStart(2, "0")}`;
+}
+
+function formatMinutesShort(ms: number): string {
+  const m = Math.max(0, Math.round(ms / 60_000));
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60);
+  const rem = m % 60;
+  return rem > 0 ? `${h}h ${rem}m` : `${h}h`;
 }
 
 function isMacPlatform(): boolean {
@@ -68,8 +86,11 @@ function collectAllCaptures(archive: GroupedArchiveView | null): CaptureSummary[
 
 export function MinimalSidebar({
   archive,
+  hub = null,
   activeCaptureId,
   activeCapture,
+  selectedProjectId = null,
+  selectedPersonId = null,
   knownSpeakersByCapture,
   customFolders,
   sortRules,
@@ -77,6 +98,9 @@ export function MinimalSidebar({
   onResizeWidth,
   onCollapse,
   onSelectCapture,
+  onSelectProject,
+  onSelectPerson,
+  onCreateProject,
   onCreateCustomFolder,
   onChangeSortRules,
   onOpenSearch,
@@ -86,6 +110,8 @@ export function MinimalSidebar({
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [addingFolder, setAddingFolder] = useState(false);
   const [newFolderInput, setNewFolderInput] = useState("");
+  const [addingProject, setAddingProject] = useState(false);
+  const [newProjectInput, setNewProjectInput] = useState("");
   const [sortOpen, setSortOpen] = useState(false);
   const [sortViewMode, setSortViewMode] = useState<"grouped" | "sorted">("grouped");
   const [dragging, setDragging] = useState(false);
@@ -109,7 +135,6 @@ export function MinimalSidebar({
     };
   }, [sortOpen]);
 
-  // Smooth horizontal drag-resize sash
   const handleResizePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
     const startX = e.clientX;
@@ -129,13 +154,15 @@ export function MinimalSidebar({
   };
 
   const allCaptures = useMemo(() => collectAllCaptures(archive), [archive]);
+  const capturesById = useMemo(() => {
+    const map: Record<string, CaptureSummary> = {};
+    for (const c of allCaptures) map[c.id] = c;
+    return map;
+  }, [allCaptures]);
 
   const toggleGroup = (key: string) =>
     setCollapsedGroups((prev) => ({ ...prev, [key]: !prev[key] }));
 
-  // Clean Obsidian-style File Tree:
-  // - No empty `General (0)` noise
-  // - Merges `Professional` into `Work` so sub-projects are never duplicated
   const fileTree = useMemo(() => {
     const groups = new Map<string, Map<string, CaptureSummary[]>>();
     const directItems = new Map<string, CaptureSummary[]>();
@@ -147,7 +174,6 @@ export function MinimalSidebar({
       return subMap.get(sub)!;
     };
 
-    // Include explicitly created user folders cleanly (no synthetic "General" sub-level).
     for (const cf of customFolders) {
       const parts = cf
         .split("/")
@@ -204,7 +230,6 @@ export function MinimalSidebar({
           items,
         })),
       }))
-      // Only show roots that hold notes OR were explicitly added by the user
       .filter(
         (r) =>
           r.direct.length > 0 ||
@@ -215,7 +240,6 @@ export function MinimalSidebar({
     return { roots, unsorted };
   }, [allCaptures, customFolders]);
 
-  // 2. Topic / Label Tree
   const topicTree = useMemo(() => {
     const byTag = new Map<string, CaptureSummary[]>();
     const untagged: CaptureSummary[] = [];
@@ -234,8 +258,7 @@ export function MinimalSidebar({
     return sorted;
   }, [allCaptures]);
 
-  // 3. People / Relationship Tree (hydrated immediately on launch from `cap.speakerNames`)
-  const peopleTree = useMemo(() => {
+  const peopleFallbackTree = useMemo(() => {
     const byPerson = new Map<string, CaptureSummary[]>();
     for (const cap of allCaptures) {
       let names = knownSpeakersByCapture[cap.id] ?? cap.speakerNames ?? [];
@@ -289,7 +312,7 @@ export function MinimalSidebar({
         <div className="vh-sidebar-tools">
           <button
             type="button"
-            className="vh-search-pill vh-magnetic"
+            className="vh-search-pill"
             onClick={onOpenSearch}
           >
             <IconSearch size={14} />
@@ -300,7 +323,7 @@ export function MinimalSidebar({
           <div ref={sortWrapRef} className="vh-sort-wrap">
             <button
               type="button"
-              className={`vh-icon-pill vh-icon-pill-text vh-magnetic ${
+              className={`vh-icon-pill vh-icon-pill-text ${
                 sortOpen || sortRules.length > 0 ? "is-active" : ""
               }`}
               onClick={() => setSortOpen((v) => !v)}
@@ -324,7 +347,7 @@ export function MinimalSidebar({
 
           <button
             type="button"
-            className="vh-icon-pill vh-magnetic"
+            className="vh-icon-pill"
             onClick={onCollapse}
             aria-label="Collapse sidebar"
             title="Hide sidebar (Ctrl+\)"
@@ -334,7 +357,7 @@ export function MinimalSidebar({
         </div>
 
         <div
-          className="vh-view-switcher"
+          className="vh-view-switcher vh-view-switcher-4"
           role="tablist"
           aria-label="Library view mode"
         >
@@ -351,22 +374,32 @@ export function MinimalSidebar({
           <button
             type="button"
             role="tab"
+            aria-selected={treeMode === "projects"}
+            className={`vh-seg-pill ${treeMode === "projects" ? "is-active" : ""}`}
+            onClick={() => setTreeMode("projects")}
+          >
+            <IconLayers size={13} />
+            <span>Projects</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={treeMode === "persons"}
+            className={`vh-seg-pill ${treeMode === "persons" ? "is-active" : ""}`}
+            onClick={() => setTreeMode("persons")}
+          >
+            <IconUsers size={13} />
+            <span>Persons</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={treeMode === "topics"}
             className={`vh-seg-pill ${treeMode === "topics" ? "is-active" : ""}`}
             onClick={() => setTreeMode("topics")}
           >
             <IconTag size={13} />
             <span>Topics</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={treeMode === "people"}
-            className={`vh-seg-pill ${treeMode === "people" ? "is-active" : ""}`}
-            onClick={() => setTreeMode("people")}
-          >
-            <IconUsers size={13} />
-            <span>People</span>
           </button>
         </div>
       </div>
@@ -387,14 +420,14 @@ export function MinimalSidebar({
             <div className="vh-tree-actions-row">
               <button
                 type="button"
-                className="vh-ghost-pill vh-magnetic"
+                className="vh-ghost-pill"
                 onClick={() => setAddingFolder((v) => !v)}
               >
                 + Folder
               </button>
               <button
                 type="button"
-                className="vh-ghost-pill vh-magnetic"
+                className="vh-ghost-pill"
                 onClick={onOpenImport}
               >
                 + Import audio
@@ -501,7 +534,155 @@ export function MinimalSidebar({
               </div>
             )}
           </div>
-        ) : treeMode === "topics" ? (
+        ) : treeMode === "projects" ? (
+          <div className="vh-tree-section">
+            {onCreateProject && (
+              <div className="vh-tree-actions-row">
+                <button
+                  type="button"
+                  className="vh-ghost-pill"
+                  onClick={() => setAddingProject((v) => !v)}
+                >
+                  + Project
+                </button>
+              </div>
+            )}
+
+            {addingProject && onCreateProject && (
+              <form
+                className="vh-inline-add"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!newProjectInput.trim()) return;
+                  await onCreateProject(newProjectInput.trim());
+                  setNewProjectInput("");
+                  setAddingProject(false);
+                }}
+              >
+                <input
+                  type="text"
+                  className="vh-pill-input"
+                  placeholder="Project / topic cluster…"
+                  value={newProjectInput}
+                  onChange={(e) => setNewProjectInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") setAddingProject(false);
+                  }}
+                  autoFocus
+                />
+                <button type="submit" className="vh-pill-btn vh-pill-btn-primary">
+                  Save
+                </button>
+              </form>
+            )}
+
+            {(hub?.projects ?? []).length === 0 ? (
+              <div className="vh-empty-hint">
+                No project clusters yet. Create a project or file notes into a folder to track time and commitments.
+              </div>
+            ) : (
+              (hub?.projects ?? []).map((proj) => {
+                const key = `prj:${proj.id}`;
+                const isCollapsed = Boolean(collapsedGroups[key]);
+                const openTotal = proj.openIOweCount + proj.openTheyOweCount;
+                const linked = proj.captureIds
+                  .map((id) => capturesById[id])
+                  .filter((c): c is CaptureSummary => Boolean(c));
+                return (
+                  <div key={proj.id} className="vh-tree-branch">
+                    <button
+                      type="button"
+                      className={`vh-tree-folder-btn ${
+                        selectedProjectId === proj.id ? "is-selected" : ""
+                      }`}
+                      onClick={() => {
+                        onSelectProject?.(proj);
+                        toggleGroup(key);
+                      }}
+                      aria-expanded={!isCollapsed}
+                    >
+                      <span className="vh-chevron">{isCollapsed ? "▸" : "▾"}</span>
+                      <span className="vh-tree-folder-name">{proj.name}</span>
+                      <span className="vh-tree-count num">
+                        {formatMinutesShort(proj.totalMeetingMs)}
+                        {openTotal > 0 ? ` · ${openTotal}` : ""}
+                      </span>
+                    </button>
+                    {!isCollapsed && linked.length > 0 && (
+                      <div className="vh-tree-leaf-list">
+                        {linked.map(renderCaptureRow)}
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+        ) : treeMode === "persons" ? (
+          <div className="vh-tree-section">
+            {hub && hub.persons.length > 0 ? (
+              hub.persons.map((person) => {
+                const key = `person:${person.id}`;
+                const isCollapsed = Boolean(collapsedGroups[key]);
+                const openTotal = person.openIOweCount + person.openTheyOweCount;
+                const linked = person.captureIds
+                  .map((id) => capturesById[id])
+                  .filter((c): c is CaptureSummary => Boolean(c));
+                return (
+                  <div key={person.id} className="vh-tree-branch">
+                    <button
+                      type="button"
+                      className={`vh-tree-folder-btn ${
+                        selectedPersonId === person.id ? "is-selected" : ""
+                      }`}
+                      onClick={() => {
+                        onSelectPerson?.(person);
+                        toggleGroup(key);
+                      }}
+                      aria-expanded={!isCollapsed}
+                    >
+                      <span className="vh-chevron">{isCollapsed ? "▸" : "▾"}</span>
+                      <span className="vh-tree-folder-name">{person.name}</span>
+                      <span className="vh-tree-count num">
+                        {formatMinutesShort(person.totalMeetingMs)}
+                        {openTotal > 0 ? ` · ${openTotal}` : ""}
+                      </span>
+                    </button>
+                    {!isCollapsed && linked.length > 0 && (
+                      <div className="vh-tree-leaf-list">
+                        {linked.map(renderCaptureRow)}
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            ) : (
+              peopleFallbackTree.map(([person, items]) => {
+                const key = `person:${person}`;
+                const isCollapsed = Boolean(collapsedGroups[key]);
+                return (
+                  <div key={key} className="vh-tree-branch">
+                    <button
+                      type="button"
+                      className="vh-tree-folder-btn"
+                      onClick={() => toggleGroup(key)}
+                      aria-expanded={!isCollapsed}
+                    >
+                      <span className="vh-chevron">{isCollapsed ? "▸" : "▾"}</span>
+                      <span className="vh-tree-folder-name">{person}</span>
+                      <span className="vh-tree-count num">{items.length}</span>
+                    </button>
+                    {!isCollapsed && (
+                      <div className="vh-tree-leaf-list">
+                        {items.map(renderCaptureRow)}
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+        ) : (
           <div className="vh-tree-section">
             {topicTree.map(([tag, items]) => {
               const key = `tag:${tag}`;
@@ -527,37 +708,11 @@ export function MinimalSidebar({
               );
             })}
           </div>
-        ) : (
-          <div className="vh-tree-section">
-            {peopleTree.map(([person, items]) => {
-              const key = `person:${person}`;
-              const isCollapsed = Boolean(collapsedGroups[key]);
-              return (
-                <div key={key} className="vh-tree-branch">
-                  <button
-                    type="button"
-                    className="vh-tree-folder-btn"
-                    onClick={() => toggleGroup(key)}
-                    aria-expanded={!isCollapsed}
-                  >
-                    <span className="vh-chevron">{isCollapsed ? "▸" : "▾"}</span>
-                    <span className="vh-tree-folder-name">{person}</span>
-                    <span className="vh-tree-count num">{items.length}</span>
-                  </button>
-                  {!isCollapsed && (
-                    <div className="vh-tree-leaf-list">
-                      {items.map(renderCaptureRow)}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
         )}
 
         {allCaptures.length === 0 && (
           <div className="vh-empty-hint">
-            No recordings yet. Hit Instant Record to capture your first note.
+            No recordings yet. Start Dictate or Record Meeting to capture your first note.
           </div>
         )}
       </div>
@@ -575,3 +730,4 @@ export function MinimalSidebar({
     </aside>
   );
 }
+

@@ -338,7 +338,16 @@ impl LocalTranscribeCppBackend {
 
         let diarizer_path = discovered
             .iter()
-            .find(|m| m.role == SpeechModelRole::Diarize && m.local_path.is_some())
+            .find(|m| {
+                m.role == SpeechModelRole::Diarize
+                    && m.id == "Nemotron-3-Diarization"
+                    && m.local_path.is_some()
+            })
+            .or_else(|| {
+                discovered
+                    .iter()
+                    .find(|m| m.role == SpeechModelRole::Diarize && m.local_path.is_some())
+            })
             .and_then(|m| m.local_path.as_ref().map(PathBuf::from));
 
         let capture_kind = request.capture_kind;
@@ -394,12 +403,25 @@ impl LocalTranscribeCppBackend {
                 backend_used = app_res.backend_label;
                 total_inf_ms += app_res.inference_ms;
 
+                // Only run neural diarization when installed; avoid noisy ZCR splitting on real calls
+                let single_remote_turn = || {
+                    let end_ms = app_res
+                        .words
+                        .last()
+                        .map(|w| w.end_ms.max(1_000))
+                        .unwrap_or_else(|| ((app_pcm.len() as i64) * 1_000) / 16_000);
+                    vec![crate::transcription::dsp::DiarizerTurn {
+                        speaker_index: 1,
+                        start_ms: 0,
+                        end_ms: end_ms.max(1_000),
+                    }]
+                };
                 let turns = match diarizer_path.as_deref() {
                     Some(dp) => run_native_diarization(&runtime_dir, dp, app_pcm, prefer_cpu_only)
-                        .unwrap_or_else(|_| {
-                            estimate_acoustic_diarizer_turns(app_pcm, &VadOptions::default())
-                        }),
-                    None => estimate_acoustic_diarizer_turns(app_pcm, &VadOptions::default()),
+                        .ok()
+                        .filter(|t| !t.is_empty())
+                        .unwrap_or_else(single_remote_turn),
+                    None => single_remote_turn(),
                 };
                 combined.extend(align_app_words_to_diarizer_turns(
                     &app_res.words,
@@ -409,7 +431,7 @@ impl LocalTranscribeCppBackend {
                 ));
                 combined
             } else {
-                // Single-track meeting/podcast audio: run ASR + neural/acoustic diarization on `mic_owned`
+                // Single-track meeting/podcast audio: run ASR + neural diarization when installed
                 let asr_res = run_native_asr(
                     &runtime_dir,
                     &model_path,
@@ -424,11 +446,9 @@ impl LocalTranscribeCppBackend {
                 let turns = match diarizer_path.as_deref() {
                     Some(dp) => {
                         run_native_diarization(&runtime_dir, dp, &mic_owned, prefer_cpu_only)
-                            .unwrap_or_else(|_| {
-                                estimate_acoustic_diarizer_turns(&mic_owned, &VadOptions::default())
-                            })
+                            .unwrap_or_default()
                     }
-                    None => estimate_acoustic_diarizer_turns(&mic_owned, &VadOptions::default()),
+                    None => Vec::new(),
                 };
                 if turns.is_empty() {
                     coalesce_single_prose_blocks(&asr_res.words, BLOCK_PAUSE_SPLIT_MS)

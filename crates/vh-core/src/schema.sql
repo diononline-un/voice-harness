@@ -297,3 +297,79 @@ CREATE TABLE IF NOT EXISTS project_tracks (
 
 CREATE INDEX IF NOT EXISTS idx_project_tracks_workspace
     ON project_tracks(workspace_id, updated_at DESC);
+
+-- Voice Harness v1.4/v1.5: Unified Persons (CRM) <-> Projects (Topic Clusters) <-> Notes,
+-- Bidirectional Commitment Ledger & Firewalled Private Notes.
+
+CREATE TABLE IF NOT EXISTS persons (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    email TEXT,
+    role_or_org TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    first_seen_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE(workspace_id, name)
+);
+
+CREATE INDEX IF NOT EXISTS idx_persons_workspace
+    ON persons(workspace_id, last_seen_at DESC);
+
+CREATE TABLE IF NOT EXISTS projects (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'on_hold', 'completed')),
+    rolling_brief TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(workspace_id, name)
+);
+
+CREATE INDEX IF NOT EXISTS idx_projects_workspace
+    ON projects(workspace_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS capture_projects (
+    capture_id TEXT NOT NULL REFERENCES captures(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    PRIMARY KEY (capture_id, project_id)
+);
+
+CREATE TABLE IF NOT EXISTS capture_persons (
+    capture_id TEXT NOT NULL REFERENCES captures(id) ON DELETE CASCADE,
+    person_id TEXT NOT NULL REFERENCES persons(id) ON DELETE CASCADE,
+    PRIMARY KEY (capture_id, person_id)
+);
+
+CREATE TABLE IF NOT EXISTS commitments (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    capture_id TEXT REFERENCES captures(id) ON DELETE SET NULL,
+    project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+    person_id TEXT REFERENCES persons(id) ON DELETE SET NULL,
+    direction TEXT NOT NULL DEFAULT 'i_owe' CHECK (direction IN ('i_owe', 'they_owe', 'mutual')),
+    text TEXT NOT NULL,
+    owner_name TEXT NOT NULL DEFAULT '',
+    evidence_quote TEXT NOT NULL DEFAULT '',
+    source_ms INTEGER NOT NULL DEFAULT 0,
+    deadline_at TEXT,
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'done', 'deferred', 'cancelled', 'resolved_in_call')),
+    times_deferred INTEGER NOT NULL DEFAULT 0,
+    confirmed INTEGER NOT NULL DEFAULT 1 CHECK (confirmed IN (0, 1)),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_commitments_workspace_status
+    ON commitments(workspace_id, status, deadline_at ASC);
+CREATE INDEX IF NOT EXISTS idx_commitments_capture
+    ON commitments(capture_id);
+
+CREATE TABLE IF NOT EXISTS capture_private_notes (
+    capture_id TEXT PRIMARY KEY REFERENCES captures(id) ON DELETE CASCADE,
+    content_md TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);

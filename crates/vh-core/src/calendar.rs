@@ -4,7 +4,7 @@
 use async_trait::async_trait;
 use chrono::{
     DateTime, Datelike, Days, Duration, FixedOffset, NaiveDate, NaiveDateTime, SecondsFormat,
-    TimeZone, Timelike, Utc,
+    TimeZone, Timelike, Utc, Weekday,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -28,7 +28,6 @@ pub const MATON_API_KEY_SECRET: &str = "MATON_API_KEY";
 pub const DEFAULT_MATON_GOOGLE_CALENDAR_ENDPOINT: &str =
     "https://gateway.maton.ai/google-calendar/calendar/v3/calendars/primary/events";
 pub const CALENDAR_CACHE_TTL_SECONDS: i64 = 900; // 15 minutes
-const DEFAULT_UPCOMING_LIMIT: usize = 24;
 
 // ============================================================================
 // SecretStore Helper (Headless-safe in-memory + env fallback + optional keyring hook)
@@ -282,62 +281,11 @@ impl MatonGoogleCalendarSource {
             secret_store,
         }
     }
-}
 
-#[derive(Debug, Deserialize)]
-struct GoogleCalendarEventsResponse {
-    #[serde(default)]
-    items: Vec<GoogleCalendarItem>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct GoogleCalendarItem {
-    #[serde(default)]
-    id: Option<String>,
-    #[serde(default)]
-    status: Option<String>,
-    #[serde(default)]
-    summary: Option<String>,
-    #[serde(default)]
-    start: Option<GoogleEventTime>,
-    #[serde(default)]
-    end: Option<GoogleEventTime>,
-    #[serde(default)]
-    attendees: Vec<GoogleAttendee>,
-    #[serde(default)]
-    hangout_link: Option<String>,
-    #[serde(default)]
-    location: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct GoogleEventTime {
-    #[serde(default)]
-    date_time: Option<String>,
-    #[serde(default)]
-    date: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct GoogleAttendee {
-    #[serde(default)]
-    email: Option<String>,
-    #[serde(default)]
-    display_name: Option<String>,
-}
-
-#[async_trait]
-impl CalendarSource for MatonGoogleCalendarSource {
-    fn source_kind(&self) -> &str {
-        "maton_google"
-    }
-
-    async fn fetch_upcoming(
+    pub async fn fetch_window(
         &self,
         from: DateTime<Utc>,
+        horizon_end: DateTime<Utc>,
         limit: usize,
     ) -> VhResult<Vec<ExternalCalendarEvent>> {
         let api_key = self
@@ -349,7 +297,6 @@ impl CalendarSource for MatonGoogleCalendarSource {
                 VhError::Provider("MATON_API_KEY is not set in SecretStore".to_string())
             })?;
 
-        let horizon_end = end_of_tomorrow_utc(from);
         let time_min = from.to_rfc3339_opts(SecondsFormat::Secs, true);
         let time_max = horizon_end.to_rfc3339_opts(SecondsFormat::Secs, true);
         let max_results = limit.max(1).to_string();
@@ -484,6 +431,67 @@ impl CalendarSource for MatonGoogleCalendarSource {
     }
 }
 
+#[derive(Debug, Deserialize)]
+struct GoogleCalendarEventsResponse {
+    #[serde(default)]
+    items: Vec<GoogleCalendarItem>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GoogleCalendarItem {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    summary: Option<String>,
+    #[serde(default)]
+    start: Option<GoogleEventTime>,
+    #[serde(default)]
+    end: Option<GoogleEventTime>,
+    #[serde(default)]
+    attendees: Vec<GoogleAttendee>,
+    #[serde(default)]
+    hangout_link: Option<String>,
+    #[serde(default)]
+    location: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GoogleEventTime {
+    #[serde(default)]
+    date_time: Option<String>,
+    #[serde(default)]
+    date: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GoogleAttendee {
+    #[serde(default)]
+    email: Option<String>,
+    #[serde(default)]
+    display_name: Option<String>,
+}
+
+#[async_trait]
+impl CalendarSource for MatonGoogleCalendarSource {
+    fn source_kind(&self) -> &str {
+        "maton_google"
+    }
+
+    async fn fetch_upcoming(
+        &self,
+        from: DateTime<Utc>,
+        limit: usize,
+    ) -> VhResult<Vec<ExternalCalendarEvent>> {
+        self.fetch_window(from, end_of_tomorrow_utc(from), limit)
+            .await
+    }
+}
+
 fn parse_google_time(t: &GoogleEventTime) -> Option<(DateTime<Utc>, bool)> {
     if let Some(ref dt_str) = t.date_time {
         if let Ok(dt) = DateTime::parse_from_rfc3339(dt_str.trim()) {
@@ -514,6 +522,18 @@ pub struct IcsCalendarSource {
     target: IcsTarget,
 }
 
+pub fn normalize_ics_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("webcals://") {
+        format!("https://{}", &trimmed["webcals://".len()..])
+    } else if lower.starts_with("webcal://") {
+        format!("https://{}", &trimmed["webcal://".len()..])
+    } else {
+        trimmed.to_string()
+    }
+}
+
 impl IcsCalendarSource {
     pub fn from_file(path: impl Into<PathBuf>) -> Self {
         let raw_buf: PathBuf = path.into();
@@ -528,8 +548,42 @@ impl IcsCalendarSource {
 
     pub fn from_url(url: impl Into<String>) -> Self {
         Self {
-            target: IcsTarget::Url(url.into()),
+            target: IcsTarget::Url(normalize_ics_url(&url.into())),
         }
+    }
+
+    pub async fn fetch_window(
+        &self,
+        from: DateTime<Utc>,
+        until: DateTime<Utc>,
+        limit: usize,
+    ) -> VhResult<Vec<ExternalCalendarEvent>> {
+        let raw_ics = match &self.target {
+            IcsTarget::File(path) => tokio::fs::read_to_string(path).await.map_err(|e| {
+                VhError::Provider(format!("Failed to read .ics file '{}': {e}", path.display()))
+            })?,
+            IcsTarget::Url(url) => {
+                let normalized_url = normalize_ics_url(url);
+                let client = build_http_client(&normalized_url)?;
+                let resp = client
+                    .get(&normalized_url)
+                    .header("Accept", "text/calendar, text/plain, */*")
+                    .send()
+                    .await
+                    .map_err(|e| VhError::Provider(format!("Failed to fetch .ics URL: {e}")))?;
+                if !resp.status().is_success() {
+                    return Err(VhError::Provider(format!(
+                        "ICS feed returned HTTP {}",
+                        resp.status()
+                    )));
+                }
+                resp.text()
+                    .await
+                    .map_err(|e| VhError::Provider(format!("Failed to read .ics body: {e}")))?
+            }
+        };
+
+        parse_ics_events_in_window(&raw_ics, from, until, limit)
     }
 }
 
@@ -547,31 +601,8 @@ impl CalendarSource for IcsCalendarSource {
         from: DateTime<Utc>,
         limit: usize,
     ) -> VhResult<Vec<ExternalCalendarEvent>> {
-        let raw_ics = match &self.target {
-            IcsTarget::File(path) => tokio::fs::read_to_string(path).await.map_err(|e| {
-                VhError::Provider(format!("Failed to read .ics file '{}': {e}", path.display()))
-            })?,
-            IcsTarget::Url(url) => {
-                let client = build_http_client(url)?;
-                let resp = client
-                    .get(url)
-                    .header("Accept", "text/calendar, text/plain, */*")
-                    .send()
-                    .await
-                    .map_err(|e| VhError::Provider(format!("Failed to fetch .ics URL: {e}")))?;
-                if !resp.status().is_success() {
-                    return Err(VhError::Provider(format!(
-                        "ICS feed returned HTTP {}",
-                        resp.status()
-                    )));
-                }
-                resp.text()
-                    .await
-                    .map_err(|e| VhError::Provider(format!("Failed to read .ics body: {e}")))?
-            }
-        };
-
-        parse_ics_events(&raw_ics, from, limit)
+        self.fetch_window(from, end_of_tomorrow_utc(from), limit)
+            .await
     }
 }
 
@@ -583,9 +614,20 @@ pub fn parse_ics_events(
     from: DateTime<Utc>,
     limit: usize,
 ) -> VhResult<Vec<ExternalCalendarEvent>> {
+    parse_ics_events_in_window(raw_ics, from, end_of_tomorrow_utc(from), limit)
+}
+
+/// Pure-Rust RFC 5545 `VCALENDAR` / `VEVENT` parser for an arbitrary `[from, until)` window,
+/// supporting `RRULE` (`FREQ=DAILY` / `FREQ=WEEKLY`, `INTERVAL`, `COUNT`, `UNTIL`, `BYDAY`)
+/// and `EXDATE` exclusions.
+pub fn parse_ics_events_in_window(
+    raw_ics: &str,
+    from: DateTime<Utc>,
+    until: DateTime<Utc>,
+    limit: usize,
+) -> VhResult<Vec<ExternalCalendarEvent>> {
     let lines = unfold_ics_lines(raw_ics);
     let tz_offsets = extract_vtimezone_offsets(&lines);
-    let horizon_end = end_of_tomorrow_utc(from);
 
     let mut in_vevent = false;
     let mut uid: Option<String> = None;
@@ -597,6 +639,8 @@ pub fn parse_ics_events(
     let mut location: Option<String> = None;
     let mut url: Option<String> = None;
     let mut attendees: Vec<String> = Vec::new();
+    let mut rrule: Option<String> = None;
+    let mut exdates: Vec<DateTime<Utc>> = Vec::new();
     let mut event_seq: usize = 0;
 
     let mut results: Vec<(DateTime<Utc>, ExternalCalendarEvent)> = Vec::new();
@@ -614,6 +658,8 @@ pub fn parse_ics_events(
             location = None;
             url = None;
             attendees.clear();
+            rrule = None;
+            exdates.clear();
             continue;
         }
 
@@ -629,42 +675,85 @@ pub fn parse_ics_events(
                     if let Some((start_dt, is_all_day)) = dtstart {
                         let resolved_end = dtend.unwrap_or_else(|| {
                             if let Some(secs) = duration_secs {
-                                start_dt + Duration::seconds(secs.max(60))
+                                Duration::try_seconds(secs.max(60))
+                                    .and_then(|d| start_dt.checked_add_signed(d))
+                                    .unwrap_or(start_dt)
                             } else if is_all_day {
-                                start_dt + Duration::days(1)
+                                start_dt
+                                    .checked_add_signed(Duration::days(1))
+                                    .unwrap_or(start_dt)
                             } else {
-                                start_dt + Duration::minutes(30)
+                                start_dt
+                                    .checked_add_signed(Duration::minutes(30))
+                                    .unwrap_or(start_dt)
                             }
                         });
 
-                        if resolved_end > from && start_dt < horizon_end {
-                            let title = summary
-                                .as_deref()
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .unwrap_or("Untitled meeting")
-                                .to_string();
-                            let external_id = uid
-                                .as_deref()
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .map(String::from)
-                                .unwrap_or_else(|| {
-                                    format!("ics-evt-{event_seq}-{}", start_dt.timestamp())
-                                });
-                            let location_or_url = url
-                                .as_deref()
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .or_else(|| {
-                                    location.as_deref().map(str::trim).filter(|s| !s.is_empty())
-                                })
-                                .map(String::from);
+                        let title = summary
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("Untitled meeting")
+                            .to_string();
+                        let base_uid = uid
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(String::from)
+                            .unwrap_or_else(|| {
+                                format!("ics-evt-{event_seq}-{}", start_dt.timestamp())
+                            });
+                        let location_or_url = url
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| {
+                                location.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                            })
+                            .map(String::from);
 
+                        let event_span = (resolved_end - start_dt).max(Duration::minutes(1));
+
+                        if let Some(ref rrule_raw) = rrule {
+                            let occurrences = expand_rrule_occurrences(
+                                start_dt,
+                                is_all_day,
+                                event_span,
+                                rrule_raw,
+                                &exdates,
+                                from,
+                                until,
+                                &tz_offsets,
+                            );
+                            for occ_start in occurrences {
+                                let occ_end = occ_start
+                                    .checked_add_signed(event_span)
+                                    .unwrap_or(DateTime::<Utc>::MAX_UTC);
+                                let occ_id = format!("{base_uid}#{}", occ_start.timestamp());
+                                results.push((
+                                    occ_start,
+                                    ExternalCalendarEvent {
+                                        external_id: occ_id,
+                                        title: title.clone(),
+                                        starts_at: occ_start
+                                            .to_rfc3339_opts(SecondsFormat::Secs, true),
+                                        ends_at: occ_end
+                                            .to_rfc3339_opts(SecondsFormat::Secs, true),
+                                        attendees: attendees.clone(),
+                                        location_or_url: location_or_url.clone(),
+                                        suggested_area: Area::Meetings,
+                                        suggested_sub_area: Some("Work".into()),
+                                    },
+                                ));
+                            }
+                        } else if !is_exdate(&exdates, start_dt, is_all_day)
+                            && resolved_end > from
+                            && start_dt < until
+                        {
                             results.push((
                                 start_dt,
                                 ExternalCalendarEvent {
-                                    external_id,
+                                    external_id: base_uid,
                                     title,
                                     starts_at: start_dt.to_rfc3339_opts(SecondsFormat::Secs, true),
                                     ends_at: resolved_end
@@ -716,6 +805,16 @@ pub fn parse_ics_events(
             "URL" => {
                 url = Some(raw_val.trim().to_string());
             }
+            "RRULE" => {
+                rrule = Some(raw_val.trim().to_string());
+            }
+            "EXDATE" => {
+                for part in raw_val.split(',') {
+                    if let Some((dt, _)) = parse_ics_datetime(part, &params_map, &tz_offsets) {
+                        exdates.push(dt);
+                    }
+                }
+            }
             "ATTENDEE" => {
                 let email = strip_mailto(raw_val.trim());
                 let cn = params_map
@@ -745,6 +844,286 @@ pub fn parse_ics_events(
         .take(limit.max(1))
         .map(|(_, ev)| ev)
         .collect())
+}
+
+fn is_exdate(exdates: &[DateTime<Utc>], occ_start: DateTime<Utc>, is_all_day: bool) -> bool {
+    if is_all_day {
+        let occ_date = occ_start.date_naive();
+        exdates.iter().any(|ex| ex.date_naive() == occ_date)
+    } else {
+        exdates.iter().any(|ex| *ex == occ_start)
+    }
+}
+
+fn parse_rrule_weekday(token: &str) -> Option<Weekday> {
+    let clean = token.trim().to_ascii_uppercase();
+    let suffix = if clean.len() >= 2 {
+        &clean[clean.len() - 2..]
+    } else {
+        clean.as_str()
+    };
+    match suffix {
+        "MO" => Some(Weekday::Mon),
+        "TU" => Some(Weekday::Tue),
+        "WE" => Some(Weekday::Wed),
+        "TH" => Some(Weekday::Thu),
+        "FR" => Some(Weekday::Fri),
+        "SA" => Some(Weekday::Sat),
+        "SU" => Some(Weekday::Sun),
+        _ => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn expand_rrule_occurrences(
+    dtstart: DateTime<Utc>,
+    is_all_day: bool,
+    event_span: Duration,
+    rrule_raw: &str,
+    exdates: &[DateTime<Utc>],
+    from: DateTime<Utc>,
+    until: DateTime<Utc>,
+    tz_offsets: &HashMap<String, i32>,
+) -> Vec<DateTime<Utc>> {
+    const MAX_RRULE_STEPS: usize = 500;
+
+    let mut freq: Option<String> = None;
+    let mut interval: i64 = 1;
+    let mut count: Option<usize> = None;
+    let mut rrule_until: Option<DateTime<Utc>> = None;
+    let mut byday: Vec<Weekday> = Vec::new();
+
+    for part in rrule_raw.split(';') {
+        let Some((k, v)) = part.split_once('=') else {
+            continue;
+        };
+        match k.trim().to_ascii_uppercase().as_str() {
+            "FREQ" => freq = Some(v.trim().to_ascii_uppercase()),
+            "INTERVAL" => {
+                let iv_trimmed = v.trim();
+                if let Ok(iv) = iv_trimmed.parse::<i64>() {
+                    interval = iv.max(1);
+                } else if !iv_trimmed.is_empty() && iv_trimmed.chars().all(|c| c.is_ascii_digit()) {
+                    interval = i64::MAX;
+                }
+            }
+            "COUNT" => {
+                if let Ok(c) = v.trim().parse::<usize>() {
+                    count = Some(c);
+                }
+            }
+            "UNTIL" => {
+                if let Some((dt, all_day_until)) =
+                    parse_ics_datetime(v.trim(), &HashMap::new(), tz_offsets)
+                {
+                    rrule_until = Some(if all_day_until {
+                        dt + Duration::days(1) - Duration::seconds(1)
+                    } else {
+                        dt
+                    });
+                }
+            }
+            "BYDAY" => {
+                for tok in v.split(',') {
+                    if let Some(wd) = parse_rrule_weekday(tok) {
+                        if !byday.contains(&wd) {
+                            byday.push(wd);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let freq_str = freq.as_deref().unwrap_or("");
+    let mut out = Vec::new();
+
+    if freq_str != "DAILY" && freq_str != "WEEKLY" {
+        if !is_exdate(exdates, dtstart, is_all_day)
+            && dtstart
+                .checked_add_signed(event_span)
+                .map(|end| end > from)
+                .unwrap_or(true)
+            && dtstart < until
+        {
+            out.push(dtstart);
+        }
+        return out;
+    }
+
+    if freq_str == "WEEKLY" && !byday.is_empty() {
+        let ordered_days = [
+            Weekday::Mon,
+            Weekday::Tue,
+            Weekday::Wed,
+            Weekday::Thu,
+            Weekday::Fri,
+            Weekday::Sat,
+            Weekday::Sun,
+        ];
+        let start_date = dtstart.date_naive();
+        let start_time = dtstart.time();
+        let mut week_monday = start_date
+            .checked_sub_days(Days::new(u64::from(
+                start_date.weekday().num_days_from_monday(),
+            )))
+            .unwrap_or(start_date);
+
+        let week_step_days_opt = interval.checked_mul(7);
+        if count.is_none() {
+            if let Some(week_step_days) = week_step_days_opt {
+                let earliest_needed = from
+                    .checked_sub_signed(event_span)
+                    .unwrap_or(from)
+                    .date_naive();
+                let diff_days = (earliest_needed - week_monday).num_days();
+                if diff_days > week_step_days {
+                    let skip_weeks = (diff_days / week_step_days) - 1;
+                    if let Some(next_monday) = skip_weeks
+                        .checked_mul(week_step_days)
+                        .and_then(|d| u64::try_from(d).ok())
+                        .and_then(|d| week_monday.checked_add_days(Days::new(d)))
+                    {
+                        week_monday = next_monday;
+                    }
+                }
+            }
+        }
+
+        let mut total_occ = 0usize;
+        let mut steps = 0usize;
+        'outer: loop {
+            if steps >= MAX_RRULE_STEPS {
+                break;
+            }
+            steps += 1;
+
+            for wd in ordered_days {
+                if !byday.contains(&wd) {
+                    continue;
+                }
+                let Some(occ_date) =
+                    week_monday.checked_add_days(Days::new(u64::from(wd.num_days_from_monday())))
+                else {
+                    break 'outer;
+                };
+                let occ_start = occ_date.and_time(start_time).and_utc();
+                if occ_start < dtstart {
+                    continue;
+                }
+                if let Some(ru) = rrule_until {
+                    if occ_start > ru {
+                        break 'outer;
+                    }
+                }
+                if occ_start >= until {
+                    break 'outer;
+                }
+                total_occ += 1;
+                if let Some(max_c) = count {
+                    if total_occ > max_c {
+                        break 'outer;
+                    }
+                }
+                if !is_exdate(exdates, occ_start, is_all_day)
+                    && occ_start
+                        .checked_add_signed(event_span)
+                        .map(|end| end > from)
+                        .unwrap_or(true)
+                    && occ_start < until
+                {
+                    out.push(occ_start);
+                }
+            }
+            let Some(next_monday) = week_step_days_opt
+                .and_then(|d| u64::try_from(d).ok())
+                .and_then(|d| week_monday.checked_add_days(Days::new(d)))
+            else {
+                break;
+            };
+            week_monday = next_monday;
+            if week_monday
+                .and_hms_opt(0, 0, 0)
+                .map(|ndt| ndt.and_utc() >= until)
+                .unwrap_or(true)
+            {
+                break;
+            }
+        }
+        return out;
+    }
+
+    let step_days_opt = if freq_str == "WEEKLY" {
+        interval.checked_mul(7)
+    } else {
+        Some(interval)
+    };
+    let mut cur = dtstart;
+
+    if count.is_none()
+        && cur
+            .checked_add_signed(event_span)
+            .map(|end| end < from)
+            .unwrap_or(false)
+    {
+        if let Some(step_days) = step_days_opt {
+            let earliest_needed = from.checked_sub_signed(event_span).unwrap_or(from);
+            let diff_days = (earliest_needed - cur).num_days();
+            if diff_days > step_days {
+                let skip_steps = (diff_days / step_days) - 1;
+                if let Some(next_cur) = skip_steps
+                    .checked_mul(step_days)
+                    .and_then(Duration::try_days)
+                    .and_then(|d| cur.checked_add_signed(d))
+                {
+                    cur = next_cur;
+                }
+            }
+        }
+    }
+
+    let mut total_occ = 0usize;
+    let mut steps = 0usize;
+    loop {
+        if steps >= MAX_RRULE_STEPS {
+            break;
+        }
+        steps += 1;
+
+        if let Some(ru) = rrule_until {
+            if cur > ru {
+                break;
+            }
+        }
+        if cur >= until {
+            break;
+        }
+        total_occ += 1;
+        if let Some(max_c) = count {
+            if total_occ > max_c {
+                break;
+            }
+        }
+        if !is_exdate(exdates, cur, is_all_day)
+            && cur
+                .checked_add_signed(event_span)
+                .map(|end| end > from)
+                .unwrap_or(true)
+            && cur < until
+        {
+            out.push(cur);
+        }
+        let Some(next_cur) = step_days_opt
+            .and_then(Duration::try_days)
+            .and_then(|d| cur.checked_add_signed(d))
+        else {
+            break;
+        };
+        cur = next_cur;
+    }
+
+    out
 }
 
 fn unfold_ics_lines(raw_ics: &str) -> Vec<String> {
@@ -1026,6 +1405,7 @@ fn parse_ics_datetime(
 }
 
 fn parse_ics_duration_secs(raw: &str) -> Option<i64> {
+    const MAX_ICS_DURATION_SECS: i64 = 366 * 86_400;
     let s = raw.strip_prefix('P').or_else(|| raw.strip_prefix("+P"))?;
     let mut total: i64 = 0;
     let mut num_buf = String::new();
@@ -1036,16 +1416,20 @@ fn parse_ics_duration_secs(raw: &str) -> Option<i64> {
         } else if ch.is_ascii_digit() {
             num_buf.push(ch);
         } else {
-            let n: i64 = num_buf.parse().ok()?;
-            num_buf.clear();
-            match (in_time, ch) {
-                (false, 'W') => total += n * 7 * 86_400,
-                (false, 'D') => total += n * 86_400,
-                (true, 'H') => total += n * 3600,
-                (true, 'M') => total += n * 60,
-                (true, 'S') => total += n,
-                _ => return None,
+            if num_buf.is_empty() {
+                return None;
             }
+            let n: i64 = num_buf.parse().unwrap_or(i64::MAX);
+            num_buf.clear();
+            let add_secs = match (in_time, ch) {
+                (false, 'W') => n.saturating_mul(7 * 86_400),
+                (false, 'D') => n.saturating_mul(86_400),
+                (true, 'H') => n.saturating_mul(3600),
+                (true, 'M') => n.saturating_mul(60),
+                (true, 'S') => n,
+                _ => return None,
+            };
+            total = total.saturating_add(add_secs).min(MAX_ICS_DURATION_SECS);
         }
     }
     if total > 0 {
@@ -1108,7 +1492,7 @@ impl VhService {
                 .filter(|s| !s.is_empty())
                 .unwrap_or(DEFAULT_MATON_GOOGLE_CALENDAR_ENDPOINT)
                 .to_string(),
-            CalendarProviderKind::IcsFile | CalendarProviderKind::IcsUrl => input
+            CalendarProviderKind::IcsFile => input
                 .endpoint_or_path
                 .as_deref()
                 .map(str::trim)
@@ -1120,6 +1504,20 @@ impl VhService {
                     ))
                 })?
                 .to_string(),
+            CalendarProviderKind::IcsUrl => {
+                let raw = input
+                    .endpoint_or_path
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        VhError::Validation(format!(
+                            "{} requires a non-empty file path or feed URL",
+                            input.provider.default_label()
+                        ))
+                    })?;
+                normalize_ics_url(raw)
+            }
         };
 
         let label = input
@@ -1284,14 +1682,45 @@ impl VhService {
         force_refresh: bool,
         now: DateTime<Utc>,
     ) -> VhResult<UpcomingCalendarSnapshot> {
+        self.list_calendar_view_internal(workspace_id, None, force_refresh, now)
+            .await
+    }
+
+    /// Lists scheduled events across `horizon_days` (clamped to `1..=31`, e.g. 7-day Calendar View),
+    /// sharing the 31-day SQLite cache and 15-minute TTL.
+    pub async fn list_calendar_view(
+        &self,
+        workspace_id: &str,
+        horizon_days: u32,
+        force_refresh: bool,
+        now: DateTime<Utc>,
+    ) -> VhResult<UpcomingCalendarSnapshot> {
+        let clamped_days = horizon_days.clamp(1, 31);
+        self.list_calendar_view_internal(workspace_id, Some(clamped_days), force_refresh, now)
+            .await
+    }
+
+    async fn list_calendar_view_internal(
+        &self,
+        workspace_id: &str,
+        horizon_days_opt: Option<u32>,
+        force_refresh: bool,
+        now: DateTime<Utc>,
+    ) -> VhResult<UpcomingCalendarSnapshot> {
         let has_key = self.has_maton_api_key()?;
         let sources = self.list_calendar_sources(workspace_id)?;
         let enabled_sources: Vec<CalendarSourceConfig> =
             sources.iter().filter(|s| s.enabled).cloned().collect();
 
+        let view_until = match horizon_days_opt {
+            Some(days) => end_of_horizon_utc(now, days),
+            None => end_of_tomorrow_utc(now),
+        };
+        let sync_until = now + Duration::days(31);
+
         if enabled_sources.is_empty() {
             let conn = self.lock_conn()?;
-            let events = load_cached_events_in_conn(&conn, workspace_id, now)?;
+            let events = load_cached_events_in_window_in_conn(&conn, workspace_id, now, view_until)?;
             return Ok(UpcomingCalendarSnapshot {
                 workspace_id: workspace_id.to_string(),
                 events,
@@ -1319,22 +1748,25 @@ impl VhService {
                 continue;
             }
 
-            let adapter: Box<dyn CalendarSource> = match src.provider {
-                CalendarProviderKind::MatonGoogle => Box::new(
-                    MatonGoogleCalendarSource::with_endpoint(
+            let fetch_res = match src.provider {
+                CalendarProviderKind::MatonGoogle => {
+                    let adapter = MatonGoogleCalendarSource::with_endpoint(
                         src.endpoint_or_path.clone(),
                         self.secret_store().clone(),
-                    ),
-                ),
+                    );
+                    adapter.fetch_window(now, sync_until, 200).await
+                }
                 CalendarProviderKind::IcsFile => {
-                    Box::new(IcsCalendarSource::from_file(&src.endpoint_or_path))
+                    let adapter = IcsCalendarSource::from_file(&src.endpoint_or_path);
+                    adapter.fetch_window(now, sync_until, 200).await
                 }
                 CalendarProviderKind::IcsUrl => {
-                    Box::new(IcsCalendarSource::from_url(src.endpoint_or_path.clone()))
+                    let adapter = IcsCalendarSource::from_url(src.endpoint_or_path.clone());
+                    adapter.fetch_window(now, sync_until, 200).await
                 }
             };
 
-            match adapter.fetch_upcoming(now, DEFAULT_UPCOMING_LIMIT).await {
+            match fetch_res {
                 Ok(fetched) => {
                     self.replace_source_cache(&src.id, workspace_id, &fetched, now)?;
                     did_fresh_sync = true;
@@ -1348,7 +1780,7 @@ impl VhService {
 
         let conn = self.lock_conn()?;
         let refreshed_sources = load_calendar_sources_in_conn(&conn, workspace_id)?;
-        let events = load_cached_events_in_conn(&conn, workspace_id, now)?;
+        let events = load_cached_events_in_window_in_conn(&conn, workspace_id, now, view_until)?;
         let last_synced_at = latest_synced_at(&refreshed_sources);
 
         let (sync_state, status_notice) = if let Some(reason) = offline_or_missing_reason {
@@ -1377,6 +1809,78 @@ impl VhService {
             status_notice,
             last_synced_at,
         })
+    }
+
+    pub fn import_ics_content(
+        &self,
+        workspace_id: &str,
+        label: Option<String>,
+        raw_ics: &str,
+        now: DateTime<Utc>,
+    ) -> VhResult<CalendarSourceConfig> {
+        {
+            let conn = self.lock_conn()?;
+            let ws_exists: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM workspaces WHERE id = ?1",
+                params![workspace_id],
+                |r| r.get(0),
+            )?;
+            if ws_exists == 0 {
+                return Err(VhError::NotFound(format!(
+                    "Workspace '{workspace_id}' not found"
+                )));
+            }
+        }
+
+        let trimmed = raw_ics.trim();
+        if !trimmed.to_ascii_uppercase().contains("BEGIN:VCALENDAR") {
+            return Err(VhError::Validation(
+                "Invalid ICS content: missing BEGIN:VCALENDAR".into(),
+            ));
+        }
+
+        // Validate parse over 365 days, and cache 31 days immediately
+        let _validated = parse_ics_events_in_window(trimmed, now, now + Duration::days(365), 100)?;
+        let cache_events = parse_ics_events_in_window(trimmed, now, now + Duration::days(31), 200)?;
+
+        let calendars_dir = self.config_dir().join("calendars");
+        std::fs::create_dir_all(&calendars_dir)?;
+
+        let raw_slug = label
+            .as_deref()
+            .unwrap_or("imported-ics")
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_lowercase()
+                } else {
+                    '-'
+                }
+            })
+            .collect::<String>();
+        let clean_slug = raw_slug.trim_matches('-');
+        let slug = if clean_slug.is_empty() {
+            "imported-ics"
+        } else {
+            clean_slug
+        };
+        let short_uid = &Uuid::new_v4().to_string()[..8];
+        let file_path = calendars_dir.join(format!("{slug}-{short_uid}.ics"));
+        std::fs::write(&file_path, trimmed)?;
+
+        let mut source = self.upsert_calendar_source(
+            UpsertCalendarSourceInput {
+                workspace_id: workspace_id.to_string(),
+                provider: CalendarProviderKind::IcsFile,
+                label: label.or_else(|| Some("Imported .ics schedule".to_string())),
+                endpoint_or_path: Some(file_path.to_string_lossy().into_owned()),
+                enabled: Some(true),
+            },
+            now,
+        )?;
+        self.replace_source_cache(&source.id, workspace_id, &cache_events, now)?;
+        source.last_synced_at = Some(now.to_rfc3339());
+        Ok(source)
     }
 
     fn is_source_cache_fresh(
@@ -1544,14 +2048,19 @@ impl VhService {
 // ============================================================================
 
 fn end_of_tomorrow_utc(from: DateTime<Utc>) -> DateTime<Utc> {
-    let day_after_tomorrow = from
+    end_of_horizon_utc(from, 2)
+}
+
+fn end_of_horizon_utc(from: DateTime<Utc>, horizon_days: u32) -> DateTime<Utc> {
+    let days = u64::from(horizon_days.max(1));
+    let target_day = from
         .date_naive()
-        .checked_add_days(Days::new(2))
+        .checked_add_days(Days::new(days))
         .unwrap_or_else(|| from.date_naive());
-    day_after_tomorrow
+    target_day
         .and_hms_opt(0, 0, 0)
         .map(|ndt| ndt.and_utc())
-        .unwrap_or_else(|| from + Duration::hours(48))
+        .unwrap_or_else(|| from + Duration::days(days as i64))
 }
 
 fn build_http_client(url: &str) -> VhResult<reqwest::Client> {
@@ -1619,7 +2128,15 @@ fn load_cached_events_in_conn(
     workspace_id: &str,
     now: DateTime<Utc>,
 ) -> VhResult<Vec<UpcomingCalendarEvent>> {
-    let horizon_end = end_of_tomorrow_utc(now);
+    load_cached_events_in_window_in_conn(conn, workspace_id, now, end_of_tomorrow_utc(now))
+}
+
+fn load_cached_events_in_window_in_conn(
+    conn: &Connection,
+    workspace_id: &str,
+    now: DateTime<Utc>,
+    horizon_end: DateTime<Utc>,
+) -> VhResult<Vec<UpcomingCalendarEvent>> {
     let mut stmt = conn.prepare(
         "SELECT cc.id,
                 cc.source_id,
@@ -1702,11 +2219,14 @@ fn format_event_day_and_time(
     now: DateTime<Utc>,
 ) -> (String, String) {
     let today = now.date_naive();
+    let tomorrow = today.succ_opt().unwrap_or(today);
     let start_date = start_dt.date_naive();
     let day_group = if start_date <= today {
         "Today".to_string()
-    } else {
+    } else if start_date == tomorrow {
         "Tomorrow".to_string()
+    } else {
+        start_dt.format("%a, %b %-d").to_string()
     };
 
     let span_secs = (end_dt - start_dt).num_seconds();
@@ -1717,18 +2237,20 @@ fn format_event_day_and_time(
         && span_secs % 86_400 == 0;
 
     let time_label = if is_all_day {
-        if day_group == "Tomorrow" {
-            "Tomorrow · All day".to_string()
-        } else {
+        if day_group == "Today" {
             "All day".to_string()
+        } else {
+            format!("{day_group} · All day")
         }
     } else {
         let start_hhmm = format!("{:02}:{:02}", start_dt.hour(), start_dt.minute());
         let end_hhmm = format!("{:02}:{:02}", end_dt.hour(), end_dt.minute());
-        if day_group == "Tomorrow" {
+        if day_group == "Today" {
+            format!("{start_hhmm}–{end_hhmm}")
+        } else if day_group == "Tomorrow" {
             format!("Tomorrow, {start_hhmm}")
         } else {
-            format!("{start_hhmm}–{end_hhmm}")
+            format!("{day_group}, {start_hhmm}–{end_hhmm}")
         }
     };
 

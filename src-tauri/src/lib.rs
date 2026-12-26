@@ -37,6 +37,20 @@ pub fn resolve_app_paths(
     (db_path, config_dir)
 }
 
+pub fn run_mcp() -> vh_core::VhResult<()> {
+    let xdg_cfg = env::var("XDG_CONFIG_HOME").ok();
+    let xdg_data = env::var("XDG_DATA_HOME").ok();
+    let home = env::var("HOME").ok();
+    let (db_path, config_dir) = resolve_app_paths(
+        xdg_cfg.as_deref(),
+        xdg_data.as_deref(),
+        home.as_deref(),
+    );
+    let service = VhService::open(&db_path, &config_dir)?;
+    let _ = service.ensure_seeded(chrono::Utc::now())?;
+    vh_core::mcp::run_mcp_stdio(service)
+}
+
 pub fn run() {
     webkit_renderer::apply_linux_wayland_webkit_safeguard();
 
@@ -149,6 +163,17 @@ pub fn run() {
             commands::toggle_workspace_context_source,
             commands::remove_workspace_context_source,
             commands::assemble_workspace_context,
+            commands::get_mcp_connector_status,
+            commands::install_claude_desktop_mcp,
+            commands::list_calendar_view,
+            commands::import_ics_content,
+            commands::get_tracking_snapshot,
+            commands::update_tracking_settings,
+            commands::analyze_capture_transcript,
+            commands::upsert_project_track,
+            commands::delete_project_track,
+            commands::get_capture_workbench_prefs,
+            commands::update_capture_workbench_prefs,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Voice Harness Tauri application");

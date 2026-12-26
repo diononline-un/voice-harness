@@ -993,6 +993,14 @@ impl Default for RecordingSessionStatus {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CaptureWorkbenchPrefs {
+    pub auto_meeting_monitor: bool,
+    pub auto_start_on_rule_match: bool,
+    pub copy_dictation_to_clipboard: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartRecordingRequest {
@@ -1662,5 +1670,50 @@ impl VhService {
             app_scratch_wav_path,
             queued_job_id,
         })
+    }
+
+    pub fn get_capture_workbench_prefs(&self) -> VhResult<CaptureWorkbenchPrefs> {
+        let conn = self.lock_conn()?;
+        let raw: Option<String> = conn
+            .query_row("SELECT extra_json FROM app_settings WHERE id = 1", [], |r| {
+                r.get(0)
+            })
+            .ok();
+        let Some(json_str) = raw else {
+            return Ok(CaptureWorkbenchPrefs::default());
+        };
+        let root: serde_json::Value =
+            serde_json::from_str(&json_str).unwrap_or_else(|_| serde_json::json!({}));
+        if let Some(sub) = root.get("capturePrefs") {
+            if let Ok(parsed) = serde_json::from_value::<CaptureWorkbenchPrefs>(sub.clone()) {
+                return Ok(parsed);
+            }
+        }
+        Ok(CaptureWorkbenchPrefs::default())
+    }
+
+    pub fn update_capture_workbench_prefs(
+        &self,
+        prefs: CaptureWorkbenchPrefs,
+    ) -> VhResult<CaptureWorkbenchPrefs> {
+        let conn = self.lock_conn()?;
+        let raw: Option<String> = conn
+            .query_row("SELECT extra_json FROM app_settings WHERE id = 1", [], |r| {
+                r.get(0)
+            })
+            .ok();
+        let mut root_map = raw
+            .as_deref()
+            .and_then(|s| {
+                serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(s).ok()
+            })
+            .unwrap_or_default();
+        root_map.insert("capturePrefs".into(), serde_json::to_value(&prefs)?);
+        let updated_json = serde_json::to_string(&serde_json::Value::Object(root_map))?;
+        conn.execute(
+            "UPDATE app_settings SET extra_json = ?1 WHERE id = 1",
+            params![updated_json],
+        )?;
+        Ok(prefs)
     }
 }

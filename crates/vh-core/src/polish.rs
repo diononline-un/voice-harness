@@ -1156,7 +1156,7 @@ impl VhService {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn persist_polish_result(
+    pub(crate) fn persist_polish_result(
         &self,
         workspace_id: &str,
         capture_id: &str,

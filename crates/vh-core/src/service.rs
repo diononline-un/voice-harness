@@ -9,11 +9,12 @@ use uuid::Uuid;
 use crate::capture::RecordingOrchestrator;
 use crate::error::{VhError, VhResult};
 use crate::models::{
-    AccentKey, AppearanceState, Area, CaptureDetail, CaptureFilter, CaptureKind, CaptureSummary,
-    DateGroup, FolderGroup, GroupedArchiveView, HistoryDateGroup, HorizonEvent, MediaStorageKind,
-    MediaType, NewCaptureInput, PolishOutputSummary, PolishProfileSummary, SpeakerSummary,
-    SuggestedDestination, TaskItem, TelemetrySnapshot, ThemeKey, TimelineSegment, TranscriptBlock,
-    UpdateAppearanceInput, WorkbenchBootstrap, WorkspaceSummary,
+    AccentKey, AppearanceState, Area, CaptureDetail, CaptureFilter, CaptureKind, CaptureSortField,
+    CaptureSortRule, CaptureSummary, DateGroup, FolderGroup, GroupedArchiveView, HistoryDateGroup,
+    HorizonEvent, MediaStorageKind, MediaType, NewCaptureInput, PolishOutputSummary,
+    PolishProfileSummary, SortDirection, SpeakerSummary, SuggestedDestination, TaskItem,
+    TelemetrySnapshot, ThemeKey, TimelineSegment, TranscriptBlock, UpdateAppearanceInput,
+    WorkbenchBootstrap, WorkspaceSummary,
 };
 use crate::pipewire_linux::default_platform_capture_source;
 pub(crate) use crate::search::{ensure_fts_triggers, rebuild_capture_fts, search_capture_ids_fts_and_like};
@@ -76,7 +77,7 @@ impl VhService {
         conn.execute_batch(include_str!("schema.sql"))?;
         ensure_fts_triggers(&conn)?;
 
-        Ok(Self {
+        let mut service = Self {
             conn: Arc::new(Mutex::new(conn)),
             config_dir,
             media_dir,
@@ -86,7 +87,9 @@ impl VhService {
             capture_source: default_platform_capture_source(),
             recording_orchestrator: Arc::new(RecordingOrchestrator::new()),
             block_edit_bursts: Arc::new(Mutex::new(HashMap::new())),
-        })
+        };
+        service.discover_worker_binary_from_env();
+        Ok(service)
     }
 
     pub(crate) fn clear_block_edit_burst(&self, block_id: &str) {
@@ -735,6 +738,8 @@ impl VhService {
             });
         }
 
+        sort_capture_summaries(&mut summaries, &filter.sort_rules);
+
         Ok(summaries)
     }
 
@@ -745,6 +750,7 @@ impl VhService {
     ) -> VhResult<GroupedArchiveView> {
         let conn = self.lock_conn()?;
         let filtered = self.list_captures_in_conn(&conn, filter, now)?;
+        let sorted_captures = filtered.clone();
 
         let mut pinned = Vec::new();
         let mut by_date: BTreeMap<DateGroup, Vec<CaptureSummary>> = BTreeMap::new();
@@ -771,6 +777,7 @@ impl VhService {
                     workspace_id: filter.workspace_id.clone(),
                     bucket: Some("All".into()),
                     tag: filter.tag.clone(),
+                    sort_rules: filter.sort_rules.clone(),
                     ..Default::default()
                 },
                 now,
@@ -799,6 +806,7 @@ impl VhService {
             pinned,
             folders,
             history_groups,
+            sorted_captures,
         })
     }
 
@@ -1638,4 +1646,53 @@ fn compute_meeting_speakers_and_timeline(
     }
 
     Ok((speakers, timeline_segments))
+}
+
+fn compare_recorded_at(a: &str, b: &str) -> std::cmp::Ordering {
+    match (
+        DateTime::parse_from_rfc3339(a),
+        DateTime::parse_from_rfc3339(b),
+    ) {
+        (Ok(ta), Ok(tb)) => ta.with_timezone(&Utc).cmp(&tb.with_timezone(&Utc)),
+        _ => a.cmp(b),
+    }
+}
+
+pub(crate) fn sort_capture_summaries(
+    summaries: &mut [CaptureSummary],
+    rules: &[CaptureSortRule],
+) {
+    let default_rules = [CaptureSortRule {
+        field: CaptureSortField::RecordedAt,
+        direction: SortDirection::Desc,
+    }];
+    let effective_rules = if rules.is_empty() {
+        &default_rules[..]
+    } else {
+        rules
+    };
+
+    summaries.sort_by(|a, b| {
+        for rule in effective_rules {
+            let ord = match rule.field {
+                CaptureSortField::RecordedAt => compare_recorded_at(&a.recorded_at, &b.recorded_at),
+                CaptureSortField::Title => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
+                CaptureSortField::DurationMs => a.duration_ms.cmp(&b.duration_ms),
+                CaptureSortField::Area => a.area.as_str().cmp(b.area.as_str()),
+                CaptureSortField::CaptureKind => {
+                    a.capture_kind.as_str().cmp(b.capture_kind.as_str())
+                }
+                CaptureSortField::Pinned => a.pinned.cmp(&b.pinned),
+            };
+            let directed = match rule.direction {
+                SortDirection::Asc => ord,
+                SortDirection::Desc => ord.reverse(),
+            };
+            if directed != std::cmp::Ordering::Equal {
+                return directed;
+            }
+        }
+        // Deterministic tie-breakers: recorded_at DESC, then id ASC
+        compare_recorded_at(&b.recorded_at, &a.recorded_at).then_with(|| a.id.cmp(&b.id))
+    });
 }

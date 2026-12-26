@@ -457,12 +457,39 @@ pub struct HistoryDateGroup {
     pub captures: Vec<CaptureSummary>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CaptureSortField {
+    RecordedAt,
+    Title,
+    DurationMs,
+    Area,
+    CaptureKind,
+    Pinned,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SortDirection {
+    Asc,
+    Desc,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureSortRule {
+    pub field: CaptureSortField,
+    pub direction: SortDirection,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GroupedArchiveView {
     pub pinned: Vec<CaptureSummary>,
     pub folders: Vec<FolderGroup>,
     pub history_groups: Vec<HistoryDateGroup>,
+    #[serde(default)]
+    pub sorted_captures: Vec<CaptureSummary>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -476,6 +503,8 @@ pub struct CaptureFilter {
     pub tag: Option<String>,
     pub pinned_only: bool,
     pub search_query: Option<String>,
+    #[serde(default)]
+    pub sort_rules: Vec<CaptureSortRule>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

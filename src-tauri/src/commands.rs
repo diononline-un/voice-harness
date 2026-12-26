@@ -6,13 +6,16 @@ use tauri::State;
 use vh_core::calendar::{
     CalendarSourceConfig, UpcomingCalendarSnapshot, UpsertCalendarSourceInput,
 };
-use vh_core::capture::{RecordingSessionStatus, StartRecordingRequest, StoppedRecordingResult};
+use vh_core::capture::{
+    CaptureWorkbenchPrefs, RecordingSessionStatus, StartRecordingRequest, StoppedRecordingResult,
+};
 use vh_core::context::{
     AddWorkspaceContextSourceInput, AssembledWorkspaceContext, WorkspaceContextSource,
 };
 use vh_core::export::{ExportedCaptureFiles, WorkspaceExportReport};
 use vh_core::http_range::BackgroundMediaServer;
 use vh_core::llm::{ConfigureLlmProviderInput, LlmProviderStatus, LlmSettingsSnapshot};
+use vh_core::mcp::McpConnectorStatus;
 use vh_core::media::{IngestMediaRequest, IngestMediaResult, MediaProbeResult};
 use vh_core::memory::{
     ConfirmMemoryCardInput, ConfirmMemoryCardResult, HarnessMemorySnapshot, HarnessVocabEntry,
@@ -31,6 +34,9 @@ use vh_core::retention::{
 };
 use vh_core::search::SearchHit;
 use vh_core::source_rules::{RecordingSetupProposal, SourceRule, UpsertSourceRuleInput};
+use vh_core::tracking::{
+    ProjectTrackSummary, TrackingSettings, UpdateTrackingSettingsInput, WorkspaceTrackingSnapshot,
+};
 use vh_core::traits::DetectedAudioStream;
 use vh_core::transcript::SplitTranscriptBlocks;
 use vh_core::{ThemeWatcherHandle, VhService};
@@ -1010,5 +1016,137 @@ pub fn assemble_workspace_context(
     state
         .service
         .assemble_workspace_context(&workspace_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn get_mcp_connector_status() -> Result<McpConnectorStatus, String> {
+    vh_core::mcp::get_mcp_connector_status().map_err(map_err)
+}
+
+#[tauri::command]
+pub fn install_claude_desktop_mcp() -> Result<McpConnectorStatus, String> {
+    vh_core::mcp::install_claude_desktop_mcp().map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn list_calendar_view(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    horizon_days: Option<u32>,
+    force_refresh: Option<bool>,
+) -> Result<UpcomingCalendarSnapshot, String> {
+    state
+        .service
+        .list_calendar_view(
+            &workspace_id,
+            horizon_days.unwrap_or(7),
+            force_refresh.unwrap_or(false),
+            Utc::now(),
+        )
+        .await
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn import_ics_content(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    label: Option<String>,
+    raw_ics: String,
+) -> Result<CalendarSourceConfig, String> {
+    state
+        .service
+        .import_ics_content(&workspace_id, label, &raw_ics, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn get_tracking_snapshot(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    capture_id: Option<String>,
+) -> Result<WorkspaceTrackingSnapshot, String> {
+    state
+        .service
+        .get_tracking_snapshot(&workspace_id, capture_id.as_deref())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn update_tracking_settings(
+    state: State<'_, AppState>,
+    input: UpdateTrackingSettingsInput,
+) -> Result<TrackingSettings, String> {
+    state
+        .service
+        .update_tracking_settings(input, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn analyze_capture_transcript(
+    state: State<'_, AppState>,
+    capture_id: String,
+    use_llm: Option<bool>,
+) -> Result<WorkspaceTrackingSnapshot, String> {
+    state
+        .service
+        .analyze_capture_transcript(&capture_id, use_llm.unwrap_or(true), Utc::now())
+        .await
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn upsert_project_track(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    name: String,
+    status: String,
+    progress_percent: u8,
+    latest_outcome: String,
+) -> Result<ProjectTrackSummary, String> {
+    state
+        .service
+        .upsert_project_track(
+            &workspace_id,
+            &name,
+            &status,
+            progress_percent,
+            &latest_outcome,
+            Utc::now(),
+        )
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn delete_project_track(
+    state: State<'_, AppState>,
+    track_id: String,
+) -> Result<(), String> {
+    state
+        .service
+        .delete_project_track(&track_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn get_capture_workbench_prefs(
+    state: State<'_, AppState>,
+) -> Result<CaptureWorkbenchPrefs, String> {
+    state
+        .service
+        .get_capture_workbench_prefs()
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn update_capture_workbench_prefs(
+    state: State<'_, AppState>,
+    prefs: CaptureWorkbenchPrefs,
+) -> Result<CaptureWorkbenchPrefs, String> {
+    state
+        .service
+        .update_capture_workbench_prefs(prefs)
         .map_err(map_err)
 }

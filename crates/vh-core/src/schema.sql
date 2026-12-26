@@ -260,3 +260,40 @@ CREATE VIRTUAL TABLE IF NOT EXISTS archive_fts USING fts5(
     tags,
     speaker_name
 );
+
+CREATE TABLE IF NOT EXISTS tracking_settings (
+    workspace_id TEXT PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE,
+    enabled INTEGER NOT NULL DEFAULT 0,
+    auto_analyze_on_transcribe INTEGER NOT NULL DEFAULT 0,
+    track_outcomes INTEGER NOT NULL DEFAULT 1,
+    track_meeting_progress INTEGER NOT NULL DEFAULT 1,
+    track_project_tracks INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS capture_insights (
+    capture_id TEXT PRIMARY KEY REFERENCES captures(id) ON DELETE CASCADE,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    outcomes_json TEXT NOT NULL DEFAULT '[]',
+    progress_status TEXT NOT NULL DEFAULT 'in_progress',
+    progress_summary TEXT NOT NULL DEFAULT '',
+    progress_percent INTEGER NOT NULL DEFAULT 0,
+    project_tracks_json TEXT NOT NULL DEFAULT '[]',
+    analyzed_with TEXT NOT NULL DEFAULT 'local_heuristic',
+    analyzed_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS project_tracks (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'at_risk', 'blocked', 'completed', 'paused')),
+    progress_percent INTEGER NOT NULL DEFAULT 0,
+    latest_outcome TEXT NOT NULL DEFAULT '',
+    last_capture_id TEXT REFERENCES captures(id) ON DELETE SET NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(workspace_id, name)
+);
+
+CREATE INDEX IF NOT EXISTS idx_project_tracks_workspace
+    ON project_tracks(workspace_id, updated_at DESC);

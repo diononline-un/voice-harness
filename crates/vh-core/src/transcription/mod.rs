@@ -366,6 +366,38 @@ fn save_persisted_transcription_settings(
 }
 
 impl VhService {
+    pub(crate) fn discover_worker_binary_from_env(&mut self) {
+        let Ok(raw_bin) = std::env::var("VH_TRANSCRIBE_WORKER_BIN") else {
+            return;
+        };
+        let trimmed = raw_bin.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let path = PathBuf::from(trimmed);
+        let is_exec = std::fs::metadata(&path)
+            .map(|meta| {
+                if !meta.is_file() {
+                    return false;
+                }
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    (meta.permissions().mode() & 0o111) != 0
+                }
+                #[cfg(not(unix))]
+                {
+                    true
+                }
+            })
+            .unwrap_or(false);
+        if is_exec {
+            if let Ok(mut guard) = self.transcription_runtime.worker_config.write() {
+                guard.executable = Some(path);
+            }
+        }
+    }
+
     pub fn models_dir(&self) -> PathBuf {
         self.media_dir()
             .parent()
@@ -1141,6 +1173,20 @@ impl VhService {
 
         if let Ok(mut guard) = self.transcription_runtime.last_telemetry.write() {
             *guard = Some(last_telem);
+        }
+
+        // Optional non-fatal transcript analysis hook when explicitly enabled for Workspace
+        if let Ok(tracking_settings) = self.get_tracking_settings(&workspace_id) {
+            if tracking_settings.enabled && tracking_settings.auto_analyze_on_transcribe {
+                if let Err(err) = self
+                    .analyze_capture_transcript(&capture_id, true, now)
+                    .await
+                {
+                    eprintln!(
+                        "[vh-core] non-fatal auto_analyze_on_transcribe error for {capture_id}: {err}"
+                    );
+                }
+            }
         }
 
         let capture = self.get_capture_detail(&capture_id, now)?;

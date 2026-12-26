@@ -20,5 +20,9 @@ serde_json.workspace = true
 tauri = { version = "2", features = [] }
 vh-core.workspace = true
 
+[features]
+# Embeds `../dist` into the standalone binary instead of loading `devUrl`.
+custom-protocol = ["tauri/custom-protocol"]
+
 [dev-dependencies]
 tempfile.workspace = true

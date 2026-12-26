@@ -5,6 +5,7 @@ import {
   PRIMARY_AREAS,
   type Area,
   type CaptureKind,
+  type CaptureWorkbenchPrefs,
   type RecordingSessionStatus,
   type RecordingSetupProposal,
   type SourceRuleMatchField,
@@ -17,6 +18,9 @@ const ALL_TARGET_AREAS: ReadonlyArray<Area> = ["Unsorted", ...PRIMARY_AREAS];
 
 export interface LiveRecordingControlBarProps {
   status: RecordingSessionStatus;
+  activeModelLabel?: string;
+  capturePrefs?: CaptureWorkbenchPrefs;
+  onUpdateCapturePrefs?: (prefs: CaptureWorkbenchPrefs) => void;
   onPause: () => Promise<void>;
   onResume: () => Promise<void>;
   onStop: () => Promise<void>;
@@ -24,6 +28,9 @@ export interface LiveRecordingControlBarProps {
 
 export function LiveRecordingControlBar({
   status,
+  activeModelLabel,
+  capturePrefs,
+  onUpdateCapturePrefs,
   onPause,
   onResume,
   onStop,
@@ -64,8 +71,17 @@ export function LiveRecordingControlBar({
         </span>
       </div>
 
-      <div className="field-label">
-        {sourceSummary} · {destSummary} · 48 kHz .opus
+      <div className="quiet-header-row">
+        <div className="field-inline">
+          <span className="field-label">
+            {sourceSummary} · {destSummary} · 48 kHz .opus
+          </span>
+        </div>
+        {activeModelLabel && (
+          <span className="kind-badge mono" aria-label="Active ASR model">
+            {activeModelLabel}
+          </span>
+        )}
       </div>
 
       <div className="meter-stack">
@@ -108,6 +124,27 @@ export function LiveRecordingControlBar({
         )}
       </div>
 
+      {status.captureKind === "Capture-Single" &&
+        capturePrefs &&
+        onUpdateCapturePrefs && (
+          <div className="stream-choice-row">
+            <label className="stream-choice-label">
+              <input
+                type="checkbox"
+                checked={capturePrefs.copyDictationToClipboard}
+                aria-label="Auto-copy dictation"
+                onChange={(e) =>
+                  onUpdateCapturePrefs({
+                    ...capturePrefs,
+                    copyDictationToClipboard: e.target.checked,
+                  })
+                }
+              />
+              <span>Auto-copy dictation</span>
+            </label>
+          </div>
+        )}
+
       <div className="quiet-header-row">
         {isPaused ? (
           <button
@@ -128,14 +165,19 @@ export function LiveRecordingControlBar({
             <span>Pause</span>
           </button>
         )}
-        <button
-          type="button"
-          className="btn btn-primary"
-          onClick={() => void onStop()}
-        >
-          <Icon name="stop" />
-          <span>Stop</span>
-        </button>
+        <div className="field-inline">
+          <span className="field-label">Transcribes on stop</span>
+          <button
+            type="button"
+            className="btn btn-primary"
+            aria-label="Stop"
+            title="Stop & Transcribe"
+            onClick={() => void onStop()}
+          >
+            <Icon name="stop" />
+            <span>Stop</span>
+          </button>
+        </div>
       </div>
     </section>
   );
@@ -144,6 +186,8 @@ export function LiveRecordingControlBar({
 export interface RecordingPopoverProps {
   workspaceId: string;
   proposal: RecordingSetupProposal | null;
+  capturePrefs?: CaptureWorkbenchPrefs;
+  onUpdateCapturePrefs?: (prefs: CaptureWorkbenchPrefs) => void;
   onRefreshProposal: () => Promise<void>;
   onStartRecording: (request: StartRecordingRequest) => Promise<void>;
   onToggleSourceRule: (ruleId: string, enabled: boolean) => Promise<void>;
@@ -155,6 +199,8 @@ export interface RecordingPopoverProps {
 export function RecordingPopover({
   workspaceId,
   proposal,
+  capturePrefs,
+  onUpdateCapturePrefs,
   onRefreshProposal,
   onStartRecording,
   onToggleSourceRule,
@@ -168,6 +214,7 @@ export function RecordingPopover({
   const [targetArea, setTargetArea] = useState<Area>("Unsorted");
   const [targetSubArea, setTargetSubArea] = useState<string>("Work");
   const [showRules, setShowRules] = useState<boolean>(false);
+  const [localCopyDictation, setLocalCopyDictation] = useState<boolean>(false);
 
   const [newRulePattern, setNewRulePattern] = useState<string>("");
   const [newRuleField, setNewRuleField] =
@@ -372,6 +419,32 @@ export function RecordingPopover({
           value={title}
           onChange={(e) => setTitle(e.target.value)}
         />
+
+        <div className="stream-choice-row">
+          <label className="stream-choice-label">
+            <input
+              type="checkbox"
+              checked={
+                capturePrefs?.copyDictationToClipboard ?? localCopyDictation
+              }
+              aria-label="Auto-copy dictation"
+              onChange={(e) => {
+                const nextChecked = e.target.checked;
+                if (onUpdateCapturePrefs) {
+                  onUpdateCapturePrefs({
+                    autoMeetingMonitor: capturePrefs?.autoMeetingMonitor ?? false,
+                    autoStartOnRuleMatch:
+                      capturePrefs?.autoStartOnRuleMatch ?? false,
+                    copyDictationToClipboard: nextChecked,
+                  });
+                } else {
+                  setLocalCopyDictation(nextChecked);
+                }
+              }}
+            />
+            <span>Auto-copy dictation</span>
+          </label>
+        </div>
 
         <div className="quiet-header-row">
           <button type="submit" className="btn btn-primary">

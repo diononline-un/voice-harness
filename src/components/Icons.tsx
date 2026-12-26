@@ -10,7 +10,12 @@ export type IconName =
   | "spark"
   | "plus"
   | "import"
-  | "clock";
+  | "export"
+  | "clock"
+  | "sort"
+  | "copy"
+  | "check"
+  | "x";
 
 export function Icon({ name }: { name: IconName }): React.ReactElement {
   return (
@@ -71,10 +76,39 @@ export function Icon({ name }: { name: IconName }): React.ReactElement {
           <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
         </>
       )}
+      {name === "export" && (
+        <>
+          <path d="M12 15V3" />
+          <path d="M8 7l4-4 4 4" />
+          <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+        </>
+      )}
       {name === "clock" && (
         <>
           <circle cx="12" cy="12" r="9" />
           <polyline points="12 7 12 12 15 14" />
+        </>
+      )}
+      {name === "sort" && (
+        <>
+          <path d="M3 6h14" />
+          <path d="M3 12h10" />
+          <path d="M3 18h6" />
+          <path d="M18 10v10" />
+          <path d="M15 17l3 3 3-3" />
+        </>
+      )}
+      {name === "copy" && (
+        <>
+          <rect x="9" y="9" width="11" height="11" rx="2" />
+          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+        </>
+      )}
+      {name === "check" && <polyline points="20 6 9 17 4 12" />}
+      {name === "x" && (
+        <>
+          <line x1="18" y1="6" x2="6" y2="18" />
+          <line x1="6" y1="6" x2="18" y2="18" />
         </>
       )}
     </svg>

@@ -311,10 +311,26 @@ export interface HistoryDateGroup {
   captures: CaptureSummary[];
 }
 
+export type CaptureSortField =
+  | "recordedAt"
+  | "title"
+  | "durationMs"
+  | "area"
+  | "captureKind"
+  | "pinned";
+
+export type SortDirection = "asc" | "desc";
+
+export interface CaptureSortRule {
+  field: CaptureSortField;
+  direction: SortDirection;
+}
+
 export interface GroupedArchiveView {
   pinned: CaptureSummary[];
   folders: FolderGroup[];
   historyGroups: HistoryDateGroup[];
+  sortedCaptures?: CaptureSummary[];
 }
 
 export interface CaptureFilter {
@@ -325,6 +341,7 @@ export interface CaptureFilter {
   tag?: string | null;
   pinnedOnly?: boolean;
   searchQuery?: string | null;
+  sortRules?: CaptureSortRule[];
 }
 
 export interface AppearanceState {
@@ -871,5 +888,87 @@ export interface HarnessMemorySnapshot {
   vocabulary: HarnessVocabEntry[];
   context: AssembledWorkspaceContext;
   telemetry: TelemetrySnapshot;
+}
+
+export interface McpToolDescriptor {
+  name: string;
+  description: string;
+}
+
+export interface McpConnectorStatus {
+  serverName: string;
+  binaryPath: string;
+  launchArgs: string[];
+  claudeConfigPath: string;
+  claudeConfigExists: boolean;
+  isInstalled: boolean;
+  configSnippetJson: string;
+  tools: McpToolDescriptor[];
+  resources: string[];
+}
+
+export interface TrackingSettings {
+  workspaceId: string;
+  enabled: boolean;
+  autoAnalyzeOnTranscribe: boolean;
+  trackOutcomes: boolean;
+  trackMeetingProgress: boolean;
+  trackProjectTracks: boolean;
+}
+
+export interface UpdateTrackingSettingsInput {
+  workspaceId: string;
+  enabled?: boolean | null;
+  autoAnalyzeOnTranscribe?: boolean | null;
+  trackOutcomes?: boolean | null;
+  trackMeetingProgress?: boolean | null;
+  trackProjectTracks?: boolean | null;
+}
+
+export interface CaptureOutcomeItem {
+  id: string;
+  kind: "outcome" | "decision" | "blocker" | (string & {});
+  summary: string;
+  sourceMs: number;
+}
+
+export interface MeetingProgressSummary {
+  status: "on_track" | "in_progress" | "blocked" | "completed" | "not_started" | (string & {});
+  progressPercent: number;
+  summary: string;
+}
+
+export interface ProjectTrackSummary {
+  id: string;
+  workspaceId: string;
+  name: string;
+  status: "active" | "at_risk" | "blocked" | "completed" | "paused" | (string & {});
+  progressPercent: number;
+  latestOutcome: string;
+  lastCaptureId: string | null;
+  lastCaptureTitle: string | null;
+  updatedAt: string;
+}
+
+export interface CaptureAnalysisInsight {
+  captureId: string;
+  workspaceId: string;
+  outcomes: CaptureOutcomeItem[];
+  progress: MeetingProgressSummary;
+  linkedTrackNames: string[];
+  analyzedWith: string;
+  analyzedAt: string;
+}
+
+export interface WorkspaceTrackingSnapshot {
+  settings: TrackingSettings;
+  activeCaptureInsight: CaptureAnalysisInsight | null;
+  projectTracks: ProjectTrackSummary[];
+}
+
+export interface CaptureWorkbenchPrefs {
+  autoMeetingMonitor: boolean;
+  autoStartOnRuleMatch: boolean;
+  copyDictationToClipboard: boolean;
 }
 

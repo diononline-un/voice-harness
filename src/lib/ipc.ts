@@ -8,10 +8,14 @@ import {
   type AssembledWorkspaceContext,
   type CalendarProviderKind,
   type CalendarSourceConfig,
+  type CaptureAnalysisInsight,
   type CaptureDetail,
   type CaptureFilter,
   type CaptureKind,
+  type CaptureOutcomeItem,
+  type CaptureSortRule,
   type CaptureSummary,
+  type CaptureWorkbenchPrefs,
   type CloudProviderKeyStatus,
   type CloudSttProvider,
   type ConfigureLlmProviderInput,
@@ -38,13 +42,16 @@ import {
   type LlmSettingsSnapshot,
   type ManualCleanupMode,
   type ManualCleanupOutcome,
+  type McpConnectorStatus,
   type MediaProbeResult,
   type MediaStorageKind,
   type MediaType,
+  type MeetingProgressSummary,
   type ModelDownloadProgress,
   type PolishOutputSummary,
   type PolishProfileSummary,
   type ProbedAudioTrack,
+  type ProjectTrackSummary,
   type RecordingSessionStatus,
   type RecordingSetupProposal,
   type RetentionSweepReport,
@@ -60,6 +67,7 @@ import {
   type StoppedRecordingResult,
   type TaskItem,
   type TelemetrySnapshot,
+  type TrackingSettings,
   type TranscriptBlock,
   type TranscriptHealRecord,
   type TranscriptionEngineSnapshot,
@@ -69,6 +77,7 @@ import {
   type UpcomingCalendarSnapshot,
   type UpdateAppearanceInput,
   type UpdatePolishProfileInput,
+  type UpdateTrackingSettingsInput,
   type UpsertCalendarSourceInput,
   type UpsertHarnessVocabInput,
   type UpsertSourceRuleInput,
@@ -77,6 +86,7 @@ import {
   type WorkspaceContextSource,
   type WorkspaceExportReport,
   type WorkspaceSummary,
+  type WorkspaceTrackingSnapshot,
 } from "../types";
 
 export interface VhIpcClient {
@@ -256,6 +266,41 @@ export interface VhIpcClient {
   assembleWorkspaceContext(
     workspaceId: string
   ): Promise<AssembledWorkspaceContext>;
+  getMcpConnectorStatus(): Promise<McpConnectorStatus>;
+  installClaudeDesktopMcp(): Promise<McpConnectorStatus>;
+  listCalendarView(
+    workspaceId: string,
+    horizonDays?: number,
+    forceRefresh?: boolean
+  ): Promise<UpcomingCalendarSnapshot>;
+  importIcsContent(
+    workspaceId: string,
+    label: string | null | undefined,
+    rawIcs: string
+  ): Promise<CalendarSourceConfig>;
+  getTrackingSnapshot(
+    workspaceId: string,
+    captureId?: string | null
+  ): Promise<WorkspaceTrackingSnapshot>;
+  updateTrackingSettings(
+    input: UpdateTrackingSettingsInput
+  ): Promise<TrackingSettings>;
+  analyzeCaptureTranscript(
+    captureId: string,
+    useLlm?: boolean
+  ): Promise<WorkspaceTrackingSnapshot>;
+  upsertProjectTrack(
+    workspaceId: string,
+    name: string,
+    status: string,
+    progressPercent: number,
+    latestOutcome: string
+  ): Promise<ProjectTrackSummary>;
+  deleteProjectTrack(trackId: string): Promise<void>;
+  getCaptureWorkbenchPrefs(): Promise<CaptureWorkbenchPrefs>;
+  updateCaptureWorkbenchPrefs(
+    prefs: CaptureWorkbenchPrefs
+  ): Promise<CaptureWorkbenchPrefs>;
 }
 
 function isTauriRuntime(): boolean {
@@ -333,6 +378,7 @@ function createTauriIpcClient(): VhIpcClient {
         filter: {
           ...filter,
           pinnedOnly: filter.pinnedOnly ?? false,
+          sortRules: filter.sortRules ?? [],
         },
       }),
     getCaptureDetail: (captureId) =>
@@ -635,6 +681,54 @@ function createTauriIpcClient(): VhIpcClient {
       call<AssembledWorkspaceContext>("assemble_workspace_context", {
         workspaceId,
       }),
+    getMcpConnectorStatus: () =>
+      call<McpConnectorStatus>("get_mcp_connector_status"),
+    installClaudeDesktopMcp: () =>
+      call<McpConnectorStatus>("install_claude_desktop_mcp"),
+    listCalendarView: (workspaceId, horizonDays, forceRefresh) =>
+      call<UpcomingCalendarSnapshot>("list_calendar_view", {
+        workspaceId,
+        horizonDays: horizonDays ?? null,
+        forceRefresh: forceRefresh ?? null,
+      }),
+    importIcsContent: (workspaceId, label, rawIcs) =>
+      call<CalendarSourceConfig>("import_ics_content", {
+        workspaceId,
+        label: label ?? null,
+        rawIcs,
+      }),
+    getTrackingSnapshot: (workspaceId, captureId) =>
+      call<WorkspaceTrackingSnapshot>("get_tracking_snapshot", {
+        workspaceId,
+        captureId: captureId ?? null,
+      }),
+    updateTrackingSettings: (input) =>
+      call<TrackingSettings>("update_tracking_settings", { input }),
+    analyzeCaptureTranscript: (captureId, useLlm) =>
+      call<WorkspaceTrackingSnapshot>("analyze_capture_transcript", {
+        captureId,
+        useLlm: useLlm ?? null,
+      }),
+    upsertProjectTrack: (
+      workspaceId,
+      name,
+      status,
+      progressPercent,
+      latestOutcome
+    ) =>
+      call<ProjectTrackSummary>("upsert_project_track", {
+        workspaceId,
+        name,
+        status,
+        progressPercent,
+        latestOutcome,
+      }),
+    deleteProjectTrack: (trackId) =>
+      call<void>("delete_project_track", { trackId }),
+    getCaptureWorkbenchPrefs: () =>
+      call<CaptureWorkbenchPrefs>("get_capture_workbench_prefs"),
+    updateCaptureWorkbenchPrefs: (prefs) =>
+      call<CaptureWorkbenchPrefs>("update_capture_workbench_prefs", { prefs }),
   };
 }
 
@@ -646,7 +740,7 @@ export interface MockCalendarFixtureEvent {
   externalId: string;
   title: string;
   timeLabel: string;
-  dayGroup: "Today" | "Tomorrow";
+  dayGroup: "Today" | "Tomorrow" | (string & {});
   suggestedSubArea?: string | null;
 }
 
@@ -1106,6 +1200,16 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
   let harnessVocabEntries: HarnessVocabEntry[] = [];
   let workspaceContextSources: WorkspaceContextSource[] = [];
   const mockRepoFixtures = new Map<string, MockRepoFixtureConfig>();
+  const importedIcsBySourceId = new Map<string, UpcomingCalendarEvent[]>();
+  let mcpInstalled = false;
+  let trackingSettingsByWorkspace = new Map<string, TrackingSettings>();
+  let captureInsightsByCaptureId = new Map<string, CaptureAnalysisInsight>();
+  let projectTracksByWorkspace = new Map<string, ProjectTrackSummary[]>();
+  let captureWorkbenchPrefs: CaptureWorkbenchPrefs = {
+    autoMeetingMonitor: false,
+    autoStartOnRuleMatch: false,
+    copyDictationToClipboard: false,
+  };
   const blockEditBursts = new Map<
     string,
     {
@@ -1199,10 +1303,63 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       .map(toSummary);
   }
 
+  function sortCapturesInMemory(
+    items: CaptureSummary[],
+    sortRules?: CaptureSortRule[]
+  ): CaptureSummary[] {
+    const effectiveRules: CaptureSortRule[] =
+      sortRules && sortRules.length > 0
+        ? sortRules
+        : [{ field: "recordedAt", direction: "desc" }];
+    return [...items].sort((a, b) => {
+      for (const rule of effectiveRules) {
+        let cmp = 0;
+        switch (rule.field) {
+          case "recordedAt": {
+            const ta = Date.parse(a.recordedAt);
+            const tb = Date.parse(b.recordedAt);
+            cmp =
+              Number.isNaN(ta) || Number.isNaN(tb)
+                ? a.recordedAt.localeCompare(b.recordedAt)
+                : ta - tb;
+            break;
+          }
+          case "title":
+            cmp = a.title.toLowerCase().localeCompare(b.title.toLowerCase());
+            break;
+          case "durationMs":
+            cmp = a.durationMs - b.durationMs;
+            break;
+          case "area":
+            cmp = a.area.localeCompare(b.area);
+            break;
+          case "captureKind":
+            cmp = a.captureKind.localeCompare(b.captureKind);
+            break;
+          case "pinned":
+            cmp = (a.pinned ? 1 : 0) - (b.pinned ? 1 : 0);
+            break;
+        }
+        if (cmp !== 0) {
+          return rule.direction === "desc" ? -cmp : cmp;
+        }
+      }
+      const tb = Date.parse(b.recordedAt);
+      const ta = Date.parse(a.recordedAt);
+      if (!Number.isNaN(tb) && !Number.isNaN(ta) && tb !== ta) {
+        return tb - ta;
+      }
+      return a.id.localeCompare(b.id);
+    });
+  }
+
   function buildGroupedArchive(filter: CaptureFilter): GroupedArchiveView {
-    const filtered = filterCaptures(filter);
-    const pinned = filtered.filter((c) => c.pinned);
-    const unpinned = filtered.filter((c) => !c.pinned);
+    const sortedCaptures = sortCapturesInMemory(
+      filterCaptures(filter),
+      filter.sortRules
+    );
+    const pinned = sortedCaptures.filter((c) => c.pinned);
+    const unpinned = sortedCaptures.filter((c) => !c.pinned);
 
     const dateOrder: DateGroup[] = ["Today", "Yesterday", "This Week", "Older"];
     const historyGroups = dateOrder
@@ -1212,19 +1369,22 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       }))
       .filter((g) => g.captures.length > 0);
 
-    const folderSource =
+    const rawFolderSource =
       (!filter.bucket || filter.bucket === "All") &&
       !filter.folder &&
       !(filter.searchQuery && filter.searchQuery.trim())
-        ? filterCaptures({
-            workspaceId: filter.workspaceId,
-            bucket: "All",
-            tag: filter.tag ?? null,
-          })
-        : filtered;
+        ? sortCapturesInMemory(
+            filterCaptures({
+              workspaceId: filter.workspaceId,
+              bucket: "All",
+              tag: filter.tag ?? null,
+            }),
+            filter.sortRules
+          )
+        : sortedCaptures;
 
     const folderMap = new Map<string, CaptureSummary[]>();
-    for (const item of folderSource) {
+    for (const item of rawFolderSource) {
       if (item.folder) {
         const arr = folderMap.get(item.folder) ?? [];
         arr.push(item);
@@ -1235,7 +1395,7 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([name, items]) => ({ name, captures: items }));
 
-    return { pinned, folders, historyGroups };
+    return { pinned, folders, historyGroups, sortedCaptures };
   }
 
   function getOpenTasksForWorkspace(workspaceId: string): TaskItem[] {
@@ -2123,6 +2283,16 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       },
     ];
     mockIcsFeeds.clear();
+    importedIcsBySourceId.clear();
+    mcpInstalled = false;
+    trackingSettingsByWorkspace = new Map();
+    captureInsightsByCaptureId = new Map();
+    projectTracksByWorkspace = new Map();
+    captureWorkbenchPrefs = {
+      autoMeetingMonitor: false,
+      autoStartOnRuleMatch: false,
+      copyDictationToClipboard: false,
+    };
     calendarCacheByWorkspace = new Map([
       [
         "ws-engineering",
@@ -2243,7 +2413,7 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       endpointOrPath: string,
       events: MockCalendarFixtureEvent[]
     ) {
-      mockIcsFeeds.set(endpointOrPath.trim(), [...events]);
+      mockIcsFeeds.set(normalizeCalendarEndpointUrl(endpointOrPath), [...events]);
     },
     setMockHardwareProfile(profile: HardwareProfile) {
       mockHardwareProfile = structuredClone(profile);
@@ -2881,147 +3051,58 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
         cssListeners.delete(onCssChanged);
       };
     },
-    listUpcomingCalendar: async (workspaceId, forceRefresh = false) => {
-      const wsSources = calendarSources.filter(
-        (s) => s.workspaceId === workspaceId
+    listUpcomingCalendar: async (workspaceId, forceRefresh = false) =>
+      syncCalendarSnapshotInMemory(workspaceId, 2, forceRefresh, true),
+    listCalendarView: async (
+      workspaceId,
+      horizonDays = 7,
+      forceRefresh = false
+    ) => syncCalendarSnapshotInMemory(workspaceId, horizonDays, forceRefresh, false),
+    importIcsContent: async (workspaceId, label, rawIcs) => {
+      const trimmed = rawIcs.trim();
+      if (!trimmed.toUpperCase().includes("BEGIN:VCALENDAR")) {
+        throw new Error("Invalid ICS content: missing BEGIN:VCALENDAR");
+      }
+      const cleanLabel = label?.trim() || "Imported .ics schedule";
+      const slug = slugifyTitle(cleanLabel, nextId("cal"));
+      const endpointOrPath = `~/.config/voice-harness/calendars/${slug}.ics`;
+      const existing = calendarSources.find(
+        (s) =>
+          s.workspaceId === workspaceId &&
+          s.provider === "ics_file" &&
+          s.endpointOrPath === endpointOrPath
       );
-      const enabledSources = wsSources.filter((s) => s.enabled);
-      const existingCache = calendarCacheByWorkspace.get(workspaceId) ?? [];
-
-      if (calendarOffline) {
-        return {
-          workspaceId,
-          events: structuredClone(existingCache),
-          sources: structuredClone(wsSources),
-          hasMatonApiKey: Boolean(matonApiKeySecret),
-          syncState: "offlineCached",
-          statusNotice:
-            existingCache.length > 0
-              ? "Offline · showing cached schedule"
-              : "Calendar unreachable · working offline",
-          lastSyncedAt:
-            wsSources
-              .map((s) => s.lastSyncedAt)
-              .filter((v): v is string => Boolean(v))
-              .sort()
-              .at(-1) ?? null,
-        };
+      const src: CalendarSourceConfig = existing
+        ? existing
+        : {
+            id: nextId("calsrc"),
+            workspaceId,
+            provider: "ics_file",
+            label: cleanLabel,
+            endpointOrPath,
+            enabled: true,
+            lastSyncedAt: new Date().toISOString(),
+            createdAt: new Date().toISOString(),
+          };
+      src.label = cleanLabel;
+      src.enabled = true;
+      src.lastSyncedAt = new Date().toISOString();
+      if (!existing) {
+        calendarSources.push(src);
       }
 
-      if (enabledSources.length === 0) {
-        return {
-          workspaceId,
-          events: structuredClone(existingCache),
-          sources: structuredClone(wsSources),
-          hasMatonApiKey: Boolean(matonApiKeySecret),
-          syncState: existingCache.length > 0 ? "cached" : "unconfigured",
-          statusNotice: null,
-          lastSyncedAt: null,
-        };
-      }
+      const parsedEvents = parseIcsEventsInMemory(trimmed, src);
+      importedIcsBySourceId.set(src.id, parsedEvents);
 
-      let missingKeyNotice: string | null = null;
-      let didSync = false;
-      const nowIso = "2026-12-15T16:00:00Z";
-      const nextEvents: UpcomingCalendarEvent[] = [];
+      const otherEvents = (calendarCacheByWorkspace.get(workspaceId) ?? []).filter(
+        (ev) => ev.sourceId !== src.id
+      );
+      const merged = [...otherEvents, ...parsedEvents].sort((a, b) =>
+        a.startsAt.localeCompare(b.startsAt)
+      );
+      calendarCacheByWorkspace.set(workspaceId, merged);
 
-      for (const src of enabledSources) {
-        if (src.provider === "maton_google") {
-          if (!matonApiKeySecret) {
-            missingKeyNotice =
-              existingCache.length > 0
-                ? "Maton API key not set · showing cached schedule"
-                : "Add Maton API key in Calendar to sync";
-            const cachedForSrc = existingCache.filter(
-              (ev) => ev.sourceId === src.id
-            );
-            nextEvents.push(...cachedForSrc);
-            continue;
-          }
-          if (forceRefresh || !src.lastSyncedAt) {
-            src.lastSyncedAt = nowIso;
-            didSync = true;
-          }
-          mockMatonEvents.forEach((item, idx) => {
-            nextEvents.push({
-              id: `calevt-${src.id}-${item.externalId}`,
-              sourceId: src.id,
-              sourceProvider: src.provider,
-              sourceLabel: src.label,
-              externalId: item.externalId,
-              title: item.title,
-              startsAt:
-                item.dayGroup === "Today"
-                  ? `2026-12-15T18:0${idx}:00Z`
-                  : `2026-12-16T09:0${idx}:00Z`,
-              endsAt:
-                item.dayGroup === "Today"
-                  ? `2026-12-15T18:4${idx}:00Z`
-                  : `2026-12-16T09:4${idx}:00Z`,
-              dayGroup: item.dayGroup,
-              timeLabel: item.timeLabel,
-              attendees: [],
-              locationOrUrl: null,
-              suggestedArea: "Meetings",
-              suggestedSubArea: item.suggestedSubArea ?? "Work",
-            });
-          });
-        } else {
-          if (forceRefresh || !src.lastSyncedAt) {
-            src.lastSyncedAt = nowIso;
-            didSync = true;
-          }
-          const feedItems = mockIcsFeeds.get(src.endpointOrPath) ?? [];
-          feedItems.forEach((item, idx) => {
-            nextEvents.push({
-              id: `calevt-${src.id}-${item.externalId}`,
-              sourceId: src.id,
-              sourceProvider: src.provider,
-              sourceLabel: src.label,
-              externalId: item.externalId,
-              title: item.title,
-              startsAt:
-                item.dayGroup === "Today"
-                  ? `2026-12-15T19:0${idx}:00Z`
-                  : `2026-12-16T09:3${idx}:00Z`,
-              endsAt:
-                item.dayGroup === "Today"
-                  ? `2026-12-15T19:3${idx}:00Z`
-                  : `2026-12-16T10:1${idx}:00Z`,
-              dayGroup: item.dayGroup,
-              timeLabel: item.timeLabel,
-              attendees: [],
-              locationOrUrl: null,
-              suggestedArea: "Meetings",
-              suggestedSubArea: item.suggestedSubArea ?? "Work",
-            });
-          });
-        }
-      }
-
-      nextEvents.sort((a, b) => a.startsAt.localeCompare(b.startsAt));
-      calendarCacheByWorkspace.set(workspaceId, nextEvents);
-
-      return {
-        workspaceId,
-        events: structuredClone(nextEvents),
-        sources: structuredClone(
-          calendarSources.filter((s) => s.workspaceId === workspaceId)
-        ),
-        hasMatonApiKey: Boolean(matonApiKeySecret),
-        syncState: missingKeyNotice
-          ? "offlineCached"
-          : didSync
-            ? "synced"
-            : "cached",
-        statusNotice: missingKeyNotice,
-        lastSyncedAt:
-          enabledSources
-            .map((s) => s.lastSyncedAt)
-            .filter((v): v is string => Boolean(v))
-            .sort()
-            .at(-1) ?? null,
-      };
+      return structuredClone(src);
     },
     setMatonApiKey: async (apiKey) => {
       const trimmed = apiKey.trim();
@@ -3036,10 +3117,14 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       return false;
     },
     upsertCalendarSource: async (input) => {
-      const endpointOrPath =
+      const rawEndpoint =
         input.provider === "maton_google"
           ? input.endpointOrPath?.trim() || DEFAULT_MATON_ENDPOINT
           : (input.endpointOrPath ?? "").trim();
+      const endpointOrPath =
+        input.provider === "ics_url"
+          ? normalizeCalendarEndpointUrl(rawEndpoint)
+          : rawEndpoint;
       if (!endpointOrPath) {
         throw new Error("Calendar path or URL cannot be empty");
       }
@@ -3082,6 +3167,7 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
     removeCalendarSource: async (sourceId) => {
       const target = calendarSources.find((s) => s.id === sourceId);
       calendarSources = calendarSources.filter((s) => s.id !== sourceId);
+      importedIcsBySourceId.delete(sourceId);
       if (target) {
         const prev = calendarCacheByWorkspace.get(target.workspaceId) ?? [];
         calendarCacheByWorkspace.set(
@@ -4035,6 +4121,15 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
         cpuRtfLabel: `${rtfPrefix} ${rtfX.toFixed(1)}x RTF · ${peakRssMib} MiB`,
       };
 
+      const trackingSettings = getTrackingSettingsInMemory(cap.workspaceId);
+      if (trackingSettings.enabled && trackingSettings.autoAnalyzeOnTranscribe) {
+        try {
+          analyzeCaptureTranscriptInMemory(cap.id, true);
+        } catch {
+          // Non-fatal: tracking failure never fails transcription
+        }
+      }
+
       const telemetry = buildInMemoryTelemetry(cap.workspaceId, cap.asrModel);
       return structuredClone({
         outcome: "processed" as const,
@@ -4106,6 +4201,15 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
         activeModel: nextQueued.modelLabel,
         cpuRtfLabel: `${rtfPrefix} ${rtfX.toFixed(1)}x RTF · ${peakRssMib} MiB`,
       };
+
+      const trackingSettings = getTrackingSettingsInMemory(cap.workspaceId);
+      if (trackingSettings.enabled && trackingSettings.autoAnalyzeOnTranscribe) {
+        try {
+          analyzeCaptureTranscriptInMemory(cap.id, true);
+        } catch {
+          // Non-fatal: tracking failure never fails transcription
+        }
+      }
 
       const telemetry = buildInMemoryTelemetry(cap.workspaceId, cap.asrModel);
       return structuredClone({
@@ -4731,7 +4835,748 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
     },
     assembleWorkspaceContext: async (workspaceId) =>
       structuredClone(assembleWorkspaceContextInMemory(workspaceId)),
+    getMcpConnectorStatus: async () => structuredClone(buildMcpStatusInMemory()),
+    installClaudeDesktopMcp: async () => {
+      mcpInstalled = true;
+      return structuredClone(buildMcpStatusInMemory());
+    },
+    getTrackingSnapshot: async (workspaceId, captureId) => {
+      const settings = getTrackingSettingsInMemory(workspaceId);
+      const activeCaptureInsight = captureId
+        ? captureInsightsByCaptureId.get(captureId) ?? null
+        : null;
+      const projectTracks = projectTracksByWorkspace.get(workspaceId) ?? [];
+      return structuredClone({
+        settings,
+        activeCaptureInsight,
+        projectTracks,
+      });
+    },
+    updateTrackingSettings: async (input: UpdateTrackingSettingsInput) => {
+      const current = getTrackingSettingsInMemory(input.workspaceId);
+      const updated: TrackingSettings = {
+        workspaceId: input.workspaceId,
+        enabled:
+          input.enabled !== undefined && input.enabled !== null
+            ? input.enabled
+            : current.enabled,
+        autoAnalyzeOnTranscribe:
+          input.autoAnalyzeOnTranscribe !== undefined &&
+          input.autoAnalyzeOnTranscribe !== null
+            ? input.autoAnalyzeOnTranscribe
+            : current.autoAnalyzeOnTranscribe,
+        trackOutcomes:
+          input.trackOutcomes !== undefined && input.trackOutcomes !== null
+            ? input.trackOutcomes
+            : current.trackOutcomes,
+        trackMeetingProgress:
+          input.trackMeetingProgress !== undefined &&
+          input.trackMeetingProgress !== null
+            ? input.trackMeetingProgress
+            : current.trackMeetingProgress,
+        trackProjectTracks:
+          input.trackProjectTracks !== undefined &&
+          input.trackProjectTracks !== null
+            ? input.trackProjectTracks
+            : current.trackProjectTracks,
+      };
+      trackingSettingsByWorkspace.set(input.workspaceId, updated);
+      return structuredClone(updated);
+    },
+    analyzeCaptureTranscript: async (captureId, useLlm = false) =>
+      structuredClone(analyzeCaptureTranscriptInMemory(captureId, useLlm)),
+    upsertProjectTrack: async (
+      workspaceId,
+      name,
+      status,
+      progressPercent,
+      latestOutcome
+    ) => {
+      const created = upsertProjectTrackInMemory(
+        workspaceId,
+        name,
+        status,
+        progressPercent,
+        latestOutcome,
+        null,
+        null
+      );
+      return structuredClone(created);
+    },
+    deleteProjectTrack: async (trackId) => {
+      for (const [wsId, list] of projectTracksByWorkspace.entries()) {
+        const idx = list.findIndex((t) => t.id === trackId);
+        if (idx >= 0) {
+          list.splice(idx, 1);
+          projectTracksByWorkspace.set(wsId, list);
+          return;
+        }
+      }
+      throw new Error(`Project track '${trackId}' not found`);
+    },
+    getCaptureWorkbenchPrefs: async () =>
+      structuredClone(captureWorkbenchPrefs),
+    updateCaptureWorkbenchPrefs: async (prefs) => {
+      captureWorkbenchPrefs = {
+        autoMeetingMonitor: Boolean(prefs.autoMeetingMonitor),
+        autoStartOnRuleMatch: Boolean(prefs.autoStartOnRuleMatch),
+        copyDictationToClipboard: Boolean(prefs.copyDictationToClipboard),
+      };
+      return structuredClone(captureWorkbenchPrefs);
+    },
   };
+
+  function normalizeCalendarEndpointUrl(raw: string): string {
+    return raw.trim().replace(/^webcals?:\/\//i, "https://");
+  }
+
+  function formatCalendarDayLabel(dateMs: number, todayStartMs: number): string {
+    const dayMs = 86_400_000;
+    const d = new Date(dateMs);
+    const eventDayStart = Date.UTC(
+      d.getUTCFullYear(),
+      d.getUTCMonth(),
+      d.getUTCDate()
+    );
+    const diffDays = Math.round((eventDayStart - todayStartMs) / dayMs);
+    if (diffDays === 0) return "Today";
+    if (diffDays === 1) return "Tomorrow";
+    const weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const months = [
+      "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+      "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    return `${weekdays[d.getUTCDay()]}, ${months[d.getUTCMonth()]} ${d.getUTCDate()}`;
+  }
+
+  function parseIcsDateTime(rawVal: string): number | null {
+    const val = rawVal.trim();
+    const fullMatch = val.match(
+      /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z?$/
+    );
+    if (fullMatch) {
+      const [, y, m, d, hh, mm, ss] = fullMatch;
+      return Date.UTC(
+        Number(y),
+        Number(m) - 1,
+        Number(d),
+        Number(hh),
+        Number(mm),
+        Number(ss)
+      );
+    }
+    const dateOnlyMatch = val.match(/^(\d{4})(\d{2})(\d{2})$/);
+    if (dateOnlyMatch) {
+      const [, y, m, d] = dateOnlyMatch;
+      return Date.UTC(Number(y), Number(m) - 1, Number(d), 9, 0, 0);
+    }
+    const parsed = Date.parse(val);
+    return Number.isNaN(parsed) ? null : parsed;
+  }
+
+  function parseIcsEventsInMemory(
+    rawIcs: string,
+    src: CalendarSourceConfig
+  ): UpcomingCalendarEvent[] {
+    const unfolded = rawIcs.replace(/\r?\n[ \t]/g, "");
+    const lines = unfolded.split(/\r?\n/);
+    const now = new Date();
+    const todayStartMs = Date.UTC(
+      now.getUTCFullYear(),
+      now.getUTCMonth(),
+      now.getUTCDate()
+    );
+    const windowEndMs = todayStartMs + 31 * 86_400_000;
+
+    const events: UpcomingCalendarEvent[] = [];
+    let inEvent = false;
+    let uid = "";
+    let summary = "";
+    let dtStartMs: number | null = null;
+    let dtEndMs: number | null = null;
+    let location: string | null = null;
+    let rrule = "";
+    const attendees: string[] = [];
+    const exdates = new Set<number>();
+
+    const flushEvent = (): void => {
+      if (!summary || dtStartMs === null) return;
+      const durationMs =
+        dtEndMs !== null && dtEndMs >= dtStartMs
+          ? dtEndMs - dtStartMs
+          : 30 * 60_000;
+
+      const occurrences: number[] = [];
+      if (rrule) {
+        const parts = Object.fromEntries(
+          rrule
+            .split(";")
+            .map((p) => p.split("=", 2))
+            .filter((p) => p.length === 2)
+        );
+        const freq = (parts.FREQ || "").toUpperCase();
+        const interval = Math.max(1, Number.parseInt(parts.INTERVAL || "1", 10) || 1);
+        const countLimit = parts.COUNT
+          ? Math.min(500, Math.max(1, Number.parseInt(parts.COUNT, 10) || 1))
+          : 500;
+        const untilMs = parts.UNTIL ? parseIcsDateTime(parts.UNTIL) : null;
+        const stepDays = freq === "WEEKLY" ? 7 * interval : freq === "DAILY" ? interval : 0;
+
+        if (stepDays > 0) {
+          let cur = dtStartMs;
+          for (let step = 0; step < countLimit; step += 1) {
+            if (untilMs !== null && cur > untilMs) break;
+            if (cur >= windowEndMs) break;
+            if (cur >= todayStartMs && !exdates.has(cur)) {
+              occurrences.push(cur);
+            }
+            cur += stepDays * 86_400_000;
+          }
+        }
+      } else if (!exdates.has(dtStartMs)) {
+        occurrences.push(dtStartMs);
+      }
+
+      occurrences.forEach((occMs, occIdx) => {
+        const endMs = occMs + durationMs;
+        const sDate = new Date(occMs);
+        const eDate = new Date(endMs);
+        const sHm = `${String(sDate.getUTCHours()).padStart(2, "0")}:${String(
+          sDate.getUTCMinutes()
+        ).padStart(2, "0")}`;
+        const eHm = `${String(eDate.getUTCHours()).padStart(2, "0")}:${String(
+          eDate.getUTCMinutes()
+        ).padStart(2, "0")}`;
+        const dayGroup = formatCalendarDayLabel(occMs, todayStartMs);
+        const extId = uid ? `${uid}-${occIdx}` : `${nextId("ics")}-${occIdx}`;
+        events.push({
+          id: `calevt-${src.id}-${extId}`,
+          sourceId: src.id,
+          sourceProvider: src.provider,
+          sourceLabel: src.label,
+          externalId: extId,
+          title: summary,
+          startsAt: sDate.toISOString(),
+          endsAt: eDate.toISOString(),
+          dayGroup,
+          timeLabel:
+            dayGroup === "Today"
+              ? `${sHm}–${eHm}`
+              : `${dayGroup}, ${sHm}`,
+          attendees: [...attendees],
+          locationOrUrl: location,
+          suggestedArea: "Meetings",
+          suggestedSubArea: "Work",
+        });
+      });
+    };
+
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (line === "BEGIN:VEVENT") {
+        inEvent = true;
+        uid = "";
+        summary = "";
+        dtStartMs = null;
+        dtEndMs = null;
+        location = null;
+        rrule = "";
+        attendees.length = 0;
+        exdates.clear();
+        continue;
+      }
+      if (line === "END:VEVENT") {
+        if (inEvent) flushEvent();
+        inEvent = false;
+        continue;
+      }
+      if (!inEvent || !line.includes(":")) continue;
+
+      const colonIdx = line.indexOf(":");
+      const propPart = line.slice(0, colonIdx).toUpperCase();
+      const propName = propPart.split(";")[0];
+      const value = line.slice(colonIdx + 1).trim();
+
+      if (propName === "UID") uid = value;
+      else if (propName === "SUMMARY") summary = value;
+      else if (propName === "DTSTART") dtStartMs = parseIcsDateTime(value);
+      else if (propName === "DTEND") dtEndMs = parseIcsDateTime(value);
+      else if (propName === "LOCATION") location = value || null;
+      else if (propName === "RRULE") rrule = value;
+      else if (propName === "ATTENDEE") {
+        const cleaned = value.replace(/^mailto:/i, "").trim();
+        if (cleaned) attendees.push(cleaned);
+      } else if (propName === "EXDATE") {
+        for (const item of value.split(",")) {
+          const exMs = parseIcsDateTime(item);
+          if (exMs !== null) exdates.add(exMs);
+        }
+      }
+    }
+
+    return events;
+  }
+
+  function filterEventsForHorizon(
+    events: UpcomingCalendarEvent[],
+    horizonDays: number,
+    upcomingOnly: boolean
+  ): UpcomingCalendarEvent[] {
+    if (upcomingOnly) {
+      return events.filter(
+        (ev) => ev.dayGroup === "Today" || ev.dayGroup === "Tomorrow"
+      );
+    }
+    const clampedHorizon = Math.min(31, Math.max(1, Math.round(horizonDays)));
+    const now = new Date();
+    const todayStartMs = Date.UTC(
+      now.getUTCFullYear(),
+      now.getUTCMonth(),
+      now.getUTCDate()
+    );
+    const horizonEndMs = todayStartMs + clampedHorizon * 86_400_000;
+    return events.filter((ev) => {
+      if (ev.sourceProvider === "local_cache") return true;
+      if (ev.dayGroup === "Today" || ev.dayGroup === "Tomorrow") return true;
+      const ms = Date.parse(ev.startsAt);
+      if (Number.isNaN(ms)) return true;
+      return ms >= todayStartMs && ms < horizonEndMs;
+    });
+  }
+
+  async function syncCalendarSnapshotInMemory(
+    workspaceId: string,
+    horizonDays: number,
+    forceRefresh: boolean,
+    upcomingOnly: boolean
+  ): Promise<UpcomingCalendarSnapshot> {
+    const wsSources = calendarSources.filter(
+      (s) => s.workspaceId === workspaceId
+    );
+    const enabledSources = wsSources.filter((s) => s.enabled);
+    const existingCache = calendarCacheByWorkspace.get(workspaceId) ?? [];
+
+    if (calendarOffline) {
+      return {
+        workspaceId,
+        events: structuredClone(
+          filterEventsForHorizon(existingCache, horizonDays, upcomingOnly)
+        ),
+        sources: structuredClone(wsSources),
+        hasMatonApiKey: Boolean(matonApiKeySecret),
+        syncState: "offlineCached",
+        statusNotice:
+          existingCache.length > 0
+            ? "Offline · showing cached schedule"
+            : "Calendar unreachable · working offline",
+        lastSyncedAt:
+          wsSources
+            .map((s) => s.lastSyncedAt)
+            .filter((v): v is string => Boolean(v))
+            .sort()
+            .at(-1) ?? null,
+      };
+    }
+
+    if (enabledSources.length === 0) {
+      return {
+        workspaceId,
+        events: structuredClone(
+          filterEventsForHorizon(existingCache, horizonDays, upcomingOnly)
+        ),
+        sources: structuredClone(wsSources),
+        hasMatonApiKey: Boolean(matonApiKeySecret),
+        syncState: existingCache.length > 0 ? "cached" : "unconfigured",
+        statusNotice: null,
+        lastSyncedAt: null,
+      };
+    }
+
+    let missingKeyNotice: string | null = null;
+    let didSync = false;
+    const nowIso = "2026-12-15T16:00:00Z";
+    const nextEvents: UpcomingCalendarEvent[] = [];
+
+    for (const src of enabledSources) {
+      if (src.provider === "maton_google") {
+        if (!matonApiKeySecret) {
+          missingKeyNotice =
+            existingCache.length > 0
+              ? "Maton API key not set · showing cached schedule"
+              : "Add Maton API key in Calendar to sync";
+          const cachedForSrc = existingCache.filter(
+            (ev) => ev.sourceId === src.id
+          );
+          nextEvents.push(...cachedForSrc);
+          continue;
+        }
+        if (forceRefresh || !src.lastSyncedAt) {
+          src.lastSyncedAt = nowIso;
+          didSync = true;
+        }
+        mockMatonEvents.forEach((item, idx) => {
+          nextEvents.push({
+            id: `calevt-${src.id}-${item.externalId}`,
+            sourceId: src.id,
+            sourceProvider: src.provider,
+            sourceLabel: src.label,
+            externalId: item.externalId,
+            title: item.title,
+            startsAt:
+              item.dayGroup === "Today"
+                ? `2026-12-15T18:0${idx}:00Z`
+                : `2026-12-16T09:0${idx}:00Z`,
+            endsAt:
+              item.dayGroup === "Today"
+                ? `2026-12-15T18:4${idx}:00Z`
+                : `2026-12-16T09:4${idx}:00Z`,
+            dayGroup: item.dayGroup,
+            timeLabel: item.timeLabel,
+            attendees: [],
+            locationOrUrl: null,
+            suggestedArea: "Meetings",
+            suggestedSubArea: item.suggestedSubArea ?? "Work",
+          });
+        });
+      } else {
+        if (forceRefresh || !src.lastSyncedAt) {
+          src.lastSyncedAt = nowIso;
+          didSync = true;
+        }
+        const imported = importedIcsBySourceId.get(src.id);
+        if (imported) {
+          nextEvents.push(...imported);
+        } else {
+          const feedItems = mockIcsFeeds.get(src.endpointOrPath) ?? [];
+          feedItems.forEach((item, idx) => {
+            nextEvents.push({
+              id: `calevt-${src.id}-${item.externalId}`,
+              sourceId: src.id,
+              sourceProvider: src.provider,
+              sourceLabel: src.label,
+              externalId: item.externalId,
+              title: item.title,
+              startsAt:
+                item.dayGroup === "Today"
+                  ? `2026-12-15T19:0${idx}:00Z`
+                  : `2026-12-16T09:3${idx}:00Z`,
+              endsAt:
+                item.dayGroup === "Today"
+                  ? `2026-12-15T19:3${idx}:00Z`
+                  : `2026-12-16T10:1${idx}:00Z`,
+              dayGroup: item.dayGroup,
+              timeLabel: item.timeLabel,
+              attendees: [],
+              locationOrUrl: null,
+              suggestedArea: "Meetings",
+              suggestedSubArea: item.suggestedSubArea ?? "Work",
+            });
+          });
+        }
+      }
+    }
+
+    nextEvents.sort((a, b) => a.startsAt.localeCompare(b.startsAt));
+    calendarCacheByWorkspace.set(workspaceId, nextEvents);
+
+    return {
+      workspaceId,
+      events: structuredClone(
+        filterEventsForHorizon(nextEvents, horizonDays, upcomingOnly)
+      ),
+      sources: structuredClone(
+        calendarSources.filter((s) => s.workspaceId === workspaceId)
+      ),
+      hasMatonApiKey: Boolean(matonApiKeySecret),
+      syncState: missingKeyNotice
+        ? "offlineCached"
+        : didSync
+          ? "synced"
+          : "cached",
+      statusNotice: missingKeyNotice,
+      lastSyncedAt:
+        enabledSources
+          .map((s) => s.lastSyncedAt)
+          .filter((v): v is string => Boolean(v))
+          .sort()
+          .at(-1) ?? null,
+    };
+  }
+
+  function buildMcpStatusInMemory(): McpConnectorStatus {
+    const binaryPath = "/usr/local/bin/voice-harness";
+    const launchArgs = ["--mcp"];
+    const configSnippetJson = JSON.stringify(
+      {
+        mcpServers: {
+          "voice-harness": {
+            command: binaryPath,
+            args: launchArgs,
+          },
+        },
+      },
+      null,
+      2
+    );
+    return {
+      serverName: "voice-harness",
+      binaryPath,
+      launchArgs,
+      claudeConfigPath: "~/.config/Claude/claude_desktop_config.json",
+      claudeConfigExists: mcpInstalled,
+      isInstalled: mcpInstalled,
+      configSnippetJson,
+      tools: [
+        {
+          name: "list_workspaces",
+          description: "List Voice Harness workspaces and capture counts",
+        },
+        {
+          name: "list_captures",
+          description: "List and sort captures in a workspace with optional filters",
+        },
+        {
+          name: "get_capture_transcript",
+          description:
+            "Read capture metadata, speakers, transcript blocks, notes, polish outputs, and tasks",
+        },
+        {
+          name: "search_archive",
+          description:
+            "Search transcripts, editor notes, tags, speakers, and polish outputs",
+        },
+        {
+          name: "generate_summary_and_action_items",
+          description:
+            "Persist or generate non-destructive summary and timestamp-linked tasks without mutating Transcript",
+        },
+        {
+          name: "list_upcoming_calendar",
+          description: "List upcoming calendar events for a workspace",
+        },
+        {
+          name: "get_project_tracking",
+          description:
+            "Read optional workspace outcomes, meeting progress, and project tracks",
+        },
+      ],
+      resources: [
+        "voice-harness://workspaces/{id}/captures",
+        "voice-harness://captures/{id}/transcript",
+      ],
+    };
+  }
+
+  function analyzeCaptureTranscriptInMemory(
+    captureId: string,
+    useLlm = false
+  ): WorkspaceTrackingSnapshot {
+    const cap = captures.find((c) => c.id === captureId);
+    if (!cap) {
+      throw new Error(`Capture '${captureId}' not found`);
+    }
+    const settings = getTrackingSettingsInMemory(cap.workspaceId);
+    if (!settings.enabled) {
+      throw new Error(
+        "Optional transcript analysis is disabled for this Workspace. Enable it in Tracking settings first."
+      );
+    }
+
+    const analyzedAt = new Date().toISOString();
+    if (cap.blocks.length === 0) {
+      const emptyInsight: CaptureAnalysisInsight = {
+        captureId: cap.id,
+        workspaceId: cap.workspaceId,
+        outcomes: [],
+        progress: {
+          status: "not_started",
+          progressPercent: 0,
+          summary: "",
+        },
+        linkedTrackNames: [],
+        analyzedWith: useLlm ? "byok_llm" : "local_heuristic",
+        analyzedAt,
+      };
+      captureInsightsByCaptureId.set(cap.id, emptyInsight);
+      return {
+        settings,
+        activeCaptureInsight: emptyInsight,
+        projectTracks: projectTracksByWorkspace.get(cap.workspaceId) ?? [],
+      };
+    }
+
+    const outcomes: CaptureOutcomeItem[] = [];
+    if (settings.trackOutcomes) {
+      for (const blk of cap.blocks) {
+        const text = blk.text.trim();
+        if (!text) continue;
+        const lower = text.toLowerCase();
+        const kind =
+          lower.includes("block") || lower.includes("issue") || lower.includes("risk")
+            ? "blocker"
+            : lower.includes("lock") ||
+                lower.includes("decid") ||
+                lower.includes("agreed") ||
+                lower.includes("bypass") ||
+                lower.includes("avoid")
+              ? "decision"
+              : "outcome";
+        outcomes.push({
+          id: nextId("out"),
+          kind,
+          summary: text.length > 140 ? `${text.slice(0, 137)}...` : text,
+          sourceMs: blk.startMs,
+        });
+      }
+    }
+
+    let progress: MeetingProgressSummary = {
+      status: "in_progress",
+      progressPercent: 0,
+      summary: "",
+    };
+    if (settings.trackMeetingProgress) {
+      const totalTasks = cap.tasks.length;
+      const doneTasks = cap.tasks.filter((t) => t.done).length;
+      const hasBlocker = outcomes.some((o) => o.kind === "blocker");
+      const pct =
+        totalTasks > 0
+          ? Math.round((doneTasks / totalTasks) * 100)
+          : outcomes.length > 0
+            ? 65
+            : 25;
+      const status = hasBlocker
+        ? "blocked"
+        : totalTasks > 0 && doneTasks === totalTasks
+          ? "completed"
+          : outcomes.length > 0
+            ? "on_track"
+            : "in_progress";
+      progress = {
+        status,
+        progressPercent: pct,
+        summary: `${outcomes.length} captured point(s) · ${doneTasks}/${totalTasks} tasks complete.`,
+      };
+    }
+
+    const linkedTrackNames: string[] = [];
+    if (settings.trackProjectTracks) {
+      const trackName =
+        (cap.folder && cap.folder.trim()) ||
+        cap.title.split(":")[0].trim() ||
+        "General";
+      linkedTrackNames.push(trackName);
+      const trackStatus =
+        progress.status === "blocked"
+          ? "blocked"
+          : progress.status === "completed"
+            ? "completed"
+            : "active";
+      upsertProjectTrackInMemory(
+        cap.workspaceId,
+        trackName,
+        trackStatus,
+        progress.progressPercent,
+        outcomes[0]?.summary ?? progress.summary,
+        cap.id,
+        cap.title
+      );
+    }
+
+    const hasActiveLlm =
+      useLlm &&
+      Boolean(activePolishProviderId) &&
+      llmProviders.some(
+        (p) =>
+          p.id === activePolishProviderId &&
+          (!p.requiresApiKey || llmApiKeys.has(p.id))
+      );
+
+    const insight: CaptureAnalysisInsight = {
+      captureId: cap.id,
+      workspaceId: cap.workspaceId,
+      outcomes,
+      progress,
+      linkedTrackNames,
+      analyzedWith: hasActiveLlm ? activePolishProviderId! : "local_heuristic",
+      analyzedAt,
+    };
+    captureInsightsByCaptureId.set(cap.id, insight);
+
+    return {
+      settings,
+      activeCaptureInsight: insight,
+      projectTracks: projectTracksByWorkspace.get(cap.workspaceId) ?? [],
+    };
+  }
+
+  function getTrackingSettingsInMemory(workspaceId: string): TrackingSettings {
+    const existing = trackingSettingsByWorkspace.get(workspaceId);
+    if (existing) return existing;
+    const defaults: TrackingSettings = {
+      workspaceId,
+      enabled: false,
+      autoAnalyzeOnTranscribe: false,
+      trackOutcomes: true,
+      trackMeetingProgress: true,
+      trackProjectTracks: true,
+    };
+    trackingSettingsByWorkspace.set(workspaceId, defaults);
+    return defaults;
+  }
+
+  function upsertProjectTrackInMemory(
+    workspaceId: string,
+    name: string,
+    status: string,
+    progressPercent: number,
+    latestOutcome: string,
+    lastCaptureId: string | null,
+    lastCaptureTitle: string | null
+  ): ProjectTrackSummary {
+    const trimmedName = name.trim();
+    if (!trimmedName) {
+      throw new Error("Project track name cannot be empty");
+    }
+    const allowedStatuses = new Set([
+      "active",
+      "at_risk",
+      "blocked",
+      "completed",
+      "paused",
+    ]);
+    const safeStatus = allowedStatuses.has(status) ? status : "active";
+    const safePct = Math.min(100, Math.max(0, Math.round(progressPercent)));
+    const list = projectTracksByWorkspace.get(workspaceId) ?? [];
+    const existing = list.find(
+      (t) => t.name.toLowerCase() === trimmedName.toLowerCase()
+    );
+    const updatedAt = new Date().toISOString();
+    if (existing) {
+      existing.name = trimmedName;
+      existing.status = safeStatus;
+      existing.progressPercent = safePct;
+      existing.latestOutcome = latestOutcome;
+      if (lastCaptureId !== null) existing.lastCaptureId = lastCaptureId;
+      if (lastCaptureTitle !== null) existing.lastCaptureTitle = lastCaptureTitle;
+      existing.updatedAt = updatedAt;
+      return existing;
+    }
+    const created: ProjectTrackSummary = {
+      id: nextId("trk"),
+      workspaceId,
+      name: trimmedName,
+      status: safeStatus,
+      progressPercent: safePct,
+      latestOutcome,
+      lastCaptureId,
+      lastCaptureTitle,
+      updatedAt,
+    };
+    list.unshift(created);
+    projectTracksByWorkspace.set(workspaceId, list);
+    return created;
+  }
 
   function stripOuterPunctInMemory(tok: string): string {
     const trimmed = tok.replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9]+$/g, "");

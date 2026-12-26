@@ -26,9 +26,7 @@ export function TelemetryStatusBar({
           </button>
         )}
         <span>Model: {telemetry.activeModel}</span>
-        <span>·</span>
         <span>{telemetry.cpuRtfLabel}</span>
-        <span>·</span>
         <span>
           Polish: {telemetry.sessionPolishTokens.toLocaleString("en-US")} tok
         </span>
@@ -38,8 +36,10 @@ export function TelemetryStatusBar({
           Memory: {telemetry.vocabTermCount} vocab terms ·{" "}
           {telemetry.contextSourceCount} repos
         </span>
-        <span>·</span>
-        <span>Ctrl+K Search · Space Play · Ctrl+Shift+R Record</span>
+        <span className="status-shortcuts">
+          Ctrl+K Search · Space Play · Ctrl+Shift+R Record · Ctrl+Shift+D
+          Dictate
+        </span>
       </div>
     </footer>
   );

@@ -271,7 +271,7 @@ textarea {
 
 .vh-workbench {
   display: grid;
-  grid-template-columns: minmax(240px, 1fr) minmax(0, 2.05fr) minmax(240px, 1fr);
+  grid-template-columns: minmax(264px, 1fr) minmax(0, 2.05fr) minmax(280px, 1fr);
   min-height: 100%;
   align-items: stretch;
 }
@@ -458,7 +458,9 @@ textarea {
 }
 
 .quiet-search {
-  width: 100%;
+  flex: 1 1 0;
+  min-width: 0;
+  width: auto;
 }
 
 .quiet-search::placeholder,
@@ -1254,22 +1256,22 @@ textarea {
 }
 
 /* ==========================================================================
-   Bottom Monospace Telemetry & Shortcut Bar (28–32 px)
+   Bottom Monospace Telemetry & Shortcut Bar (32 px)
    ========================================================================== */
 
 .vh-status-bar {
   flex-shrink: 0;
-  min-height: 30px;
+  min-height: 32px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px 16px;
-  padding: 4px 16px;
+  gap: 4px 12px;
+  padding: 4px 12px;
   background: var(--surface-1);
   backdrop-filter: blur(var(--glass-blur, 16px));
   border-top: 1px solid var(--line);
-  font-size: 0.75rem;
+  font-size: 0.6875rem;
   line-height: 1.4;
   letter-spacing: 0.01em;
   color: var(--ink-secondary);
@@ -1279,19 +1281,52 @@ textarea {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
   min-width: 0;
+}
+
+.vh-status-bar .quiet-tab {
+  min-height: 24px;
+  padding: 0 8px;
+  font-size: 0.6875rem;
+}
+
+@media (min-width: 1101px) {
+  .vh-status-bar {
+    height: 32px;
+    min-height: 32px;
+    flex-wrap: nowrap;
+    white-space: nowrap;
+    overflow: hidden;
+    padding: 0 12px;
+    gap: 12px;
+    font-size: 0.6875rem;
+  }
+
+  .status-cluster {
+    flex-wrap: nowrap;
+    gap: 8px;
+    min-width: 0;
+    overflow: hidden;
+  }
 }
 
 /* ==========================================================================
    Search Row, Inline Speaker Controls, Editor Notes & Modals (Issue #11)
    ========================================================================== */
 
-.search-row {
+.search-row,
+.search-row.input-grow {
+  flex: 1 1 0;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
   min-width: 0;
+}
+
+.search-row .quiet-tab {
+  flex-shrink: 0;
+  padding: 4px 8px;
 }
 
 .single-prose-stack {
@@ -1786,6 +1821,624 @@ textarea {
 }
 
 /* ==========================================================================
+   OpenCode v2 / DeepSeek Harness / handy.computer Workbench Surfaces (M2-M4)
+   ========================================================================== */
+
+/* Compact 2-row Left Header & Dictate / Record Action Bar */
+.left-header-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+  min-width: 0;
+}
+
+.left-header-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.left-workspace-cluster {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 0;
+}
+
+.left-toolbar-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.left-header-actions-row,
+.capture-action-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.btn-dictate {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 4px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-1);
+  color: var(--ink-primary);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 140ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.btn-dictate:hover {
+  background: var(--surface-2);
+  border-color: var(--accent-text);
+}
+
+.btn-dictate[aria-pressed="true"] {
+  background: var(--accent-tint);
+  border-color: var(--accent-text);
+  color: var(--ink-primary);
+}
+
+.btn-record {
+  flex: 0 0 auto;
+}
+
+.kbd-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 4px;
+  min-height: 20px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: var(--ground);
+  color: var(--ink-muted);
+  font-family: "JetBrains Mono", "DejaVu Sans Mono", ui-monospace, monospace;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+
+/* Auto-detect Meeting Monitor Toggle & Banner */
+.autodetect-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--surface-1);
+  border: 1px solid var(--line);
+  font-size: 0.75rem;
+  color: var(--ink-secondary);
+}
+
+.autodetect-switch,
+.tracking-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
+  color: var(--ink-secondary);
+  font-size: 0.75rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 140ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.autodetect-switch[aria-checked="true"],
+.autodetect-switch[aria-pressed="true"],
+.tracking-switch[aria-checked="true"],
+.tracking-switch[aria-pressed="true"] {
+  background: var(--accent-tint);
+  border-color: var(--accent-text);
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
+.autodetect-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--accent-text);
+  background: var(--surface-1);
+  backdrop-filter: blur(var(--glass-blur, 16px));
+  font-size: 0.8125rem;
+  color: var(--ink-primary);
+}
+
+.autodetect-banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Notion-Like SortPopover & Active Sort Chips */
+.search-toolbar-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sort-trigger-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface-1);
+  color: var(--ink-secondary);
+  font-size: 0.75rem;
+  font-weight: 500;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.sort-trigger-btn:hover,
+.sort-trigger-btn[aria-expanded="true"],
+.sort-trigger-btn.is-active {
+  background: var(--surface-2);
+  border-color: var(--accent-text);
+  color: var(--ink-primary);
+}
+
+.sort-popover {
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-1);
+  backdrop-filter: blur(var(--glass-blur, 16px));
+  box-shadow: var(--shadow-elevated);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sort-rule-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sort-rule-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.sort-active-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.sort-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--ink-secondary);
+  font-size: 0.75rem;
+}
+
+.view-mode-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--ground);
+}
+
+.sorted-row-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.area-micro-badge,
+.kind-micro-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 4px;
+  min-height: 20px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: var(--surface-1);
+  color: var(--ink-muted);
+  font-size: 0.6875rem;
+  font-weight: 500;
+}
+
+/* Transcript Sheet Toolbar & Copy Transcript Pill */
+.transcript-toolbar-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 4px 0;
+}
+
+.copy-transcript-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  padding: 4px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-1);
+  color: var(--ink-primary);
+  font-size: 0.75rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.copy-transcript-pill:hover {
+  background: var(--surface-2);
+  border-color: var(--accent-text);
+}
+
+.copy-feedback-badge {
+  font-size: 0.75rem;
+  color: var(--ok-text);
+  font-weight: 500;
+}
+
+/* Agent Worker Panel (DeepSeek Harness: MCP Connector + Provider APIs) */
+.agent-worker-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 0 0;
+  border-top: 1px solid var(--line);
+  border-right: none;
+  border-bottom: none;
+  border-left: none;
+  border-radius: 0;
+  background: transparent;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.agent-worker-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 8px;
+}
+
+.agent-tab-btn {
+  min-height: 28px;
+  padding: 4px 12px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 0.75rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.agent-tab-btn:hover {
+  color: var(--ink-primary);
+  background: var(--surface-2);
+}
+
+.agent-tab-btn[aria-selected="true"],
+.agent-tab-btn[aria-pressed="true"] {
+  color: var(--ink-primary);
+  background: var(--surface-2);
+  border-color: var(--accent-text);
+  font-weight: 600;
+}
+
+.mcp-status-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 0 0;
+  border-top: 1px solid var(--line);
+  border-right: none;
+  border-bottom: none;
+  border-left: none;
+  border-radius: 0;
+  background: transparent;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.mcp-path-value,
+.field-stack .mono {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.mcp-status-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--line-strong);
+  background: var(--ground);
+  color: var(--warn-text);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.mcp-status-badge.is-installed {
+  color: var(--ok-text);
+  border-color: var(--ok-text);
+}
+
+.mcp-tool-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+}
+
+.mcp-tool-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 0;
+  border-radius: 0;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  font-size: 0.75rem;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.mcp-snippet-pre {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--ground);
+  color: var(--ink-secondary);
+  font-family: "JetBrains Mono", "DejaVu Sans Mono", ui-monospace, monospace;
+  font-size: 0.6875rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  max-width: 100%;
+  overflow-x: hidden;
+}
+
+.provider-worker-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* Expanded Multi-Day Calendar View Modal / Drawer & ICS Import */
+.calendar-view-modal {
+  max-width: 720px;
+  max-height: 86vh;
+}
+
+.calendar-view-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.calendar-day-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.calendar-day-heading {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--line);
+}
+
+.calendar-event-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+}
+
+.calendar-event-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+}
+
+.calendar-source-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: var(--ground);
+  color: var(--ink-secondary);
+  font-size: 0.75rem;
+}
+
+.calendar-ics-import-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.calendar-ics-textarea {
+  width: 100%;
+  min-height: 96px;
+  padding: 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  background: var(--ground);
+  color: var(--ink-primary);
+  font-family: "JetBrains Mono", "DejaVu Sans Mono", ui-monospace, monospace;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  resize: vertical;
+}
+
+/* Optional Transcript Analysis & Tracking Panel */
+.tracking-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.tracking-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tracking-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tracking-outcome-list,
+.project-track-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tracking-outcome-row,
+.project-track-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 0;
+  border-radius: 0;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  font-size: 0.8125rem;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.outcome-kind-badge,
+.track-status-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 8px;
+  min-height: 20px;
+  border-radius: 4px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
+  color: var(--ink-secondary);
+  font-size: 0.6875rem;
+  font-weight: 600;
+}
+
+.tracking-progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tracking-progress-bar {
+  width: 100%;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+
+.tracking-progress-fill {
+  height: 100%;
+  border-radius: 3px;
+  background: var(--accent-fill);
+  transition: width 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* ==========================================================================
    Responsive Breakpoints: 1100 px & 760 px down to 390 px (DESIGN.md §5)
    ========================================================================== */
 
@@ -1823,6 +2476,22 @@ textarea {
   .single-paragraph {
     grid-template-columns: minmax(0, 1fr);
     gap: 8px;
+  }
+
+  .vh-status-bar {
+    min-height: 32px;
+    height: auto;
+    padding: 4px 12px;
+    gap: 4px 8px;
+  }
+
+  .status-cluster {
+    flex-wrap: wrap;
+    gap: 4px 8px;
+  }
+
+  .status-shortcuts {
+    display: none;
   }
 }
 

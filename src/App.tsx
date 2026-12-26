@@ -21,6 +21,8 @@ import type {
   Area,
   AreaRetentionPolicy,
   CaptureDetail,
+  CaptureSortRule,
+  CaptureWorkbenchPrefs,
   CompanionEngineState,
   ConfigureLlmProviderInput,
   CreatePolishProfileInput,
@@ -28,12 +30,14 @@ import type {
   IngestMediaRequest,
   LlmSettingsSnapshot,
   ManualCleanupMode,
+  McpConnectorStatus,
   PolishProfileSummary,
   PrimaryBucket,
   RecordingSessionStatus,
   RecordingSetupProposal,
   RetentionSweepReport,
   SearchHit,
+  SourceRuleMatchResult,
   StartRecordingRequest,
   TaskItem,
   TelemetrySnapshot,
@@ -43,6 +47,7 @@ import type {
   UpdatePolishProfileInput,
   UpsertSourceRuleInput,
   WorkspaceSummary,
+  WorkspaceTrackingSnapshot,
 } from "./types";
 
 export interface AppProps {
@@ -103,6 +108,12 @@ const DEFAULT_RECORDING_STATUS: RecordingSessionStatus = {
   matchedRuleLabel: null,
 };
 
+const DEFAULT_CAPTURE_PREFS: CaptureWorkbenchPrefs = {
+  autoMeetingMonitor: false,
+  autoStartOnRuleMatch: false,
+  copyDictationToClipboard: false,
+};
+
 export function App({
   client = vhIpc,
   pendingMemoryCardsOverride,
@@ -143,6 +154,10 @@ export function App({
   const [activeSubArea, setActiveSubArea] = useState<string>("All");
   const [activeTag, setActiveTag] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>("");
+  const [sortRules, setSortRules] = useState<CaptureSortRule[]>([]);
+  const [archiveViewMode, setArchiveViewMode] = useState<"grouped" | "sorted">(
+    "grouped"
+  );
 
   const [currentTimeMs, setCurrentTimeMs] = useState<number>(94_000);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
@@ -152,12 +167,19 @@ export function App({
     useState<RecordingSetupProposal | null>(null);
   const [recordingStatus, setRecordingStatus] =
     useState<RecordingSessionStatus>(DEFAULT_RECORDING_STATUS);
+  const [capturePrefs, setCapturePrefs] =
+    useState<CaptureWorkbenchPrefs>(DEFAULT_CAPTURE_PREFS);
+  const [matchedMeetingBanner, setMatchedMeetingBanner] =
+    useState<SourceRuleMatchResult | null>(null);
   const [isTranscribing, setIsTranscribing] = useState<boolean>(false);
   const [isPolishing, setIsPolishing] = useState<boolean>(false);
   const [polishError, setPolishError] = useState<string | null>(null);
   const [llmSettings, setLlmSettings] = useState<LlmSettingsSnapshot | null>(
     null
   );
+  const [mcpStatus, setMcpStatus] = useState<McpConnectorStatus | null>(null);
+  const [trackingSnapshot, setTrackingSnapshot] =
+    useState<WorkspaceTrackingSnapshot | null>(null);
   const [polishModalTab, setPolishModalTab] = useState<PolishModalTab | null>(
     null
   );
@@ -175,6 +197,8 @@ export function App({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const mediaClockDrivingRef = useRef<boolean>(false);
   const blockEditSeqRef = useRef<Record<string, number>>({});
+  const dismissedMatchKeyRef = useRef<string | null>(null);
+  const autoStartedMatchKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -223,6 +247,20 @@ export function App({
           if (!cancelled) setRecordingStatus(status);
         })
         .catch(() => {});
+
+      void client
+        .getCaptureWorkbenchPrefs()
+        .then((prefs) => {
+          if (!cancelled) setCapturePrefs(prefs);
+        })
+        .catch(() => {});
+
+      void client
+        .getMcpConnectorStatus()
+        .then((status) => {
+          if (!cancelled) setMcpStatus(status);
+        })
+        .catch(() => {});
     });
 
     let unlisten: (() => void) | null = null;
@@ -244,6 +282,38 @@ export function App({
     };
   }, [client]);
 
+  const refreshTrackingSnapshot = useCallback(
+    async (wsId: string, captureId: string | null): Promise<void> => {
+      if (!wsId) return;
+      try {
+        const snap = await client.getTrackingSnapshot(wsId, captureId);
+        setTrackingSnapshot(snap);
+      } catch {
+        // Non-blocking optional tracking load
+      }
+    },
+    [client]
+  );
+
+  useEffect(() => {
+    if (!activeWorkspaceId) {
+      setTrackingSnapshot(null);
+      return;
+    }
+    let cancelled = false;
+    void client
+      .getTrackingSnapshot(activeWorkspaceId, activeCapture?.id ?? null)
+      .then((snap) => {
+        if (!cancelled) {
+          setTrackingSnapshot(snap);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [client, activeWorkspaceId, activeCapture?.id]);
+
   const refreshArchive = useCallback(
     async (
       wsId: string,
@@ -251,7 +321,8 @@ export function App({
       subArea: string,
       tag: string | null,
       query: string,
-      preferredCaptureId?: string | null
+      preferredCaptureId?: string | null,
+      rules: CaptureSortRule[] = sortRules
     ) => {
       if (!wsId) return;
       const [nextArchive, nextWorkspaces, nextTags, nextOpenTasks] =
@@ -262,6 +333,7 @@ export function App({
             subArea: bucket === "Meetings" ? subArea : null,
             tag,
             searchQuery: query || null,
+            sortRules: rules,
           }),
           client.listWorkspaces(),
           client.listWorkspaceTags(wsId),
@@ -279,10 +351,15 @@ export function App({
         ),
       ];
 
+      const fallbackId =
+        (rules.length > 0 ? nextArchive.sortedCaptures?.[0]?.id : undefined) ??
+        allVisibleIds[0] ??
+        null;
+
       const targetId =
         preferredCaptureId && allVisibleIds.includes(preferredCaptureId)
           ? preferredCaptureId
-          : allVisibleIds[0] ?? null;
+          : fallbackId;
 
       if (targetId) {
         const detail = await client.getCaptureDetail(targetId);
@@ -292,7 +369,7 @@ export function App({
         setActiveCapture(null);
       }
     },
-    [client]
+    [client, sortRules]
   );
 
   useEffect(() => {
@@ -332,6 +409,19 @@ export function App({
     setWorkspaceOpenTasks(boot.workspaceOpenTasks);
     setTelemetry(boot.telemetry);
     setCurrentTimeMs(boot.activeCapture?.blocks[0]?.startMs ?? 0);
+    if (sortRules.length > 0) {
+      void client
+        .listGroupedArchive({
+          workspaceId: boot.activeWorkspaceId,
+          bucket: "All",
+          subArea: null,
+          tag: null,
+          searchQuery: null,
+          sortRules,
+        })
+        .then((sortedArchive) => setArchive(sortedArchive))
+        .catch(() => {});
+    }
     void client
       .listUpcomingCalendar(boot.activeWorkspaceId, false)
       .then((snap) => setUpcomingCalendar(snap))
@@ -441,6 +531,21 @@ export function App({
     );
   }
 
+  async function handleChangeSortRules(
+    nextRules: CaptureSortRule[]
+  ): Promise<void> {
+    setSortRules(nextRules);
+    await refreshArchive(
+      activeWorkspaceId,
+      activeBucket,
+      activeSubArea,
+      activeTag,
+      searchQuery,
+      activeCapture?.id,
+      nextRules
+    );
+  }
+
   async function handleSelectCapture(captureId: string): Promise<void> {
     const detail = await client.getCaptureDetail(captureId);
     setActiveCapture(detail);
@@ -496,9 +601,158 @@ export function App({
       const status = await client.startRecordingSession(request);
       setRecordingStatus(status);
       setShowRecordingPopover(false);
+      setMatchedMeetingBanner(null);
     },
     [client]
   );
+
+  const handleStartDictation = useCallback(async (): Promise<void> => {
+    if (!activeWorkspaceId || recordingStatus.state !== "idle" || isTranscribing) {
+      return;
+    }
+    const status = await client.startRecordingSession({
+      workspaceId: activeWorkspaceId,
+      captureKind: "Capture-Single",
+      selectedStreamNodeIds: [],
+      targetArea: "Recordings",
+      targetSubArea: null,
+      lockRuleDestination: false,
+    });
+    setRecordingStatus(status);
+    setShowRecordingPopover(false);
+    setMatchedMeetingBanner(null);
+  }, [activeWorkspaceId, client, isTranscribing, recordingStatus.state]);
+
+  const handleUpdateCapturePrefs = useCallback(
+    async (nextPrefs: CaptureWorkbenchPrefs): Promise<void> => {
+      setCapturePrefs(nextPrefs);
+      if (!nextPrefs.autoMeetingMonitor) {
+        dismissedMatchKeyRef.current = null;
+        autoStartedMatchKeyRef.current = null;
+        setMatchedMeetingBanner(null);
+      }
+      try {
+        const saved = await client.updateCaptureWorkbenchPrefs(nextPrefs);
+        setCapturePrefs(saved);
+      } catch {
+        // Keep optimistic state if persistence fails transiently
+      }
+    },
+    [client]
+  );
+
+  const handleToggleAutoMeetingMonitor = useCallback(
+    async (enabled: boolean): Promise<void> => {
+      await handleUpdateCapturePrefs({
+        ...capturePrefs,
+        autoMeetingMonitor: enabled,
+      });
+    },
+    [capturePrefs, handleUpdateCapturePrefs]
+  );
+
+  const handleStartDetectedMeeting = useCallback(async (): Promise<void> => {
+    if (
+      !activeWorkspaceId ||
+      !matchedMeetingBanner ||
+      recordingStatus.state !== "idle" ||
+      isTranscribing
+    ) {
+      return;
+    }
+    await handleStartRecording({
+      workspaceId: activeWorkspaceId,
+      captureKind: matchedMeetingBanner.rule.captureKind,
+      selectedStreamNodeIds: [matchedMeetingBanner.matchedStream.nodeId],
+      targetArea: matchedMeetingBanner.rule.targetArea,
+      targetSubArea: matchedMeetingBanner.rule.targetSubArea,
+      lockRuleDestination: true,
+    });
+  }, [
+    activeWorkspaceId,
+    handleStartRecording,
+    isTranscribing,
+    matchedMeetingBanner,
+    recordingStatus.state,
+  ]);
+
+  const handleDismissMeetingBanner = useCallback((): void => {
+    if (!matchedMeetingBanner) return;
+    dismissedMatchKeyRef.current = `${matchedMeetingBanner.rule.id}:${matchedMeetingBanner.matchedStream.nodeId}`;
+    setMatchedMeetingBanner(null);
+  }, [matchedMeetingBanner]);
+
+  useEffect(() => {
+    if (
+      !capturePrefs.autoMeetingMonitor ||
+      !activeWorkspaceId ||
+      recordingStatus.state !== "idle" ||
+      isTranscribing
+    ) {
+      return;
+    }
+    let cancelled = false;
+    const pollForMeeting = async (): Promise<void> => {
+      try {
+        const proposal = await client.inspectRecordingSetup(activeWorkspaceId);
+        if (cancelled) return;
+        const match = proposal.matchedRule;
+        const isDuplexMatch =
+          match !== null &&
+          match.rule.enabled &&
+          match.matchedStream.hasActiveOutput &&
+          match.matchedStream.hasActiveMic;
+
+        if (!isDuplexMatch || !match) {
+          autoStartedMatchKeyRef.current = null;
+          setMatchedMeetingBanner(null);
+          return;
+        }
+
+        const matchKey = `${match.rule.id}:${match.matchedStream.nodeId}`;
+        if (dismissedMatchKeyRef.current === matchKey) {
+          setMatchedMeetingBanner(null);
+          return;
+        }
+
+        if (capturePrefs.autoStartOnRuleMatch) {
+          if (autoStartedMatchKeyRef.current === matchKey) return;
+          autoStartedMatchKeyRef.current = matchKey;
+          await handleStartRecording({
+            workspaceId: activeWorkspaceId,
+            captureKind: match.rule.captureKind,
+            selectedStreamNodeIds: [match.matchedStream.nodeId],
+            targetArea: match.rule.targetArea,
+            targetSubArea: match.rule.targetSubArea,
+            lockRuleDestination: true,
+          });
+          return;
+        }
+
+        setMatchedMeetingBanner(match);
+      } catch {
+        // Non-blocking background monitor
+      }
+    };
+
+    void pollForMeeting();
+    const timer = window.setInterval(() => {
+      void pollForMeeting();
+    }, 3000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [
+    activeWorkspaceId,
+    capturePrefs.autoMeetingMonitor,
+    capturePrefs.autoStartOnRuleMatch,
+    client,
+    handleStartRecording,
+    isTranscribing,
+    recordingStatus.state,
+  ]);
 
   const handlePauseRecording = useCallback(async (): Promise<void> => {
     const status = await client.pauseRecordingSession();
@@ -540,13 +794,44 @@ export function App({
       if (outcome.outcome === "processed") {
         setActiveCapture(outcome.capture);
         setTelemetry(outcome.telemetry);
+        if (
+          capturePrefs.copyDictationToClipboard &&
+          outcome.capture.captureKind === "Capture-Single"
+        ) {
+          const text = outcome.capture.blocks
+            .map((b) => b.text.trim())
+            .filter(Boolean)
+            .join("\n\n");
+          if (
+            text &&
+            typeof navigator !== "undefined" &&
+            navigator.clipboard?.writeText
+          ) {
+            try {
+              await navigator.clipboard.writeText(text);
+            } catch {
+              // Ignore clipboard permission errors in headless environments
+            }
+          }
+        }
+        void refreshTrackingSnapshot(
+          outcome.capture.workspaceId,
+          outcome.capture.id
+        );
       }
     } catch {
       // Queued job stays available for inspection/retry in Engine modal if unconfigured
     } finally {
       setIsTranscribing(false);
     }
-  }, [activeBucket, activeWorkspaceId, client, refreshArchive]);
+  }, [
+    activeBucket,
+    activeWorkspaceId,
+    capturePrefs.copyDictationToClipboard,
+    client,
+    refreshArchive,
+    refreshTrackingSnapshot,
+  ]);
 
   const handleHotkeyRecordToggle = useCallback(async () => {
     if (!activeWorkspaceId) return;
@@ -813,7 +1098,7 @@ export function App({
     await handleJumpToCaptureMs(hit.captureId, hit.jumpMs);
   }
 
-  async function handleRunPolish(
+  async function executePolish(
     profileId: string,
     providerOverride?: string | null,
     modelOverride?: string | null
@@ -856,10 +1141,20 @@ export function App({
           ),
         }));
       }
-    } catch (err) {
-      setPolishError(err instanceof Error ? err.message : String(err));
     } finally {
       setIsPolishing(false);
+    }
+  }
+
+  async function handleRunPolish(
+    profileId: string,
+    providerOverride?: string | null,
+    modelOverride?: string | null
+  ): Promise<void> {
+    try {
+      await executePolish(profileId, providerOverride, modelOverride);
+    } catch (err) {
+      setPolishError(err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -992,6 +1287,55 @@ export function App({
     await handleRefreshCalendar(false);
   }
 
+  async function handleImportIcsContent(
+    label: string | null,
+    rawIcs: string
+  ): Promise<void> {
+    if (!activeWorkspaceId) return;
+    await client.importIcsContent(activeWorkspaceId, label, rawIcs);
+    await handleRefreshCalendar(true);
+  }
+
+  async function handleLoadCalendarView(
+    horizonDays: number,
+    forceRefresh: boolean
+  ): Promise<UpcomingCalendarSnapshot> {
+    if (!activeWorkspaceId) return upcomingCalendar;
+    return client.listCalendarView(activeWorkspaceId, horizonDays, forceRefresh);
+  }
+
+  async function handleCaptureUpdated(): Promise<void> {
+    if (!activeCapture) return;
+    const [reloaded, nextOpenTasks, nextTelem] = await Promise.all([
+      client.getCaptureDetail(activeCapture.id),
+      activeWorkspaceId
+        ? client.listWorkspaceOpenTasks(activeWorkspaceId)
+        : Promise.resolve([]),
+      activeWorkspaceId
+        ? client.getTelemetry(activeWorkspaceId, activeCapture.asrModel)
+        : Promise.resolve(null),
+    ]);
+    setActiveCapture(reloaded);
+    setWorkspaceOpenTasks(nextOpenTasks);
+    if (nextTelem) {
+      setTelemetry(nextTelem);
+    }
+  }
+
+  const handleOpenAgentWorker = useCallback(() => {
+    const section = document.querySelector<HTMLElement>(
+      'section[aria-label="Agent Worker"]'
+    );
+    if (!section) return;
+    if (typeof section.scrollIntoView === "function") {
+      section.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+    const focusTarget = section.querySelector<HTMLElement>(
+      'button, select, input, [tabindex]:not([tabindex="-1"])'
+    );
+    focusTarget?.focus();
+  }, []);
+
   async function handleSelectCalendarEvent(
     event: UpcomingCalendarEvent
   ): Promise<void> {
@@ -1050,6 +1394,10 @@ export function App({
       if (outcome.outcome === "processed") {
         setActiveCapture(outcome.capture);
         setTelemetry(outcome.telemetry);
+        void refreshTrackingSnapshot(
+          outcome.capture.workspaceId,
+          outcome.capture.id
+        );
       }
     } catch {
       // Keep imported Capture accessible even if local worker or Cloud STT key is not yet configured
@@ -1104,12 +1452,17 @@ export function App({
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent): void {
       const target = e.target as HTMLElement | null;
-      const isEditable =
+      const ceAttr = target?.getAttribute?.("contenteditable");
+      const isEditable = Boolean(
         target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT" ||
-          target.isContentEditable);
+          (target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA" ||
+            target.tagName === "SELECT" ||
+            target.isContentEditable ||
+            ceAttr === "" ||
+            ceAttr === "true" ||
+            ceAttr === "plaintext-only")
+      );
 
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "k") {
         e.preventDefault();
@@ -1121,6 +1474,18 @@ export function App({
         void handleHotkeyRecordToggle();
         return;
       }
+      if (
+        !isEditable &&
+        (e.ctrlKey || e.metaKey) &&
+        e.shiftKey &&
+        e.key.toLowerCase() === "d"
+      ) {
+        e.preventDefault();
+        if (recordingStatus.state === "idle" && !isTranscribing) {
+          void handleStartDictation();
+        }
+        return;
+      }
       if (!isEditable && e.code === "Space") {
         e.preventDefault();
         setIsPlaying((prev) => !prev);
@@ -1129,7 +1494,12 @@ export function App({
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleHotkeyRecordToggle]);
+  }, [
+    handleHotkeyRecordToggle,
+    handleStartDictation,
+    isTranscribing,
+    recordingStatus.state,
+  ]);
 
   const engineState: CompanionEngineState =
     recordingStatus.state === "recording"
@@ -1164,6 +1534,15 @@ export function App({
             pendingMemoryCards={pendingCards}
             onImportClick={() => setShowImportModal(true)}
             onRecordClick={() => void handleToggleRecordPopover()}
+            onStartDictation={() => void handleStartDictation()}
+            activeModelLabel={telemetry.activeModel}
+            autoMeetingMonitor={capturePrefs.autoMeetingMonitor}
+            onToggleAutoMeetingMonitor={(enabled) =>
+              void handleToggleAutoMeetingMonitor(enabled)
+            }
+            matchedMeetingBanner={matchedMeetingBanner}
+            onStartDetectedMeeting={() => void handleStartDetectedMeeting()}
+            onDismissMeetingBanner={handleDismissMeetingBanner}
             showRecordingPopover={showRecordingPopover}
             recordingProposal={recordingProposal}
             recordingStatus={recordingStatus}
@@ -1192,6 +1571,12 @@ export function App({
             onOpenSearchModal={() => setIsSearchModalOpen(true)}
             onOpenExport={() => setIsExportModalOpen(true)}
             onOpenMemory={() => setMemoryModalTab("cards")}
+            sortRules={sortRules}
+            onChangeSortRules={(rules) => void handleChangeSortRules(rules)}
+            archiveViewMode={archiveViewMode}
+            onChangeArchiveViewMode={setArchiveViewMode}
+            capturePrefs={capturePrefs}
+            onUpdateCapturePrefs={(next) => void handleUpdateCapturePrefs(next)}
           />
 
           <CenterCapturePane
@@ -1245,6 +1630,7 @@ export function App({
             onOpenPolishModal={(tab) => setPolishModalTab(tab)}
             onManualCleanup={(mode) => void handleManualCleanup(mode)}
             onOpenEngine={() => setIsEngineModalOpen(true)}
+            onOpenAgentWorker={handleOpenAgentWorker}
           />
 
           <RightHorizonPane
@@ -1263,6 +1649,20 @@ export function App({
             onToggleTask={(tid, done) => void handleToggleTask(tid, done)}
             onSeekCurrentCaptureMs={(ms) => setCurrentTimeMs(ms)}
             onJumpToCaptureMs={(cid, ms) => void handleJumpToCaptureMs(cid, ms)}
+            workspaceId={activeWorkspaceId}
+            client={client}
+            onImportIcsContent={handleImportIcsContent}
+            onLoadCalendarView={handleLoadCalendarView}
+            llmSettings={llmSettings}
+            polishProfiles={polishProfiles}
+            isPolishing={isPolishing}
+            onRunPolish={executePolish}
+            onCaptureUpdated={handleCaptureUpdated}
+            onOpenProvidersModal={() => setPolishModalTab("providers")}
+            mcpStatus={mcpStatus}
+            onMcpStatusChange={setMcpStatus}
+            trackingSnapshot={trackingSnapshot}
+            onTrackingSnapshotChange={setTrackingSnapshot}
           />
         </div>
       </div>
@@ -1292,6 +1692,10 @@ export function App({
         onTranscriptionCompleted={(updatedCap, updatedTelem) => {
           setActiveCapture(updatedCap);
           setTelemetry(updatedTelem);
+          void refreshTrackingSnapshot(
+            updatedCap.workspaceId,
+            updatedCap.id
+          );
         }}
       />
 

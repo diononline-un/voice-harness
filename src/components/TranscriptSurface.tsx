@@ -328,6 +328,9 @@ export function TranscriptSurface({
         className="transcript-single"
         aria-label="Continuous Capture-Single Transcript"
       >
+        {visibleBlocks.length === 0 ? (
+          <p className="field-label">No transcript blocks yet.</p>
+        ) : null}
         {visibleBlocks.map((blk) => {
           const ts = formatDurationMs(blk.startMs);
           return (
@@ -385,6 +388,9 @@ export function TranscriptSurface({
       className="transcript-sheet"
       aria-label="Speaker-attributed Capture-Meeting Transcript"
     >
+      {visibleBlocks.length === 0 ? (
+        <p className="field-label">No transcript blocks yet.</p>
+      ) : null}
       {visibleBlocks.map((blk) => {
         const speaker = capture.speakers.find(
           (s) => s.id === blk.speakerId

@@ -1,11 +1,17 @@
 import React from "react";
-import { formatDurationMs } from "../lib/ipc";
+import { formatDurationMs, vhIpc, type VhIpcClient } from "../lib/ipc";
 import type {
   CaptureDetail,
+  LlmSettingsSnapshot,
+  McpConnectorStatus,
+  PolishProfileSummary,
   TaskItem,
   UpcomingCalendarEvent,
   UpcomingCalendarSnapshot,
+  WorkspaceTrackingSnapshot,
 } from "../types";
+import { AgentWorkerPanel } from "./AgentWorkerPanel";
+import { TrackingPanel } from "./TrackingPanel";
 import { UpcomingCalendar } from "./UpcomingCalendar";
 
 export interface RightHorizonPaneProps {
@@ -27,6 +33,31 @@ export interface RightHorizonPaneProps {
   onToggleTask: (taskId: string, done: boolean) => void;
   onSeekCurrentCaptureMs: (targetMs: number) => void;
   onJumpToCaptureMs: (captureId: string, targetMs: number) => void;
+  workspaceId?: string;
+  client?: VhIpcClient;
+  onImportIcsContent?: (
+    label: string | null,
+    rawIcs: string
+  ) => Promise<void> | void;
+  onLoadCalendarView?: (
+    horizonDays: number,
+    forceRefresh: boolean
+  ) => Promise<UpcomingCalendarSnapshot>;
+  llmSettings?: LlmSettingsSnapshot | null;
+  polishProfiles?: PolishProfileSummary[];
+  isPolishing?: boolean;
+  polishError?: string | null;
+  onRunPolish?: (
+    profileId: string,
+    providerOverride?: string | null,
+    modelOverride?: string | null
+  ) => Promise<void> | void;
+  onCaptureUpdated?: () => Promise<void> | void;
+  onOpenProvidersModal?: () => void;
+  mcpStatus?: McpConnectorStatus | null;
+  onMcpStatusChange?: (status: McpConnectorStatus) => void;
+  trackingSnapshot?: WorkspaceTrackingSnapshot | null;
+  onTrackingSnapshotChange?: (snapshot: WorkspaceTrackingSnapshot) => void;
 }
 
 export function RightHorizonPane({
@@ -43,7 +74,27 @@ export function RightHorizonPane({
   onToggleTask,
   onSeekCurrentCaptureMs,
   onJumpToCaptureMs,
+  workspaceId,
+  client = vhIpc,
+  onImportIcsContent,
+  onLoadCalendarView,
+  llmSettings = null,
+  polishProfiles,
+  isPolishing = false,
+  polishError = null,
+  onRunPolish,
+  onCaptureUpdated,
+  onOpenProvidersModal,
+  mcpStatus = null,
+  onMcpStatusChange,
+  trackingSnapshot = null,
+  onTrackingSnapshotChange,
 }: RightHorizonPaneProps): React.ReactElement {
+  const resolvedWorkspaceId =
+    workspaceId ||
+    upcomingCalendar.workspaceId ||
+    activeCapture?.workspaceId ||
+    "";
   const currentTasks = activeCapture?.tasks ?? [];
   const crossWorkspaceTasks = workspaceOpenTasks.filter(
     (t) => !activeCapture || t.captureId !== activeCapture.id
@@ -63,6 +114,10 @@ export function RightHorizonPane({
         onAddIcsSource={onAddIcsSource}
         onRemoveSource={onRemoveCalendarSource}
         onSelectEvent={onSelectCalendarEvent}
+        workspaceId={resolvedWorkspaceId}
+        client={client}
+        onImportIcsContent={onImportIcsContent}
+        onLoadCalendarView={onLoadCalendarView}
       />
 
       <section className="quiet-group" aria-label="Tasks · This Capture">
@@ -142,6 +197,30 @@ export function RightHorizonPane({
           </div>
         </section>
       )}
+
+      <AgentWorkerPanel
+        client={client}
+        activeCapture={activeCapture}
+        llmSettings={llmSettings}
+        polishProfiles={polishProfiles}
+        isPolishing={isPolishing}
+        polishError={polishError}
+        onRunPolish={onRunPolish}
+        onCaptureUpdated={onCaptureUpdated}
+        onOpenProvidersModal={onOpenProvidersModal}
+        mcpStatus={mcpStatus}
+        onMcpStatusChange={onMcpStatusChange}
+      />
+
+      <TrackingPanel
+        client={client}
+        workspaceId={resolvedWorkspaceId}
+        activeCapture={activeCapture}
+        trackingSnapshot={trackingSnapshot}
+        onSnapshotChange={onTrackingSnapshotChange}
+        onSeekCurrentCaptureMs={onSeekCurrentCaptureMs}
+        onJumpToCaptureMs={onJumpToCaptureMs}
+      />
     </aside>
   );
 }

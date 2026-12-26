@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { formatRecordedLabel } from "../lib/ipc";
 import {
   MEETINGS_SUB_AREAS,
@@ -61,12 +61,29 @@ export interface CenterCapturePaneProps {
   onOpenPolishModal?: (tab: PolishModalTab) => void;
   onManualCleanup?: (mode: ManualCleanupMode) => void;
   onOpenEngine?: () => void;
+  onOpenAgentWorker?: () => void;
+  onCopyTranscript?: (copiedText: string) => void;
   onRevertBlockHeal?: (
     blockId: string,
     healId?: string | null
   ) => Promise<void> | void;
   onPlaybackTimeUpdate?: (currentMs: number) => void;
   onPlaybackEnded?: () => void;
+}
+
+function buildTranscriptClipboardText(capture: CaptureDetail): string {
+  const blocks = capture.blocks.filter((b) => b.text.trim().length > 0);
+  if (capture.captureKind === "Capture-Meeting") {
+    return blocks
+      .map((blk) => {
+        const speakerName =
+          capture.speakers.find((s) => s.id === blk.speakerId)?.name ??
+          "You (Mic)";
+        return `${speakerName}: ${blk.text.trim()}`;
+      })
+      .join("\n\n");
+  }
+  return blocks.map((blk) => blk.text.trim()).join("\n\n");
 }
 
 type PolishBodySegment =
@@ -126,6 +143,8 @@ export function CenterCapturePane({
   onOpenPolishModal,
   onManualCleanup,
   onOpenEngine,
+  onOpenAgentWorker,
+  onCopyTranscript,
   onRevertBlockHeal,
   onPlaybackTimeUpdate,
   onPlaybackEnded,
@@ -137,6 +156,8 @@ export function CenterCapturePane({
   const [speakerFilterId, setSpeakerFilterId] = useState<string | null>(null);
   const [folderDraft, setFolderDraft] = useState<string>("");
   const [tagDraft, setTagDraft] = useState<string>("");
+  const [copiedTranscript, setCopiedTranscript] = useState<boolean>(false);
+  const copyResetTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     setActiveLensId("transcript");
@@ -144,7 +165,16 @@ export function CenterCapturePane({
     setSpeakerFilterId(null);
     setFolderDraft(capture?.folder ?? "");
     setTagDraft("");
+    setCopiedTranscript(false);
   }, [capture?.id]);
+
+  useEffect(() => {
+    return () => {
+      if (copyResetTimerRef.current !== null) {
+        window.clearTimeout(copyResetTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     setFolderDraft(capture?.folder ?? "");
@@ -230,6 +260,27 @@ export function CenterCapturePane({
   const polishSegments = selectedPolish
     ? parsePolishContentSegments(selectedPolish.contentMd)
     : [];
+
+  async function handleCopyTranscript(): Promise<void> {
+    const text = buildTranscriptClipboardText(activeCapture);
+    if (!text) return;
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      }
+    } catch {
+      // Ignore headless clipboard permission failures; still update feedback & callback
+    }
+    onCopyTranscript?.(text);
+    setCopiedTranscript(true);
+    if (copyResetTimerRef.current !== null) {
+      window.clearTimeout(copyResetTimerRef.current);
+    }
+    copyResetTimerRef.current = window.setTimeout(() => {
+      setCopiedTranscript(false);
+      copyResetTimerRef.current = null;
+    }, 2000);
+  }
 
   return (
     <main className="vh-pane-center" aria-label="Reading and processing">
@@ -430,6 +481,15 @@ export function CenterCapturePane({
               Transcribe
             </button>
           )}
+          {onOpenAgentWorker && (
+            <button
+              type="button"
+              className="lens-tab"
+              onClick={onOpenAgentWorker}
+            >
+              Agent
+            </button>
+          )}
         </div>
 
         {polishError && (
@@ -582,20 +642,45 @@ export function CenterCapturePane({
             )}
           </article>
         ) : (
-          <TranscriptSurface
-            capture={activeCapture}
-            currentTimeMs={currentTimeMs}
-            speakerFilterId={speakerFilterId}
-            onSeekMs={onSeekMs}
-            onUpdateBlockText={onUpdateBlockText}
-            onSplitBlock={onSplitBlock}
-            onMergeBlocks={onMergeBlocks}
-            onRenameSpeaker={onRenameSpeaker}
-            onMergeSpeakers={onMergeSpeakers}
-            onUpsertEditorNote={onUpsertEditorNote}
-            onDeleteEditorNote={onDeleteEditorNote}
-            onRevertBlockHeal={onRevertBlockHeal}
-          />
+          <>
+            <div className="transcript-toolbar-row">
+              <span className="field-label mono">
+                {activeCapture.blocks.length}{" "}
+                {activeCapture.blocks.length === 1 ? "block" : "blocks"} ·{" "}
+                {activeCapture.asrModel}
+              </span>
+              <div className="field-inline">
+                {copiedTranscript && (
+                  <span className="copy-feedback-badge" role="status">
+                    Copied
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className="copy-transcript-pill"
+                  disabled={activeCapture.blocks.length === 0}
+                  onClick={() => void handleCopyTranscript()}
+                >
+                  <Icon name={copiedTranscript ? "check" : "copy"} />
+                  <span>Copy transcript</span>
+                </button>
+              </div>
+            </div>
+            <TranscriptSurface
+              capture={activeCapture}
+              currentTimeMs={currentTimeMs}
+              speakerFilterId={speakerFilterId}
+              onSeekMs={onSeekMs}
+              onUpdateBlockText={onUpdateBlockText}
+              onSplitBlock={onSplitBlock}
+              onMergeBlocks={onMergeBlocks}
+              onRenameSpeaker={onRenameSpeaker}
+              onMergeSpeakers={onMergeSpeakers}
+              onUpsertEditorNote={onUpsertEditorNote}
+              onDeleteEditorNote={onDeleteEditorNote}
+              onRevertBlockHeal={onRevertBlockHeal}
+            />
+          </>
         )}
       </div>
     </main>

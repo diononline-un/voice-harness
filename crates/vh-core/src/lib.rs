@@ -9,6 +9,7 @@ pub mod mcp;
 pub mod media;
 pub mod memory;
 pub mod models;
+pub mod notion;
 pub mod pipewire_linux;
 pub mod polish;
 pub mod retention;

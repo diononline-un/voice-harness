@@ -26,6 +26,7 @@ use vh_core::models::{
     PolishOutputSummary, PolishProfileSummary, TaskItem, TelemetrySnapshot, TranscriptBlock,
     UpdateAppearanceInput, WorkbenchBootstrap, WorkspaceSummary,
 };
+use vh_core::notion::{NotionConnectorConfig, NotionExportResult, UpdateNotionConfigInput};
 use vh_core::polish::{
     CreatePolishProfileInput, RunPolishRequest, RunPolishResult, UpdatePolishProfileInput,
 };
@@ -1148,5 +1149,74 @@ pub fn update_capture_workbench_prefs(
     state
         .service
         .update_capture_workbench_prefs(prefs)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn install_native_runtime(
+    state: State<'_, AppState>,
+) -> Result<vh_core::transcription::NativeRuntimeStatus, String> {
+    state
+        .service
+        .install_native_runtime()
+        .await
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn warmup_transcription_model(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<vh_core::transcription::NativeRuntimeStatus, String> {
+    state
+        .service
+        .warmup_transcription_model(&workspace_id)
+        .await
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn get_notion_config(state: State<'_, AppState>) -> Result<NotionConnectorConfig, String> {
+    state.service.get_notion_config().map_err(map_err)
+}
+
+#[tauri::command]
+pub fn update_notion_config(
+    state: State<'_, AppState>,
+    input: UpdateNotionConfigInput,
+) -> Result<NotionConnectorConfig, String> {
+    state
+        .service
+        .update_notion_config(input)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn set_notion_api_key(
+    state: State<'_, AppState>,
+    api_key: String,
+) -> Result<NotionConnectorConfig, String> {
+    state
+        .service
+        .set_notion_api_key(&api_key)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn clear_notion_api_key(
+    state: State<'_, AppState>,
+) -> Result<NotionConnectorConfig, String> {
+    state.service.clear_notion_api_key().map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn export_capture_to_notion(
+    state: State<'_, AppState>,
+    capture_id: String,
+) -> Result<NotionExportResult, String> {
+    state
+        .service
+        .export_capture_to_notion(&capture_id, Utc::now())
+        .await
         .map_err(map_err)
 }

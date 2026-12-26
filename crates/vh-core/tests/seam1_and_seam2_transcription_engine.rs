@@ -921,6 +921,7 @@ print(json.dumps(out))
         executable: Some(PathBuf::from("python3")),
         leading_args: vec![worker_script.to_string_lossy().into_owned()],
         bleed_gate: BleedGateConfig::default(),
+        ..Default::default()
     })
     .unwrap();
 

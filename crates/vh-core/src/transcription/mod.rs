@@ -12,6 +12,7 @@ pub mod backends;
 pub mod catalog;
 pub mod dsp;
 pub mod hardware;
+pub mod native_ffi;
 
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -42,11 +43,16 @@ pub use backends::{
 };
 pub use catalog::{
     compute_file_sha256_hex, compute_sha256_hex, curated_speech_model_catalog,
-    discover_speech_models, download_speech_model, ensure_bundled_silero_vad_on_disk,
-    verify_gguf_bytes, verify_gguf_header, DiscoveredSpeechModel, GgufHeaderInfo,
-    ModelAvailability, ModelDownloadOptions, ModelDownloadProgress, ModelSearchDirs,
-    SpeechModelCatalogEntry, SpeechModelRole, BUNDLED_SILERO_VAD_FILENAME, BUNDLED_SILERO_VAD_GGUF,
-    BUNDLED_SILERO_VAD_ID, BUNDLED_SILERO_VAD_MANIFEST_JSON, DEFAULT_HF_BASE_URL,
+    detect_system_locale, discover_speech_models, download_speech_model,
+    ensure_bundled_silero_vad_on_disk, verify_gguf_bytes, verify_gguf_header,
+    DiscoveredSpeechModel, GgufHeaderInfo, ModelAvailability, ModelDownloadOptions,
+    ModelDownloadProgress, ModelSearchDirs, SpeechModelCatalogEntry, SpeechModelRole,
+    BUNDLED_SILERO_VAD_FILENAME, BUNDLED_SILERO_VAD_GGUF, BUNDLED_SILERO_VAD_ID,
+    BUNDLED_SILERO_VAD_MANIFEST_JSON, DEFAULT_HF_BASE_URL,
+};
+pub use native_ffi::{
+    discover_native_runtime_dir, ensure_native_runtime_installed, get_native_runtime_status,
+    warm_native_asr_model, NativeRuntimeStatus,
 };
 pub use dsp::{
     align_app_words_to_diarizer_turns, coalesce_single_prose_blocks, coalesce_you_words_into_blocks,
@@ -220,6 +226,8 @@ pub struct TranscriptionEngineSnapshot {
     pub is_recording_active: bool,
     pub active_running_jobs: usize,
     pub telemetry: TelemetrySnapshot,
+    pub runtime: NativeRuntimeStatus,
+    pub detected_locale: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -403,6 +411,62 @@ impl VhService {
             .parent()
             .unwrap_or_else(|| self.config_dir())
             .join("models")
+    }
+
+    pub fn data_root_dir(&self) -> PathBuf {
+        self.media_dir()
+            .parent()
+            .unwrap_or_else(|| self.config_dir())
+            .to_path_buf()
+    }
+
+    /// Enables real local `libtranscribe.so` inference for desktop/production sessions.
+    pub fn enable_native_local_asr(&self, require_real_local_asr: bool) -> VhResult<()> {
+        let mut guard = self
+            .transcription_runtime
+            .worker_config
+            .write()
+            .map_err(|_| VhError::Concurrency("worker_config lock poisoned".into()))?;
+        guard.prefer_native_ffi = true;
+        guard.require_real_local_asr = require_real_local_asr;
+        guard.app_data_root = Some(self.data_root_dir());
+        Ok(())
+    }
+
+    pub async fn install_native_runtime(&self) -> VhResult<NativeRuntimeStatus> {
+        ensure_native_runtime_installed(&self.data_root_dir()).await
+    }
+
+    pub async fn warmup_transcription_model(
+        &self,
+        workspace_id: &str,
+    ) -> VhResult<NativeRuntimeStatus> {
+        let data_root = self.data_root_dir();
+        let Some(runtime_dir) = discover_native_runtime_dir(Some(&data_root)) else {
+            return Ok(get_native_runtime_status(Some(&data_root)));
+        };
+        let sel = self.get_workspace_transcription_selection(workspace_id)?;
+        let models = self.discover_models()?;
+        let target = models
+            .iter()
+            .find(|m| m.id == sel.local_model_id && m.local_path.is_some())
+            .or_else(|| {
+                models
+                    .iter()
+                    .find(|m| m.role == SpeechModelRole::Asr && m.local_path.is_some())
+            });
+        let Some(found) = target else {
+            return Ok(get_native_runtime_status(Some(&data_root)));
+        };
+        let model_path = PathBuf::from(found.local_path.as_ref().unwrap());
+        let hw = self.probe_hardware_tier()?;
+        // Use Vulkan automatically when available unless user explicitly forced CPU.
+        let prefer_cpu = sel.compute_target.prefer_cpu_only() && !hw.profile.has_vulkan;
+        tokio::task::spawn_blocking(move || {
+            warm_native_asr_model(&runtime_dir, &model_path, prefer_cpu)
+        })
+        .await
+        .map_err(|e| VhError::Concurrency(format!("Model warmup task panicked: {e}")))?
     }
 
     pub(crate) fn latest_transcription_telemetry(&self) -> Option<LastTranscriptionTelemetry> {
@@ -1335,6 +1399,8 @@ impl VhService {
         let is_recording_active = self.is_recording_active();
         let active_running_jobs = self.active_transcription_concurrency();
         let telemetry = self.get_telemetry(workspace_id, None)?;
+        let runtime = get_native_runtime_status(Some(&self.data_root_dir()));
+        let detected_locale = detect_system_locale();
 
         Ok(TranscriptionEngineSnapshot {
             workspace_id: workspace_id.to_string(),
@@ -1348,6 +1414,8 @@ impl VhService {
             is_recording_active,
             active_running_jobs,
             telemetry,
+            runtime,
+            detected_locale,
         })
     }
 }

@@ -312,6 +312,36 @@ pub fn curated_speech_model_catalog() -> Vec<SpeechModelCatalogEntry> {
             bundled: false,
         },
         SpeechModelCatalogEntry {
+            id: "parakeet-primeline".into(),
+            display_name: "Parakeet Primeline (DE+)".into(),
+            role: SpeechModelRole::Asr,
+            quantization: "Q8_0".into(),
+            filename: "parakeet-primeline-Q8_0.gguf".into(),
+            aliases: vec!["parakeet-primeline.gguf".into()],
+            size_mib: 706.1,
+            license: "CC-BY-4.0".into(),
+            supports_word_timestamps: true,
+            hf_repo: "handy-computer/parakeet-primeline-gguf".into(),
+            hf_revision: "main".into(),
+            expected_sha256: None,
+            bundled: false,
+        },
+        SpeechModelCatalogEntry {
+            id: "diar_streaming_sortformer_4spk-v2.1".into(),
+            display_name: "Sortformer Diarizer 4spk v2.1".into(),
+            role: SpeechModelRole::Diarize,
+            quantization: "Q8_0".into(),
+            filename: "diar_streaming_sortformer_4spk-v2.1-Q8_0.gguf".into(),
+            aliases: vec!["diar_streaming_sortformer_4spk-v2.1.gguf".into()],
+            size_mib: 139.0,
+            license: "NVIDIA Open Model".into(),
+            supports_word_timestamps: false,
+            hf_repo: "handy-computer/diar_streaming_sortformer_4spk-v2.1-gguf".into(),
+            hf_revision: "main".into(),
+            expected_sha256: None,
+            bundled: false,
+        },
+        SpeechModelCatalogEntry {
             id: "Nemotron-3-Diarization".into(),
             display_name: "Nemotron 3 Diarization".into(),
             role: SpeechModelRole::Diarize,
@@ -342,6 +372,31 @@ pub fn curated_speech_model_catalog() -> Vec<SpeechModelCatalogEntry> {
             bundled: false,
         },
     ]
+}
+
+/// Detects the user's primary BCP-47 short language code (e.g. `"de"`, `"en"`, `"fr"`)
+/// from standard Linux locale environment variables.
+pub fn detect_system_locale() -> String {
+    for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Ok(raw) = env::var(key) {
+            let trimmed = raw.trim();
+            if trimmed.is_empty()
+                || trimmed.eq_ignore_ascii_case("C")
+                || trimmed.eq_ignore_ascii_case("POSIX")
+            {
+                continue;
+            }
+            let code = trimmed
+                .split(['_', '-', '.'])
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if code.len() == 2 && code.chars().all(|c| c.is_ascii_alphabetic()) {
+                return code;
+            }
+        }
+    }
+    "en".to_string()
 }
 
 fn find_valid_gguf_in_flat_dir(

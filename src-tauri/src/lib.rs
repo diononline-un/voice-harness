@@ -67,6 +67,7 @@ pub fn run() {
 
             let service = VhService::open(&db_path, &config_dir)
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)?;
+            let _ = service.enable_native_local_asr(true);
 
             let app_handle = app.handle().clone();
             let watcher = service
@@ -174,6 +175,13 @@ pub fn run() {
             commands::delete_project_track,
             commands::get_capture_workbench_prefs,
             commands::update_capture_workbench_prefs,
+            commands::install_native_runtime,
+            commands::warmup_transcription_model,
+            commands::get_notion_config,
+            commands::update_notion_config,
+            commands::set_notion_api_key,
+            commands::clear_notion_api_key,
+            commands::export_capture_to_notion,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Voice Harness Tauri application");

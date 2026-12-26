@@ -23,7 +23,10 @@ use crate::transcript::interpolate_word_anchors;
 
 use super::catalog::{
     build_loopback_aware_http_client, discover_speech_models, ensure_bundled_silero_vad_on_disk,
-    ModelSearchDirs,
+    ModelSearchDirs, SpeechModelRole,
+};
+use super::native_ffi::{
+    discover_native_runtime_dir, run_native_asr, run_native_diarization,
 };
 use super::dsp::{
     align_app_words_to_diarizer_turns, coalesce_single_prose_blocks, coalesce_you_words_into_blocks,
@@ -78,11 +81,19 @@ pub struct RichTranscriptionOutput {
 #[serde(rename_all = "camelCase")]
 pub struct WorkerSupervisorConfig {
     /// Optional external worker binary (e.g. `voice-harness-worker` / `transcribe-cpp` or test runner).
-    /// When `None`, executes the deterministic in-process local DSP/VAD/bleed-gate engine headlessly.
     pub executable: Option<PathBuf>,
     /// Optional prefix arguments passed before `--worker` (e.g. script path when `executable` is `python3` or `sh`).
     pub leading_args: Vec<String>,
     pub bleed_gate: BleedGateConfig,
+    /// When `true`, uses dynamically loaded `libtranscribe.so` (`transcribe.cpp` v0.6.x) for real local GGUF inference.
+    #[serde(default)]
+    pub prefer_native_ffi: bool,
+    /// When `true`, refuses silent synthetic placeholder fallback if native runtime or GGUF model is missing.
+    #[serde(default)]
+    pub require_real_local_asr: bool,
+    /// Application data root where `<root>/runtime/transcribe-native-*` lives.
+    #[serde(default)]
+    pub app_data_root: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -225,6 +236,17 @@ impl LocalTranscribeCppBackend {
                 started,
             )
             .await
+        } else if self.config.prefer_native_ffi {
+            self.run_native_libtranscribe(
+                request,
+                vocabulary_hints,
+                &mic_pcm,
+                bleed_opt.as_ref().map(|b| b.gated_mic_pcm.as_slice()),
+                app_pcm_opt.as_deref(),
+                suppressed_bleed_windows,
+                started,
+            )
+            .await
         } else {
             self.run_in_process_deterministic_engine(
                 request,
@@ -242,6 +264,221 @@ impl LocalTranscribeCppBackend {
         }
         trim_linux_glibc_arenas();
         result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_native_libtranscribe(
+        &self,
+        request: &TranscriptionRequest,
+        vocabulary_hints: &[String],
+        mic_pcm: &[f32],
+        gated_mic_pcm: Option<&[f32]>,
+        app_pcm_opt: Option<&[f32]>,
+        suppressed_bleed_windows: usize,
+        started: Instant,
+    ) -> VhResult<RichTranscriptionOutput> {
+        let runtime_dir = match discover_native_runtime_dir(self.config.app_data_root.as_deref()) {
+            Some(dir) => dir,
+            None => {
+                if self.config.require_real_local_asr {
+                    return Err(VhError::Provider(
+                        "Native local transcription runtime (libtranscribe.so) is not installed yet. Open Settings → Models to download the runtime (~22 MB).".into(),
+                    ));
+                }
+                return self.run_in_process_deterministic_engine(
+                    request,
+                    vocabulary_hints,
+                    mic_pcm,
+                    app_pcm_opt,
+                    None,
+                    suppressed_bleed_windows,
+                    started,
+                );
+            }
+        };
+
+        let discovered = discover_speech_models(
+            self.model_dirs.handy_models_dir.as_deref(),
+            self.model_dirs.hf_cache_dir.as_deref(),
+            self.model_dirs.app_models_dir.as_deref(),
+        )
+        .unwrap_or_default();
+
+        // Pick the requested model if available locally, otherwise any ready local ASR model.
+        let asr_model = discovered
+            .iter()
+            .find(|m| m.id == request.model_id && m.local_path.is_some())
+            .or_else(|| {
+                discovered
+                    .iter()
+                    .find(|m| m.role == SpeechModelRole::Asr && m.local_path.is_some())
+            });
+
+        let Some(asr_model) = asr_model else {
+            if self.config.require_real_local_asr {
+                return Err(VhError::Provider(format!(
+                    "No local ASR speech model is downloaded yet (requested '{}'). Open Settings → Models to download Parakeet Ultra or Whisper.",
+                    request.model_id
+                )));
+            }
+            return self.run_in_process_deterministic_engine(
+                request,
+                vocabulary_hints,
+                mic_pcm,
+                app_pcm_opt,
+                None,
+                suppressed_bleed_windows,
+                started,
+            );
+        };
+
+        let model_path = PathBuf::from(asr_model.local_path.as_ref().unwrap());
+        let est_rss = ((asr_model.size_mib * 1.12).round() as u32).max(160);
+        let base_label = format!("{} · {}", asr_model.id, asr_model.quantization);
+
+        let diarizer_path = discovered
+            .iter()
+            .find(|m| m.role == SpeechModelRole::Diarize && m.local_path.is_some())
+            .and_then(|m| m.local_path.as_ref().map(PathBuf::from));
+
+        let capture_kind = request.capture_kind;
+        let prefer_cpu_only = request.prefer_cpu_only;
+        let lang_hint = request.language_hint.clone();
+        let hints = vocabulary_hints.to_vec();
+        let mic_owned = gated_mic_pcm.unwrap_or(mic_pcm).to_vec();
+        let app_owned = app_pcm_opt.map(|a| a.to_vec());
+
+        // Offload blocking GGML inference onto Tokio's blocking threadpool.
+        let (raw_blocks, backend_label, inference_ms) = tokio::task::spawn_blocking(move || {
+            let backend_used: String;
+            let mut total_inf_ms = 0_u64;
+
+            let blocks = if capture_kind == CaptureKind::CaptureSingle {
+                let res = run_native_asr(
+                    &runtime_dir,
+                    &model_path,
+                    &mic_owned,
+                    prefer_cpu_only,
+                    lang_hint.as_deref(),
+                    &hints,
+                )?;
+                backend_used = res.backend_label;
+                total_inf_ms += res.inference_ms;
+                coalesce_single_prose_blocks(&res.words, BLOCK_PAUSE_SPLIT_MS)
+            } else if let Some(ref app_pcm) = app_owned {
+                let mut combined = Vec::new();
+                if !mic_owned.is_empty() && !detect_speech_vad(&mic_owned, &VadOptions::default()).is_empty() {
+                    let you_res = run_native_asr(
+                        &runtime_dir,
+                        &model_path,
+                        &mic_owned,
+                        prefer_cpu_only,
+                        lang_hint.as_deref(),
+                        &hints,
+                    )?;
+                    total_inf_ms += you_res.inference_ms;
+                    combined.extend(coalesce_you_words_into_blocks(
+                        &you_res.words,
+                        BLOCK_PAUSE_SPLIT_MS,
+                    ));
+                }
+
+                let app_res = run_native_asr(
+                    &runtime_dir,
+                    &model_path,
+                    app_pcm,
+                    prefer_cpu_only,
+                    lang_hint.as_deref(),
+                    &hints,
+                )?;
+                backend_used = app_res.backend_label;
+                total_inf_ms += app_res.inference_ms;
+
+                let turns = match diarizer_path.as_deref() {
+                    Some(dp) => run_native_diarization(&runtime_dir, dp, app_pcm, prefer_cpu_only)
+                        .unwrap_or_else(|_| {
+                            estimate_acoustic_diarizer_turns(app_pcm, &VadOptions::default())
+                        }),
+                    None => estimate_acoustic_diarizer_turns(app_pcm, &VadOptions::default()),
+                };
+                combined.extend(align_app_words_to_diarizer_turns(
+                    &app_res.words,
+                    &turns,
+                    SPEAKER_COLLAR_MS,
+                    BLOCK_PAUSE_SPLIT_MS,
+                ));
+                combined
+            } else {
+                // Single-track meeting/podcast audio: run ASR + neural/acoustic diarization on `mic_owned`
+                let asr_res = run_native_asr(
+                    &runtime_dir,
+                    &model_path,
+                    &mic_owned,
+                    prefer_cpu_only,
+                    lang_hint.as_deref(),
+                    &hints,
+                )?;
+                backend_used = asr_res.backend_label;
+                total_inf_ms += asr_res.inference_ms;
+
+                let turns = match diarizer_path.as_deref() {
+                    Some(dp) => {
+                        run_native_diarization(&runtime_dir, dp, &mic_owned, prefer_cpu_only)
+                            .unwrap_or_else(|_| {
+                                estimate_acoustic_diarizer_turns(&mic_owned, &VadOptions::default())
+                            })
+                    }
+                    None => estimate_acoustic_diarizer_turns(&mic_owned, &VadOptions::default()),
+                };
+                if turns.is_empty() {
+                    coalesce_single_prose_blocks(&asr_res.words, BLOCK_PAUSE_SPLIT_MS)
+                } else {
+                    align_app_words_to_diarizer_turns(
+                        &asr_res.words,
+                        &turns,
+                        SPEAKER_COLLAR_MS,
+                        BLOCK_PAUSE_SPLIT_MS,
+                    )
+                }
+            };
+
+            VhResult::Ok((blocks, backend_used, total_inf_ms))
+        })
+        .await
+        .map_err(|e| VhError::Concurrency(format!("Native ASR blocking task panicked: {e}")))??;
+
+        let audio_secs = (mic_pcm
+            .len()
+            .max(app_pcm_opt.map(|a| a.len()).unwrap_or(0)) as f32
+            / SCRATCH_SAMPLE_RATE_HZ as f32)
+            .max(0.1);
+        let elapsed_secs = if inference_ms > 0 {
+            (inference_ms as f32) / 1000.0
+        } else {
+            started.elapsed().as_secs_f32().max(0.001)
+        };
+        let rtf_x = (audio_secs / elapsed_secs).clamp(0.5, 500.0);
+        let model_label = format!("{base_label} ({backend_label})");
+
+        let (speakers, rich_blocks) =
+            finalize_speakers_and_blocks(request.capture_kind, raw_blocks);
+        let blocks = rich_blocks
+            .iter()
+            .map(RichTranscribedBlock::to_new_block_input)
+            .collect();
+
+        Ok(RichTranscriptionOutput {
+            output: TranscriptionOutput {
+                model_label,
+                rtf_x,
+                peak_rss_mib: est_rss,
+                speakers,
+                blocks,
+            },
+            rich_blocks,
+            chunk_count: 1,
+            suppressed_bleed_windows,
+        })
     }
 
     #[allow(clippy::too_many_arguments)]

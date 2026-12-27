@@ -596,6 +596,50 @@ pub fn build_relaunch_spec(
     )
 }
 
+fn sanitize_appimage_env_list(raw: &str) -> Option<String> {
+    let kept: Vec<&str> = raw
+        .split(':')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty() && !entry.starts_with("/tmp/.mount_"))
+        .collect();
+    if kept.is_empty() {
+        None
+    } else {
+        Some(kept.join(":"))
+    }
+}
+
+fn sanitize_version_for_filename(version: &str) -> String {
+    let cleaned: String = version
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if cleaned.is_empty() {
+        "latest".to_string()
+    } else {
+        cleaned
+    }
+}
+
+async fn stage_package_for_privileged_install(src: &Path, dst: &Path) -> VhResult<()> {
+    if src != dst {
+        tokio::fs::copy(src, dst).await?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        tokio::fs::set_permissions(dst, std::fs::Permissions::from_mode(0o644)).await?;
+    }
+    Ok(())
+}
+
 /// Spawns `binary` as a detached process with null stdio and stale AppImage mount environment
 /// variables cleared so a relaunched `.AppImage` mounts cleanly into a fresh runtime directory.
 pub fn spawn_detached_relaunch(binary: &Path, args: &[String]) -> VhResult<()> {
@@ -619,6 +663,19 @@ pub fn spawn_detached_relaunch(binary: &Path, args: &[String]) -> VhResult<()> {
         "APPIMAGE_EXTRACT_AND_RUN",
     ] {
         cmd.env_remove(key);
+    }
+
+    for key in ["LD_LIBRARY_PATH", "GIO_EXTRA_MODULES"] {
+        if let Ok(val) = std::env::var(key) {
+            match sanitize_appimage_env_list(&val) {
+                Some(cleaned) => {
+                    cmd.env(key, cleaned);
+                }
+                None => {
+                    cmd.env_remove(key);
+                }
+            }
+        }
     }
 
     #[cfg(unix)]
@@ -785,16 +842,55 @@ async fn apply_downloaded_update_with_env(
                 });
             };
 
-            let pkg_mgr = match bundle.install_channel {
-                LinuxInstallChannel::Deb => "apt",
-                LinuxInstallChannel::Rpm => "dnf",
+            let (ext, pkg_mgr) = match bundle.install_channel {
+                LinuxInstallChannel::Deb => ("deb", "apt-get"),
+                LinuxInstallChannel::Rpm => ("rpm", "dnf"),
+                _ => unreachable!(),
+            };
+
+            let safe_version = sanitize_version_for_filename(&bundle.version);
+            let staged_pkg_path =
+                PathBuf::from(format!("/tmp/voice-harness-update-{safe_version}.{ext}"));
+            let staged_path_str = staged_pkg_path.to_string_lossy().into_owned();
+            if let Err(err) =
+                stage_package_for_privileged_install(Path::new(&bundle.file_path), &staged_pkg_path)
+                    .await
+            {
+                return Ok(ApplyUpdateOutcome {
+                    version: bundle.version.clone(),
+                    install_channel: bundle.install_channel,
+                    file_path: bundle.file_path.clone(),
+                    applied_in_place: false,
+                    will_relaunch: false,
+                    relaunch_binary: None,
+                    message: format!(
+                        "Could not stage package bundle for automatic installation ({err}). Run manually: {fallback_cmd}"
+                    ),
+                    fallback_command: Some(fallback_cmd),
+                });
+            }
+
+            let args: Vec<&str> = match bundle.install_channel {
+                LinuxInstallChannel::Deb => vec![
+                    "env",
+                    "DEBIAN_FRONTEND=noninteractive",
+                    "apt-get",
+                    "install",
+                    "-y",
+                    &staged_path_str,
+                ],
+                LinuxInstallChannel::Rpm => vec!["dnf", "install", "-y", &staged_path_str],
                 _ => unreachable!(),
             };
 
             let output = tokio::process::Command::new(pkexec)
-                .args([pkg_mgr, "install", "-y", &bundle.file_path])
+                .args(&args)
                 .output()
                 .await;
+
+            if Path::new(&bundle.file_path) != staged_pkg_path.as_path() {
+                let _ = tokio::fs::remove_file(&staged_pkg_path).await;
+            }
 
             match output {
                 Ok(out) if out.status.success() => {
@@ -1877,5 +1973,24 @@ mod tests {
                 .mode();
             assert_eq!(mode & 0o777, 0o755);
         }
+    }
+
+    #[test]
+    fn sanitize_appimage_env_list_strips_mount_entries_and_drops_empty_vars() {
+        assert_eq!(
+            sanitize_appimage_env_list(
+                "/tmp/.mount_VoiceHabc/usr/lib:/usr/local/lib:/tmp/.mount_Other/lib"
+            ),
+            Some("/usr/local/lib".to_string())
+        );
+        assert_eq!(
+            sanitize_appimage_env_list("/tmp/.mount_VoiceHabc/usr/lib/gio/modules"),
+            None
+        );
+        assert_eq!(sanitize_appimage_env_list("::/tmp/.mount_Foo/lib:"), None);
+        assert_eq!(
+            sanitize_appimage_env_list("/usr/lib:/opt/custom/lib"),
+            Some("/usr/lib:/opt/custom/lib".to_string())
+        );
     }
 }

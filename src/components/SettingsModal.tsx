@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import type {
   AccentKey,
+  AddWorkspaceContextSourceInput,
   AppUpdateInfo,
   AppearanceState,
   ApplyUpdateOutcome,
@@ -9,10 +10,14 @@ import type {
   AudioInputDevice,
   CaptureWorkbenchPrefs,
   CloudSttProvider,
+  ConfirmMemoryCardInput,
+  ConfirmMemoryCardResult,
   DownloadedUpdateBundle,
   GitHubContextSnapshot,
+  HarnessMemorySnapshot,
   HarnessSkill,
   HarnessSkillsSnapshot,
+  HarnessVocabEntry,
   ListenerConfig,
   ListenerMode,
   LlmSettingsSnapshot,
@@ -26,6 +31,7 @@ import type {
   NotionConnectorConfig,
   NotionParentKind,
   RetentionSweepReport,
+  SelfHealReport,
   SetupProfileMode,
   SkillCompactionReport,
   SkillMiningReport,
@@ -37,14 +43,17 @@ import type {
   UpdateAppearanceInput,
   UpdateDownloadProgress,
   UpsertHarnessSkillInput,
+  UpsertHarnessVocabInput,
   VoiceyCompanionPrefs,
   WaylandKeybindSnippets,
+  WorkspaceContextSource,
   WorkspaceSummary,
   WorkspaceTrackingSnapshot,
 } from "../types";
 import { formatBytesLabel } from "../lib/ipc";
 import { GlassSelect } from "./GlassSelect";
 import { IconClose } from "./Icons";
+import { MemorySection } from "./MemorySection";
 import { SkillsSection } from "./SkillsSection";
 
 export type SettingsTab =
@@ -153,6 +162,24 @@ export interface SettingsModalProps {
   onTestMatchSkills?: (captureId: string) => Promise<MatchedSkill[]>;
   onExportSkillMarkdown?: (skillId: string) => Promise<string>;
   onImportSkillMarkdown?: (rawMd: string) => Promise<HarnessSkill>;
+  harnessMemory?: HarnessMemorySnapshot | null;
+  onConfirmMemoryCard?: (
+    input: ConfirmMemoryCardInput
+  ) => Promise<ConfirmMemoryCardResult>;
+  onIgnoreMemoryCard?: (cardId: string) => Promise<HarnessVocabEntry>;
+  onUpsertHarnessVocab?: (
+    input: UpsertHarnessVocabInput
+  ) => Promise<HarnessVocabEntry>;
+  onDeleteHarnessVocab?: (vocabId: string) => Promise<void>;
+  onSelfHealVocab?: (vocabId: string) => Promise<SelfHealReport>;
+  onAddContextSource?: (
+    input: AddWorkspaceContextSourceInput
+  ) => Promise<WorkspaceContextSource>;
+  onToggleContextSource?: (
+    sourceId: string,
+    enabled: boolean
+  ) => Promise<WorkspaceContextSource>;
+  onRemoveContextSource?: (sourceId: string) => Promise<void>;
 }
 
 const PASTE_SHORTCUT_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
@@ -367,8 +394,18 @@ export function SettingsModal({
   onTestMatchSkills,
   onExportSkillMarkdown,
   onImportSkillMarkdown,
+  harnessMemory = null,
+  onConfirmMemoryCard,
+  onIgnoreMemoryCard,
+  onUpsertHarnessVocab,
+  onDeleteHarnessVocab,
+  onSelfHealVocab,
+  onAddContextSource,
+  onToggleContextSource,
+  onRemoveContextSource,
 }: SettingsModalProps): React.ReactElement | null {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
+  const [skillsSubTab, setSkillsSubTab] = useState<"skills" | "memory">("skills");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -454,13 +491,15 @@ export function SettingsModal({
   if (!open) return null;
 
   const detectedLocale = transcription?.detectedLocale ?? "de";
-  const currentLang = transcription?.workspaceDefault.languageHint ?? detectedLocale;
+  const currentLang = transcription?.workspaceDefault.languageHint ?? "auto";
   const currentModelId =
     transcription?.workspaceDefault.localModelId ?? "parakeet-ultra-Q8_0";
-  const useVulkan =
-    transcription?.workspaceDefault.computeTarget === "vulkan" ||
-    Boolean(transcription?.runtime?.loadedBackend?.toLowerCase().includes("vulkan"));
+  const useVulkan = transcription?.workspaceDefault.computeTarget === "vulkan";
   const runtimeInstalled = transcription?.runtime?.installed ?? false;
+  const pendingMemoryCardsCount = harnessMemory?.memoryCards.length ?? 0;
+  const pendingSkillDraftsCount = skillsSnapshot?.pendingDraftCount ?? 0;
+  const combinedSkillsPendingCount =
+    pendingSkillDraftsCount + pendingMemoryCardsCount;
 
   const llmOptions = (llmSettings?.providers ?? []).map((p) => ({
     value: p.id,
@@ -550,9 +589,9 @@ export function SettingsModal({
               onClick={() => setTab(id)}
             >
               <span>{label}</span>
-              {id === "skills" && (skillsSnapshot?.pendingDraftCount ?? 0) > 0 && (
+              {id === "skills" && combinedSkillsPendingCount > 0 && (
                 <span className="vh-rec-badge num">
-                  {skillsSnapshot!.pendingDraftCount}
+                  {combinedSkillsPendingCount}
                 </span>
               )}
             </button>
@@ -780,6 +819,9 @@ export function SettingsModal({
                     <h3 className="vh-setting-heading">Compute Backend</h3>
                     <p className="vh-muted-copy">
                       {transcription?.hardware.headline ?? "Local CPU / Vulkan"}
+                      {transcription?.runtime?.loadedBackend
+                        ? ` · Loaded: ${transcription.runtime.loadedBackend}`
+                        : ""}
                     </p>
                   </div>
                   <div className="vh-seg-group" role="group" aria-label="Compute target">
@@ -1111,22 +1153,74 @@ export function SettingsModal({
           )}
 
           {tab === "skills" && (
-            <SkillsSection
-              skillsSnapshot={skillsSnapshot}
-              activeWorkspaceId={activeWorkspaceId}
-              activeCaptureId={activeCaptureId}
-              onMineSkills={onMineSkills}
-              onCompactSkills={onCompactSkills}
-              onUpsertSkill={onUpsertSkill}
-              onSetSkillStatus={onSetSkillStatus}
-              onDeleteSkill={onDeleteSkill}
-              onRollbackSkill={onRollbackSkill}
-              onRefineSkillLlm={onRefineSkillLlm}
-              onUpdateSkillsPrefs={onUpdateSkillsPrefs}
-              onTestMatchSkills={onTestMatchSkills}
-              onExportSkillMarkdown={onExportSkillMarkdown}
-              onImportSkillMarkdown={onImportSkillMarkdown}
-            />
+            <div className="vh-settings-stack">
+              <div
+                className="vh-seg-group"
+                role="tablist"
+                aria-label="Skills and Memory views"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={skillsSubTab === "skills"}
+                  className={`vh-seg-pill ${skillsSubTab === "skills" ? "is-active" : ""}`}
+                  onClick={() => setSkillsSubTab("skills")}
+                >
+                  <span>Skills</span>
+                  {pendingSkillDraftsCount > 0 && (
+                    <span className="vh-rec-badge num">
+                      {pendingSkillDraftsCount}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={skillsSubTab === "memory"}
+                  className={`vh-seg-pill ${skillsSubTab === "memory" ? "is-active" : ""}`}
+                  onClick={() => setSkillsSubTab("memory")}
+                >
+                  <span>Memory</span>
+                  {pendingMemoryCardsCount > 0 && (
+                    <span className="vh-rec-badge num">
+                      {pendingMemoryCardsCount}
+                    </span>
+                  )}
+                </button>
+              </div>
+
+              {skillsSubTab === "skills" ? (
+                <SkillsSection
+                  skillsSnapshot={skillsSnapshot}
+                  activeWorkspaceId={activeWorkspaceId}
+                  activeCaptureId={activeCaptureId}
+                  onMineSkills={onMineSkills}
+                  onCompactSkills={onCompactSkills}
+                  onUpsertSkill={onUpsertSkill}
+                  onSetSkillStatus={onSetSkillStatus}
+                  onDeleteSkill={onDeleteSkill}
+                  onRollbackSkill={onRollbackSkill}
+                  onRefineSkillLlm={onRefineSkillLlm}
+                  onUpdateSkillsPrefs={onUpdateSkillsPrefs}
+                  onTestMatchSkills={onTestMatchSkills}
+                  onExportSkillMarkdown={onExportSkillMarkdown}
+                  onImportSkillMarkdown={onImportSkillMarkdown}
+                />
+              ) : (
+                <MemorySection
+                  harnessMemory={harnessMemory}
+                  activeWorkspaceId={activeWorkspaceId}
+                  onConfirmMemoryCard={onConfirmMemoryCard}
+                  onIgnoreMemoryCard={onIgnoreMemoryCard}
+                  onUpsertHarnessVocab={onUpsertHarnessVocab}
+                  onDeleteHarnessVocab={onDeleteHarnessVocab}
+                  onSelfHealVocab={onSelfHealVocab}
+                  onAddContextSource={onAddContextSource}
+                  onToggleContextSource={onToggleContextSource}
+                  onRemoveContextSource={onRemoveContextSource}
+                />
+              )}
+            </div>
           )}
 
           {tab === "calendar" && (
@@ -1919,7 +2013,13 @@ export function SettingsModal({
                       className={`vh-pill-btn vh-magnetic ${
                         appearance.theme === themeKey ? "vh-pill-btn-primary" : ""
                       }`}
-                      onClick={() => void onUpdateAppearance({ theme: themeKey })}
+                      onClick={() =>
+                        void runAction(
+                          `theme-${themeKey}`,
+                          () => onUpdateAppearance({ theme: themeKey }),
+                          `Theme set to ${label}.`
+                        )
+                      }
                     >
                       {label}
                     </button>
@@ -1941,7 +2041,13 @@ export function SettingsModal({
                       className={`vh-pill-btn vh-magnetic ${
                         appearance.accent === acc ? "vh-pill-btn-primary" : ""
                       }`}
-                      onClick={() => void onUpdateAppearance({ accent: acc })}
+                      onClick={() =>
+                        void runAction(
+                          `accent-${acc}`,
+                          () => onUpdateAppearance({ accent: acc }),
+                          `Accent set to ${label}.`
+                        )
+                      }
                     >
                       {label}
                     </button>
@@ -2018,10 +2124,17 @@ export function SettingsModal({
                     checked={capturePrefs.copyDictationToClipboard}
                     label="Copy dictation to clipboard"
                     onChange={(next) =>
-                      void onUpdateCapturePrefs({
-                        ...capturePrefs,
-                        copyDictationToClipboard: next,
-                      })
+                      void runAction(
+                        "pref-copy-dict",
+                        () =>
+                          onUpdateCapturePrefs({
+                            ...capturePrefs,
+                            copyDictationToClipboard: next,
+                          }),
+                        next
+                          ? "Auto-copy dictation enabled."
+                          : "Auto-copy dictation disabled."
+                      )
                     }
                   />
                 </div>
@@ -2039,10 +2152,17 @@ export function SettingsModal({
                     checked={Boolean(capturePrefs.autoPasteDictation)}
                     label="Auto-paste dictation into active Wayland window"
                     onChange={(next) =>
-                      void onUpdateCapturePrefs({
-                        ...capturePrefs,
-                        autoPasteDictation: next,
-                      })
+                      void runAction(
+                        "pref-auto-paste",
+                        () =>
+                          onUpdateCapturePrefs({
+                            ...capturePrefs,
+                            autoPasteDictation: next,
+                          }),
+                        next
+                          ? "Wayland auto-paste enabled."
+                          : "Wayland auto-paste disabled."
+                      )
                     }
                   />
                 </div>
@@ -2061,10 +2181,15 @@ export function SettingsModal({
                     align="right"
                     className="vh-setting-select"
                     onChange={(pasteShortcutStyle) =>
-                      void onUpdateCapturePrefs({
-                        ...capturePrefs,
-                        pasteShortcutStyle,
-                      })
+                      void runAction(
+                        "pref-paste-shortcut",
+                        () =>
+                          onUpdateCapturePrefs({
+                            ...capturePrefs,
+                            pasteShortcutStyle,
+                          }),
+                        "Paste shortcut updated."
+                      )
                     }
                   />
                 </div>
@@ -2135,10 +2260,17 @@ export function SettingsModal({
                     checked={capturePrefs.autoMeetingMonitor}
                     label="Auto-detect meeting audio"
                     onChange={(next) =>
-                      void onUpdateCapturePrefs({
-                        ...capturePrefs,
-                        autoMeetingMonitor: next,
-                      })
+                      void runAction(
+                        "pref-auto-monitor",
+                        () =>
+                          onUpdateCapturePrefs({
+                            ...capturePrefs,
+                            autoMeetingMonitor: next,
+                          }),
+                        next
+                          ? "Auto-detect meeting audio enabled."
+                          : "Auto-detect meeting audio paused."
+                      )
                     }
                   />
                 </div>
@@ -2459,7 +2591,7 @@ export function SettingsModal({
                     <div className="vh-setting-copy">
                       <h3 className="vh-setting-heading">App Updates</h3>
                       <p className="vh-muted-copy">
-                        <strong className="num">v{localUpdateInfo?.currentVersion ?? "1.7.0"}</strong>
+                        <strong className="num">v{localUpdateInfo?.currentVersion ?? "1.7.1"}</strong>
                         {localUpdateInfo
                           ? ` · ${localUpdateInfo.installChannel} · Latest v${localUpdateInfo.latestVersion}`
                           : " · GitHub Releases"}
@@ -2635,7 +2767,13 @@ export function SettingsModal({
                       ariaLabel="Archive workspace"
                       align="right"
                       className="vh-setting-select"
-                      onChange={(id) => void onSelectWorkspace(id)}
+                      onChange={(id) =>
+                        void runAction(
+                          "sel-ws",
+                          () => onSelectWorkspace(id),
+                          "Workspace switched."
+                        )
+                      }
                     />
                   </div>
                   <form
@@ -2663,7 +2801,7 @@ export function SettingsModal({
                     <button
                       type="submit"
                       className="vh-pill-btn vh-magnetic"
-                      disabled={!newWsName.trim()}
+                      disabled={!newWsName.trim() || busyId === "new-ws"}
                     >
                       Create
                     </button>

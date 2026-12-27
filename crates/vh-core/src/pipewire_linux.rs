@@ -260,6 +260,22 @@ pub fn aggregate_pipewire_streams(
 // 2. Non-Intrusive Virtual Mixer & Passive Tee Link Property Builders
 // ============================================================================
 
+/// Builds a session-scoped PipeWire `node.name` for the private virtual mixer so concurrent or
+/// rapid restart sessions never collide on a hardcoded node name.
+pub fn private_virtual_mixer_node_name(session_id: &str) -> String {
+    let short_id: String = session_id
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(16)
+        .collect();
+    if short_id.is_empty() {
+        "voice-harness.app-capture".to_string()
+    } else {
+        format!("voice-harness.app-capture-{short_id}")
+    }
+}
+
 /// Builds exact PipeWire properties for the session-scoped private virtual mixer (`adapter` /
 /// `support.null-audio-sink`).
 ///
@@ -269,7 +285,7 @@ pub fn build_private_virtual_mixer_props(session_id: &str) -> BTreeMap<String, S
     BTreeMap::from([
         ("factory.name".into(), "support.null-audio-sink".into()),
         ("media.class".into(), "Stream/Input/Audio".into()),
-        ("node.name".into(), "voice-harness.app-capture".into()),
+        ("node.name".into(), private_virtual_mixer_node_name(session_id)),
         (
             "node.description".into(),
             format!("Voice Harness App Capture ({session_id})"),
@@ -738,6 +754,7 @@ mod pw_native {
             return;
         }
         let data = &mut datas[0];
+        let chunk_offset = data.chunk().offset() as usize;
         let byte_size = data.chunk().size() as usize;
         let ch = channels.max(1) as usize;
         let total_floats = byte_size / mem::size_of::<f32>();
@@ -747,7 +764,9 @@ mod pw_native {
         let Some(raw_bytes) = data.data() else {
             return;
         };
-        let valid_bytes = &raw_bytes[..(total_floats * 4).min(raw_bytes.len())];
+        let offset = chunk_offset.min(raw_bytes.len());
+        let end = offset.saturating_add(total_floats * 4).min(raw_bytes.len());
+        let valid_bytes = &raw_bytes[offset..end];
 
         // Stack-buffered conversion (`<= 512` frames per chunk) — zero heap allocation in RT thread!
         let mut scratch = [0.0_f32; 512];
@@ -832,6 +851,7 @@ mod pw_native {
                 && !target_node_ids.is_empty()
                 && app_prod_opt.is_some()
             {
+                let mixer_node_name = private_virtual_mixer_node_name(&config.session_id);
                 let mixer_props =
                     props_box_from_map(&build_private_virtual_mixer_props(&config.session_id));
                 match core.create_object::<pw::node::Node>("adapter", &mixer_props) {
@@ -849,6 +869,7 @@ mod pw_native {
                             let m_id = Rc::clone(&mixer_node_id);
                             let m_ser = Rc::clone(&mixer_serial);
                             let p_list = Rc::clone(&ports);
+                            let expected_mixer_name = mixer_node_name.clone();
                             let _reg_l = registry
                                 .add_listener_local()
                                 .global(move |global| {
@@ -857,7 +878,7 @@ mod pw_native {
                                     };
                                     if global.type_ == ObjectType::Node
                                         && props.get("node.name")
-                                            == Some("voice-harness.app-capture")
+                                            == Some(expected_mixer_name.as_str())
                                     {
                                         m_id.set(Some(global.id));
                                         if let Some(ser) = props.get("object.serial") {
@@ -926,7 +947,7 @@ mod pw_native {
                         let target_ref = mixer_serial
                             .borrow()
                             .clone()
-                            .unwrap_or_else(|| "voice-harness.app-capture".into());
+                            .unwrap_or_else(|| mixer_node_name.clone());
                         let app_props =
                             props_box_from_map(&build_app_capture_stream_props(&target_ref));
                         if let (Ok(app_stream), Some(app_prod)) = (
@@ -1162,11 +1183,15 @@ impl AudioCaptureSource for LinuxPipewireCaptureSource {
                 Ok(Ok(())) => {}
                 Ok(Err(err)) => {
                     let _ = pw_thread.join();
+                    drop(writer);
+                    let _ = std::fs::remove_file(&out_path);
                     return Err(err);
                 }
                 Err(_) => {
                     let _ = pw_cmd_tx.send(PwSessionCommand::Terminate);
                     let _ = pw_thread.join();
+                    drop(writer);
+                    let _ = std::fs::remove_file(&out_path);
                     return Err(VhError::Provider(
                         "Timed out initializing PipeWire capture session".into(),
                     ));
@@ -1178,8 +1203,8 @@ impl AudioCaptureSource for LinuxPipewireCaptureSource {
             let mic_obs_w = mic_obs.clone();
             let app_obs_w = app_obs_opt.clone();
 
-            // Non-RT writer thread: drains SPSC ring buffers without discarding initial Mic speech,
-            // pads silence on whichever track is momentarily empty, and flushes 48 kHz `.opus` pages.
+            // Non-RT writer thread: drains SPSC ring buffers in lockstep (holding small jitter
+            // skew without padding zeros) and flushes 48 kHz `.opus` pages.
             let writer_thread = std::thread::spawn(move || -> VhResult<FinalizedOpusArtifact> {
                 let mut opus_writer = writer;
                 let mut mic_buf = vec![0.0_f32; OPUS_FRAME_SAMPLES_48K * 4];
@@ -1205,17 +1230,26 @@ impl AudioCaptureSource for LinuxPipewireCaptureSource {
                         &mut mic_buf,
                         &mut app_buf,
                         &mut opus_writer,
+                        false,
                     )?;
                 }
 
-                // Final drain on stop
-                drain_capture_rings(
-                    &mut mic_cons,
-                    &mut app_cons_opt,
-                    &mut mic_buf,
-                    &mut app_buf,
-                    &mut opus_writer,
-                )?;
+                // Final drain on stop — never flush buffered frames if the session was paused.
+                if paused_w.load(Ordering::Acquire) {
+                    mic_cons.discard_all();
+                    if let Some(ref mut ac) = app_cons_opt {
+                        ac.discard_all();
+                    }
+                } else {
+                    drain_capture_rings(
+                        &mut mic_cons,
+                        &mut app_cons_opt,
+                        &mut mic_buf,
+                        &mut app_buf,
+                        &mut opus_writer,
+                        true,
+                    )?;
+                }
 
                 opus_writer.finalize()
             });
@@ -1341,36 +1375,88 @@ impl AudioCaptureSource for LinuxPipewireCaptureSource {
     }
 }
 
+/// Maximum single-sided skew (200 ms @ 48 kHz) buffered in dual-track mode before padding
+/// silence on an idle/silent track during active capture.
+pub const DUAL_TRACK_JITTER_WATERMARK_FRAMES: usize = 9_600;
+
 pub fn drain_capture_rings(
     mic_cons: &mut SpscAudioConsumer,
     app_cons_opt: &mut Option<SpscAudioConsumer>,
     mic_buf: &mut [f32],
     app_buf: &mut [f32],
     opus_writer: &mut OpusTrackWriter,
+    final_flush: bool,
 ) -> VhResult<()> {
     loop {
         let m_avail = mic_cons.available();
-        let a_avail = app_cons_opt.as_ref().map(|c| c.available()).unwrap_or(0);
-        if m_avail == 0 && a_avail == 0 {
-            break;
-        }
-        let m_read = if m_avail > 0 {
-            mic_cons.pop_into(mic_buf)
-        } else {
-            0
-        };
         if let Some(ref mut ac) = app_cons_opt {
-            let target = if m_read > 0 {
-                m_read.min(app_buf.len())
-            } else {
-                app_buf.len()
-            };
-            let a_read = ac.pop_into(&mut app_buf[..target]);
-            if m_read == 0 && a_read == 0 {
+            let a_avail = ac.available();
+            if m_avail == 0 && a_avail == 0 {
                 break;
             }
-            opus_writer.write_dual_48k(&mic_buf[..m_read], &app_buf[..a_read])?;
+            if !final_flush {
+                if m_avail > 0 && a_avail > 0 {
+                    let chunk = m_avail
+                        .min(a_avail)
+                        .min(mic_buf.len())
+                        .min(app_buf.len());
+                    if chunk == 0 {
+                        break;
+                    }
+                    let m_read = mic_cons.pop_into(&mut mic_buf[..chunk]);
+                    let a_read = ac.pop_into(&mut app_buf[..chunk]);
+                    if m_read == 0 && a_read == 0 {
+                        break;
+                    }
+                    opus_writer.write_dual_48k(&mic_buf[..m_read], &app_buf[..a_read])?;
+                } else if m_avail > DUAL_TRACK_JITTER_WATERMARK_FRAMES {
+                    let excess = (m_avail - DUAL_TRACK_JITTER_WATERMARK_FRAMES).min(mic_buf.len());
+                    if excess == 0 {
+                        break;
+                    }
+                    let m_read = mic_cons.pop_into(&mut mic_buf[..excess]);
+                    if m_read == 0 {
+                        break;
+                    }
+                    opus_writer.write_dual_48k(&mic_buf[..m_read], &[])?;
+                } else if a_avail > DUAL_TRACK_JITTER_WATERMARK_FRAMES {
+                    let excess = (a_avail - DUAL_TRACK_JITTER_WATERMARK_FRAMES).min(app_buf.len());
+                    if excess == 0 {
+                        break;
+                    }
+                    let a_read = ac.pop_into(&mut app_buf[..excess]);
+                    if a_read == 0 {
+                        break;
+                    }
+                    opus_writer.write_dual_48k(&[], &app_buf[..a_read])?;
+                } else {
+                    break;
+                }
+            } else {
+                let chunk = mic_buf.len().min(app_buf.len());
+                if chunk == 0 {
+                    break;
+                }
+                let m_read = if m_avail > 0 {
+                    mic_cons.pop_into(&mut mic_buf[..chunk])
+                } else {
+                    0
+                };
+                let a_read = if a_avail > 0 {
+                    ac.pop_into(&mut app_buf[..chunk])
+                } else {
+                    0
+                };
+                if m_read == 0 && a_read == 0 {
+                    break;
+                }
+                opus_writer.write_dual_48k(&mic_buf[..m_read], &app_buf[..a_read])?;
+            }
         } else {
+            if m_avail == 0 {
+                break;
+            }
+            let m_read = mic_cons.pop_into(mic_buf);
             if m_read == 0 {
                 break;
             }
@@ -1382,4 +1468,129 @@ pub fn drain_capture_rings(
 
 pub fn default_platform_capture_source() -> Arc<dyn AudioCaptureSource> {
     Arc::new(LinuxPipewireCaptureSource::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn drain_capture_rings_holds_jitter_skew_and_writes_locked_pairs_without_drift() {
+        let dir = TempDir::new().unwrap();
+        let opus_path = dir.path().join("jitter_locked.opus");
+        let mut writer = OpusTrackWriter::create(&opus_path, 2, 0x1122_3344).unwrap();
+
+        let (mut mic_prod, mut mic_cons, _) = spsc_ring_pair(96_000);
+        let (mut app_prod, app_cons, _) = spsc_ring_pair(96_000);
+        let mut app_cons_opt = Some(app_cons);
+        let mut mic_buf = vec![0.0_f32; OPUS_FRAME_SAMPLES_48K * 4];
+        let mut app_buf = vec![0.0_f32; OPUS_FRAME_SAMPLES_48K * 4];
+
+        // 40 ms of Mic arrives before App (below 200 ms / 9600-frame watermark): must wait.
+        let chunk_40ms = vec![0.25_f32; OPUS_FRAME_SAMPLES_48K * 2];
+        assert_eq!(mic_prod.push_rt(None, &chunk_40ms), chunk_40ms.len());
+        drain_capture_rings(
+            &mut mic_cons,
+            &mut app_cons_opt,
+            &mut mic_buf,
+            &mut app_buf,
+            &mut writer,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            mic_cons.available(),
+            chunk_40ms.len(),
+            "Mic samples within 200ms jitter watermark must remain buffered instead of padding App with zeros"
+        );
+
+        // App catches up with 20 ms: only the overlapping 20 ms pair is written, leaving 20 ms Mic held.
+        let chunk_20ms = vec![0.35_f32; OPUS_FRAME_SAMPLES_48K];
+        assert_eq!(app_prod.push_rt(None, &chunk_20ms), chunk_20ms.len());
+        drain_capture_rings(
+            &mut mic_cons,
+            &mut app_cons_opt,
+            &mut mic_buf,
+            &mut app_buf,
+            &mut writer,
+            false,
+        )
+        .unwrap();
+        assert_eq!(mic_cons.available(), OPUS_FRAME_SAMPLES_48K);
+        assert_eq!(app_cons_opt.as_ref().unwrap().available(), 0);
+
+        // App delivers the second 20 ms: both rings drain cleanly with zero injected silence.
+        assert_eq!(app_prod.push_rt(None, &chunk_20ms), chunk_20ms.len());
+        drain_capture_rings(
+            &mut mic_cons,
+            &mut app_cons_opt,
+            &mut mic_buf,
+            &mut app_buf,
+            &mut writer,
+            false,
+        )
+        .unwrap();
+        assert_eq!(mic_cons.available(), 0);
+        assert_eq!(app_cons_opt.as_ref().unwrap().available(), 0);
+
+        let finalized = writer.finalize().unwrap();
+        assert_eq!(finalized.total_frames, chunk_40ms.len() as u64);
+    }
+
+    #[test]
+    fn drain_capture_rings_pads_zeros_above_watermark_and_on_final_flush() {
+        let dir = TempDir::new().unwrap();
+        let opus_path = dir.path().join("watermark_pad.opus");
+        let mut writer = OpusTrackWriter::create(&opus_path, 2, 0x5566_7788).unwrap();
+
+        let (mut mic_prod, mut mic_cons, _) = spsc_ring_pair(96_000);
+        let (_app_prod, app_cons, _) = spsc_ring_pair(96_000);
+        let mut app_cons_opt = Some(app_cons);
+        let mut mic_buf = vec![0.0_f32; OPUS_FRAME_SAMPLES_48K * 4];
+        let mut app_buf = vec![0.0_f32; OPUS_FRAME_SAMPLES_48K * 4];
+
+        // 240 ms (11,520 frames) of Mic with silent App -> drains 1,920 excess frames, holds 9,600.
+        let frames_240ms = DUAL_TRACK_JITTER_WATERMARK_FRAMES + (OPUS_FRAME_SAMPLES_48K * 2);
+        let mic_data = vec![0.4_f32; frames_240ms];
+        assert_eq!(mic_prod.push_rt(None, &mic_data), frames_240ms);
+        drain_capture_rings(
+            &mut mic_cons,
+            &mut app_cons_opt,
+            &mut mic_buf,
+            &mut app_buf,
+            &mut writer,
+            false,
+        )
+        .unwrap();
+        assert_eq!(mic_cons.available(), DUAL_TRACK_JITTER_WATERMARK_FRAMES);
+
+        // Final flush on stop drains the remaining buffered 9,600 frames.
+        drain_capture_rings(
+            &mut mic_cons,
+            &mut app_cons_opt,
+            &mut mic_buf,
+            &mut app_buf,
+            &mut writer,
+            true,
+        )
+        .unwrap();
+        assert_eq!(mic_cons.available(), 0);
+
+        let finalized = writer.finalize().unwrap();
+        assert_eq!(finalized.total_frames, frames_240ms as u64);
+    }
+
+    #[test]
+    fn virtual_mixer_node_name_is_session_scoped_and_excluded_from_detected_apps() {
+        let mixer_a = build_private_virtual_mixer_props("rec-alpha-1111");
+        let mixer_b = build_private_virtual_mixer_props("rec-beta-2222");
+        let name_a = mixer_a.get("node.name").unwrap();
+        let name_b = mixer_b.get("node.name").unwrap();
+
+        assert!(name_a.starts_with("voice-harness.app-capture-"));
+        assert!(name_b.starts_with("voice-harness.app-capture-"));
+        assert_ne!(name_a, name_b);
+        assert!(resolve_pipewire_app_identity(&mixer_a, &BTreeMap::new()).is_none());
+    }
 }

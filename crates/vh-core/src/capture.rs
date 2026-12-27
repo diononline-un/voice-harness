@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use core::ffi::{c_int, c_uchar};
 use rubato::{FftFixedInOut, Resampler};
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::cell::UnsafeCell;
 use std::collections::HashMap;
@@ -32,6 +32,7 @@ use crate::media::{
     IngestMediaRequest, SCRATCH_SAMPLE_RATE_HZ,
 };
 use crate::models::{Area, CaptureDetail, CaptureKind, MediaStorageKind, SuggestedDestination};
+use crate::search::rebuild_capture_fts;
 use crate::service::{normalize_optional_str, VhService};
 use crate::source_rules::{
     build_recording_setup_proposal, RecordingSetupProposal, SourceRuleMatchResult,
@@ -1053,6 +1054,8 @@ pub struct StartRecordingRequest {
     pub target_sub_area: Option<String>,
     /// When `false`, files into `Unsorted` with `suggested_destination` populated from any matched Source Rule.
     pub lock_rule_destination: Option<bool>,
+    #[serde(default)]
+    pub prepared_capture_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1074,6 +1077,7 @@ struct ActiveRecordingSession {
     target_area: Area,
     target_sub_area: Option<String>,
     matched_rule: Option<SourceRuleMatchResult>,
+    prepared_capture_id: Option<String>,
     paused: bool,
     accumulated_ms: i64,
     last_resumed_at: Instant,
@@ -1083,13 +1087,23 @@ struct ActiveRecordingSession {
 #[derive(Default)]
 pub(crate) struct RecordingOrchestrator {
     active: Mutex<Option<ActiveRecordingSession>>,
+    starting: AtomicBool,
 }
 
 impl RecordingOrchestrator {
     pub(crate) fn new() -> Self {
         Self {
             active: Mutex::new(None),
+            starting: AtomicBool::new(false),
         }
+    }
+}
+
+struct StartingFlagGuard<'a>(&'a AtomicBool);
+
+impl Drop for StartingFlagGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
     }
 }
 
@@ -1317,6 +1331,16 @@ impl VhService {
         req: StartRecordingRequest,
         now: DateTime<Utc>,
     ) -> VhResult<RecordingSessionStatus> {
+        if self
+            .recording_orchestrator()
+            .starting
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Err(VhError::Validation("Recording is already starting".into()));
+        }
+        let _starting_guard = StartingFlagGuard(&self.recording_orchestrator().starting);
+
         {
             let guard = self
                 .recording_orchestrator()
@@ -1376,13 +1400,27 @@ impl VhService {
         let live_output_dir = self.scratch_dir().join("live_sessions");
         fs::create_dir_all(&live_output_dir)?;
 
-        let effective_mic = normalize_optional_str(req.mic_device_id)
+        let mut effective_mic = normalize_optional_str(req.mic_device_id)
             .or_else(|| {
                 self.get_capture_workbench_prefs()
                     .ok()
                     .and_then(|p| normalize_optional_str(p.preferred_mic_device_id))
             })
             .filter(|id| id != "default");
+
+        // Verify preferred/selected mic still exists live so an unplugged headset falls back to System Default.
+        if let Some(wanted_id) = effective_mic.clone() {
+            if let Ok(live_devices) = self.capture_source().list_input_devices().await {
+                let exists = live_devices
+                    .iter()
+                    .any(|d| d.id != "default" && d.id == wanted_id);
+                if !exists {
+                    effective_mic = None;
+                }
+            }
+        }
+
+        let prepared_capture_id = normalize_optional_str(req.prepared_capture_id);
 
         let session_cfg = CaptureSessionConfig {
             session_id: session_id.clone(),
@@ -1400,6 +1438,10 @@ impl VhService {
         self.capture_source().start_session(session_cfg).await?;
         self.set_recording_active(true);
 
+        if let Some(ref prep_id) = prepared_capture_id {
+            let _ = self.snapshot_pre_meeting_notes(prep_id);
+        }
+
         let active_sess = ActiveRecordingSession {
             session_id,
             workspace_id: req.workspace_id,
@@ -1409,6 +1451,7 @@ impl VhService {
             target_area,
             target_sub_area,
             matched_rule: proposal.matched_rule,
+            prepared_capture_id,
             paused: false,
             accumulated_ms: 0,
             last_resumed_at: Instant::now(),
@@ -1517,6 +1560,15 @@ impl VhService {
         let stop_res = self.capture_source().stop_session(&sess.session_id).await;
         self.set_recording_active(false);
         let artifacts = stop_res?;
+
+        // Always remove the temporary un-ingested live session file, including on early error paths.
+        struct TempMediaCleanup(PathBuf);
+        impl Drop for TempMediaCleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_file(&self.0);
+            }
+        }
+        let _temp_media_cleanup = TempMediaCleanup(artifacts.primary_media_path.clone());
 
         let app_names: Vec<String> = sess
             .selected_streams
@@ -1703,11 +1755,61 @@ impl VhService {
                 ],
             )?;
 
+            if let Some(ref prep_id) = sess.prepared_capture_id {
+                if prep_id != &capture_id {
+                    let prep_row: Option<(String, Option<String>, Option<String>, i64)> = tx
+                        .query_row(
+                            "SELECT COALESCE(meeting_notes_md, ''),
+                                    pre_meeting_notes_snapshot,
+                                    media_path,
+                                    duration_ms
+                             FROM captures
+                             WHERE id = ?1",
+                            params![prep_id],
+                            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                        )
+                        .optional()?;
+
+                    if let Some((notes_md, snapshot_md, prep_media_path, prep_duration_ms)) =
+                        prep_row
+                    {
+                        tx.execute(
+                            "UPDATE captures
+                             SET meeting_notes_md = ?1,
+                                 pre_meeting_notes_snapshot = ?2
+                             WHERE id = ?3",
+                            params![notes_md, snapshot_md, capture_id],
+                        )?;
+                        rebuild_capture_fts(&tx, &capture_id)?;
+
+                        let non_empty_blocks: i64 = tx.query_row(
+                            "SELECT COUNT(*)
+                             FROM transcript_blocks
+                             WHERE capture_id = ?1 AND TRIM(text) != ''",
+                            params![prep_id],
+                            |r| r.get(0),
+                        )?;
+                        let has_media = prep_media_path
+                            .as_deref()
+                            .map(str::trim)
+                            .is_some_and(|p| !p.is_empty())
+                            || prep_duration_ms > 0;
+                        if non_empty_blocks == 0 && !has_media {
+                            tx.execute("DELETE FROM captures WHERE id = ?1", params![prep_id])?;
+                            tx.execute(
+                                "DELETE FROM archive_fts WHERE capture_id = ?1",
+                                params![prep_id],
+                            )?;
+                        }
+                    }
+                }
+            }
+
             tx.commit()?;
         }
 
         // Remove temporary un-ingested live session file now that `ingest_media` copied it into `media/`
-        let _ = fs::remove_file(&artifacts.primary_media_path);
+        drop(_temp_media_cleanup);
 
         let capture = self.get_capture_detail(&capture_id, now)?;
         Ok(StoppedRecordingResult {
@@ -1786,5 +1888,261 @@ mod prefs_tests {
         let defaults = CaptureWorkbenchPrefs::default();
         assert!(!defaults.auto_paste_dictation);
         assert_eq!(defaults.paste_shortcut_style, "ctrl_v");
+    }
+
+    struct InspectingCaptureSource {
+        live_devices: Vec<AudioInputDevice>,
+        recorded_mic_ids: Mutex<Vec<Option<String>>>,
+        start_delay_ms: u64,
+        corrupt_stop_dir: Option<PathBuf>,
+    }
+
+    #[async_trait]
+    impl AudioCaptureSource for InspectingCaptureSource {
+        async fn list_streams(&self) -> VhResult<Vec<DetectedAudioStream>> {
+            Ok(Vec::new())
+        }
+
+        async fn list_input_devices(&self) -> VhResult<Vec<AudioInputDevice>> {
+            Ok(self.live_devices.clone())
+        }
+
+        async fn start_session(&self, config: CaptureSessionConfig) -> VhResult<()> {
+            if self.start_delay_ms > 0 {
+                tokio::time::sleep(Duration::from_millis(self.start_delay_ms)).await;
+            }
+            self.recorded_mic_ids
+                .lock()
+                .unwrap()
+                .push(config.mic_device_id);
+            Ok(())
+        }
+
+        async fn pause_session(&self, _session_id: &str) -> VhResult<()> {
+            Ok(())
+        }
+
+        async fn resume_session(&self, _session_id: &str) -> VhResult<()> {
+            Ok(())
+        }
+
+        async fn stop_session(&self, session_id: &str) -> VhResult<CaptureSessionArtifacts> {
+            let base = self
+                .corrupt_stop_dir
+                .clone()
+                .unwrap_or_else(std::env::temp_dir);
+            let path = base.join(format!("{session_id}.opus"));
+            if self.corrupt_stop_dir.is_some() {
+                fs::write(&path, b"not-a-valid-opus-file")?;
+            }
+            Ok(CaptureSessionArtifacts {
+                session_id: session_id.to_string(),
+                primary_media_path: path,
+                app_track_path: None,
+                duration_ms: 100,
+                waveform_peaks_20hz: vec![10],
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn unplugged_preferred_mic_falls_back_to_system_default() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let now = Utc::now();
+        let source = Arc::new(InspectingCaptureSource {
+            live_devices: vec![
+                AudioInputDevice {
+                    id: "default".into(),
+                    name: "System Default".into(),
+                    description: "Default".into(),
+                    is_default: true,
+                },
+                AudioInputDevice {
+                    id: "alsa_input.connected-mic".into(),
+                    name: "Connected Mic".into(),
+                    description: "USB".into(),
+                    is_default: false,
+                },
+            ],
+            recorded_mic_ids: Mutex::new(Vec::new()),
+            start_delay_ms: 0,
+            corrupt_stop_dir: None,
+        });
+        let svc = VhService::open(dir.path().join("archive.db"), dir.path().join("config"))
+            .unwrap()
+            .with_capture_source(source.clone());
+        let ws = svc.create_workspace("Mic Fallback WS", now).unwrap();
+
+        let mut prefs = svc.get_capture_workbench_prefs().unwrap();
+        prefs.preferred_mic_device_id = Some("alsa_input.unplugged-headset".into());
+        svc.update_capture_workbench_prefs(prefs).unwrap();
+
+        svc.start_recording_session(
+            StartRecordingRequest {
+                workspace_id: ws.id.clone(),
+                title: Some("Unplugged Mic Test".into()),
+                capture_kind: Some(CaptureKind::CaptureSingle),
+                selected_stream_node_ids: Some(vec![]),
+                mic_device_id: None,
+                target_area: Some(Area::Journal),
+                target_sub_area: None,
+                lock_rule_destination: Some(false),
+                prepared_capture_id: None,
+            },
+            now,
+        )
+        .await
+        .unwrap();
+
+        let recorded = source.recorded_mic_ids.lock().unwrap().clone();
+        assert_eq!(recorded, vec![None]);
+    }
+
+    #[tokio::test]
+    async fn concurrent_start_recording_session_rejects_second_caller() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let now = Utc::now();
+        let source = Arc::new(InspectingCaptureSource {
+            live_devices: vec![],
+            recorded_mic_ids: Mutex::new(Vec::new()),
+            start_delay_ms: 80,
+            corrupt_stop_dir: None,
+        });
+        let svc = VhService::open(dir.path().join("archive.db"), dir.path().join("config"))
+            .unwrap()
+            .with_capture_source(source.clone());
+        let ws = svc.create_workspace("Race Guard WS", now).unwrap();
+
+        let make_req = || StartRecordingRequest {
+            workspace_id: ws.id.clone(),
+            title: Some("Double Click".into()),
+            capture_kind: Some(CaptureKind::CaptureSingle),
+            selected_stream_node_ids: Some(vec![]),
+            mic_device_id: None,
+            target_area: Some(Area::Journal),
+            target_sub_area: None,
+            lock_rule_destination: Some(false),
+            prepared_capture_id: None,
+        };
+
+        let (r1, r2) = tokio::join!(
+            svc.start_recording_session(make_req(), now),
+            svc.start_recording_session(make_req(), now),
+        );
+        let ok_count = usize::from(r1.is_ok()) + usize::from(r2.is_ok());
+        assert_eq!(ok_count, 1, "Exactly one concurrent start must succeed");
+        let err = r1.err().or_else(|| r2.err()).unwrap();
+        assert!(
+            err.to_string().contains("already starting")
+                || err.to_string().contains("already active"),
+            "Unexpected concurrent start error: {err}"
+        );
+        assert_eq!(source.recorded_mic_ids.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn stop_recording_transfers_prepared_notes_and_cleans_empty_placeholder() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let now = Utc::now();
+        let fixture = Arc::new(FixtureAudioCaptureSource::new());
+        let svc = VhService::open(dir.path().join("archive.db"), dir.path().join("config"))
+            .unwrap()
+            .with_capture_source(fixture);
+        let ws = svc.create_workspace("Hybrid Notes WS", now).unwrap();
+
+        let prepared = svc
+            .prepare_capture_from_event(&ws.id, "Q3 Architecture Sync", Some("Work".into()), now)
+            .unwrap();
+        svc.update_capture_meeting_notes(&prepared.id, "- Pre-meeting agenda bullet")
+            .unwrap();
+
+        svc.start_recording_session(
+            StartRecordingRequest {
+                workspace_id: ws.id.clone(),
+                title: Some("Q3 Architecture Sync".into()),
+                capture_kind: Some(CaptureKind::CaptureSingle),
+                selected_stream_node_ids: Some(vec![]),
+                mic_device_id: None,
+                target_area: Some(Area::Meetings),
+                target_sub_area: Some("Work".into()),
+                lock_rule_destination: Some(false),
+                prepared_capture_id: Some(prepared.id.clone()),
+            },
+            now,
+        )
+        .await
+        .unwrap();
+
+        // User keeps editing Hybrid Notes during the live recording
+        svc.update_capture_meeting_notes(
+            &prepared.id,
+            "- Pre-meeting agenda bullet\n- Live decision: ship v1.7.1",
+        )
+        .unwrap();
+
+        let stopped = svc.stop_recording_session(now).await.unwrap();
+        assert_ne!(stopped.capture.id, prepared.id);
+        assert_eq!(
+            stopped.capture.pre_meeting_notes_snapshot.as_deref(),
+            Some("- Pre-meeting agenda bullet")
+        );
+        assert_eq!(
+            stopped.capture.meeting_notes_md,
+            "- Pre-meeting agenda bullet\n- Live decision: ship v1.7.1"
+        );
+        // Empty calendar placeholder must be deleted cleanly
+        assert!(svc.get_capture_detail(&prepared.id, now).is_err());
+
+        // Transferred Hybrid Notes must be immediately searchable in workspace FTS
+        let hits = svc.search_workspace(&ws.id, "v1.7.1", 10).unwrap();
+        assert!(
+            hits.iter().any(|h| h.capture_id == stopped.capture.id),
+            "Transferred meeting_notes_md should be indexed in archive_fts"
+        );
+    }
+
+    #[tokio::test]
+    async fn stop_recording_removes_temp_media_on_ingest_failure() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let now = Utc::now();
+        let source = Arc::new(InspectingCaptureSource {
+            live_devices: vec![],
+            recorded_mic_ids: Mutex::new(Vec::new()),
+            start_delay_ms: 0,
+            corrupt_stop_dir: Some(dir.path().to_path_buf()),
+        });
+        let svc = VhService::open(dir.path().join("archive.db"), dir.path().join("config"))
+            .unwrap()
+            .with_capture_source(source);
+        let ws = svc.create_workspace("Temp Cleanup WS", now).unwrap();
+
+        let started = svc
+            .start_recording_session(
+                StartRecordingRequest {
+                    workspace_id: ws.id.clone(),
+                    title: Some("Corrupt Stop".into()),
+                    capture_kind: Some(CaptureKind::CaptureSingle),
+                    selected_stream_node_ids: Some(vec![]),
+                    mic_device_id: None,
+                    target_area: Some(Area::Journal),
+                    target_sub_area: None,
+                    lock_rule_destination: Some(false),
+                    prepared_capture_id: None,
+                },
+                now,
+            )
+            .await
+            .unwrap();
+        let expected_temp = dir.path().join(format!(
+            "{}.opus",
+            started.session_id.as_deref().unwrap()
+        ));
+
+        let err = svc.stop_recording_session(now).await;
+        assert!(err.is_err(), "Corrupt opus file must fail ingest_media");
+        assert!(
+            !expected_temp.exists(),
+            "Temporary live session file must be deleted on stop_recording_session error"
+        );
     }
 }

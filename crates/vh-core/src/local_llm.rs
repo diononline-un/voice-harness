@@ -24,6 +24,8 @@ use std::fmt;
 use std::fs;
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 
@@ -544,6 +546,89 @@ fn is_executable_file(path: &Path) -> bool {
 fn is_loopback_port_open(port: u16) -> bool {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     TcpStream::connect_timeout(&addr, Duration::from_millis(25)).is_ok()
+}
+
+struct RunningLlamaSidecar {
+    child: Child,
+    binary_path: PathBuf,
+    model_path: PathBuf,
+    prefer_gpu_vulkan: bool,
+    ctx_size: u32,
+    port: u16,
+}
+
+static MANAGED_LLAMA_SIDECAR: OnceLock<Mutex<Option<RunningLlamaSidecar>>> = OnceLock::new();
+
+fn managed_sidecar_lock() -> &'static Mutex<Option<RunningLlamaSidecar>> {
+    MANAGED_LLAMA_SIDECAR.get_or_init(|| Mutex::new(None))
+}
+
+/// Cleanly stops the process-managed `llama-server` sidecar, if running.
+/// Never panics even if the supervisor mutex was poisoned.
+pub fn shutdown_managed_local_llm_sidecar() {
+    let taken = match managed_sidecar_lock().lock() {
+        Ok(mut guard) => guard.take(),
+        Err(poisoned) => poisoned.into_inner().take(),
+    };
+    if let Some(mut running) = taken {
+        let _ = running.child.kill();
+        let _ = running.child.wait();
+    }
+}
+
+fn local_llm_sidecar_config_changed(old: &LocalLlmConfig, new: &LocalLlmConfig) -> bool {
+    old.enabled != new.enabled
+        || old.selected_model_id != new.selected_model_id
+        || old.prefer_gpu_vulkan != new.prefer_gpu_vulkan
+        || old.ctx_size != new.ctx_size
+        || old.sidecar_binary_override != new.sidecar_binary_override
+}
+
+fn is_shared_library_filename(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".so") || lower.contains(".so.") || lower.ends_with(".dylib")
+}
+
+/// Copies `llama-server` and all sibling shared libraries (`*.so*` / `*.dylib`) from an
+/// extracted archive subdirectory into `runtime_dir` so dynamic linking succeeds cleanly.
+fn promote_extracted_llama_runtime_from_dir(src_dir: &Path, runtime_dir: &Path) -> bool {
+    let src_bin = src_dir.join("llama-server");
+    if !src_bin.is_file() {
+        return false;
+    }
+    let target_bin = runtime_dir.join("llama-server");
+    if src_bin != target_bin {
+        let _ = fs::copy(&src_bin, &target_bin);
+    }
+    if let Ok(entries) = fs::read_dir(src_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if is_shared_library_filename(name) {
+                let dest = runtime_dir.join(name);
+                if path != dest {
+                    let _ = fs::copy(&path, &dest);
+                }
+            }
+        }
+    }
+    true
+}
+
+#[cfg(unix)]
+fn prepend_ld_library_path(dir: &Path, existing: Option<&std::ffi::OsStr>) -> std::ffi::OsString {
+    let mut paths = vec![dir.to_path_buf()];
+    if let Some(raw) = existing {
+        if !raw.is_empty() {
+            paths.extend(env::split_paths(raw));
+        }
+    }
+    env::join_paths(paths).unwrap_or_else(|_| dir.as_os_str().to_os_string())
 }
 
 // ============================================================================
@@ -1847,12 +1932,183 @@ impl VhService {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
 
+        let old_config = self.load_local_llm_config()?;
+        let sidecar_changed = local_llm_sidecar_config_changed(&old_config, &config);
+
         {
             let conn = self.lock_conn()?;
             Self::save_local_llm_config_in_conn(&conn, &config)?;
         }
 
+        if sidecar_changed {
+            shutdown_managed_local_llm_sidecar();
+        }
+
         self.get_local_llm_status()
+    }
+
+    /// Lazily ensures the managed `llama-server` sidecar is running on loopback for the
+    /// configured GGUF model and returns its OpenAI-compatible `/v1` base URL when available.
+    ///
+    /// Returns `Ok(None)` when local polishing is disabled or when `llama-server` / the selected
+    /// GGUF model is not installed.
+    pub async fn ensure_local_llm_sidecar_running(&self) -> VhResult<Option<String>> {
+        let config = self.load_local_llm_config()?;
+        if !config.enabled {
+            return Ok(None);
+        }
+
+        let Some(binary_path) = discover_llama_server_binary(
+            self.config_dir(),
+            config.sidecar_binary_override.as_deref(),
+        ) else {
+            return Ok(None);
+        };
+
+        let models = discover_local_llm_models(&self.local_llm_model_search_dirs());
+        let Some(model_path) = models
+            .into_iter()
+            .find(|m| m.id == config.selected_model_id)
+            .and_then(|m| m.local_path)
+            .map(PathBuf::from)
+        else {
+            return Ok(None);
+        };
+
+        let port = DEFAULT_LOCAL_LLM_SIDECAR_PORT;
+        let v1_url = format!("http://127.0.0.1:{port}/v1");
+
+        let mut stale_child: Option<RunningLlamaSidecar> = None;
+        let mut reuse_existing = false;
+        {
+            let mut guard = match managed_sidecar_lock().lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if let Some(running) = guard.as_mut() {
+                let alive = matches!(running.child.try_wait(), Ok(None));
+                let matches_cfg = running.binary_path == binary_path
+                    && running.model_path == model_path
+                    && running.prefer_gpu_vulkan == config.prefer_gpu_vulkan
+                    && running.ctx_size == config.ctx_size
+                    && running.port == port;
+                if alive && matches_cfg && is_loopback_port_open(port) {
+                    reuse_existing = true;
+                } else {
+                    stale_child = guard.take();
+                }
+            }
+        }
+
+        if reuse_existing {
+            return Ok(Some(v1_url));
+        }
+
+        if let Some(mut old) = stale_child {
+            let _ = old.child.kill();
+            let _ = old.child.wait();
+        }
+
+        // Reuse an externally managed llama-server already listening on the default sidecar port.
+        if is_loopback_port_open(port) {
+            return Ok(Some(v1_url));
+        }
+
+        let args = build_llama_server_args(
+            &model_path,
+            port,
+            "",
+            config.ctx_size,
+            config.prefer_gpu_vulkan,
+        );
+        let mut cmd = Command::new(&binary_path);
+        cmd.args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(unix)]
+        if let Some(bin_dir) = binary_path.parent() {
+            cmd.env(
+                "LD_LIBRARY_PATH",
+                prepend_ld_library_path(bin_dir, env::var_os("LD_LIBRARY_PATH").as_deref()),
+            );
+        }
+
+        let child = cmd.spawn().map_err(|e| {
+            VhError::Provider(format!(
+                "Failed to spawn managed llama-server '{}': {e}",
+                binary_path.display()
+            ))
+        })?;
+
+        let replaced = {
+            let mut guard = match managed_sidecar_lock().lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard.replace(RunningLlamaSidecar {
+                child,
+                binary_path,
+                model_path,
+                prefer_gpu_vulkan: config.prefer_gpu_vulkan,
+                ctx_size: config.ctx_size,
+                port,
+            })
+        };
+        if let Some(mut prev) = replaced {
+            let _ = prev.child.kill();
+            let _ = prev.child.wait();
+        }
+
+        let health_url = format!("http://127.0.0.1:{port}/health");
+        let client = build_loopback_aware_http_client(&health_url)?;
+        let deadline = Instant::now() + Duration::from_secs(20);
+
+        loop {
+            let early_exit = {
+                let mut guard = match managed_sidecar_lock().lock() {
+                    Ok(g) => g,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                match guard.as_mut() {
+                    Some(running) => match running.child.try_wait() {
+                        Ok(Some(status)) => {
+                            guard.take();
+                            Some(format!("Managed llama-server exited early with {status}"))
+                        }
+                        Ok(None) => None,
+                        Err(e) => {
+                            guard.take();
+                            Some(format!("Failed to inspect managed llama-server status: {e}"))
+                        }
+                    },
+                    None => Some("Managed llama-server was stopped while starting".to_string()),
+                }
+            };
+            if let Some(reason) = early_exit {
+                return Err(VhError::Provider(reason));
+            }
+
+            if let Ok(resp) = client
+                .get(&health_url)
+                .timeout(Duration::from_secs(2))
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    return Ok(Some(v1_url));
+                }
+            }
+
+            if Instant::now() >= deadline {
+                shutdown_managed_local_llm_sidecar();
+                return Err(VhError::Provider(format!(
+                    "Timed out waiting for managed llama-server readiness at {health_url}"
+                )));
+            }
+
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
     }
 
     /// Switches the workspace between the 3 clear setup profiles:
@@ -1870,6 +2126,24 @@ impl VhService {
         {
             let conn = self.lock_conn()?;
             Self::save_local_llm_config_in_conn(&conn, &cfg)?;
+            if matches!(profile, SetupProfileMode::LocalOnly) {
+                let mut llm_cfg = Self::load_llm_app_config_in_conn(&conn)?;
+                let is_cloud_active = llm_cfg
+                    .active_provider_id
+                    .as_deref()
+                    .map(crate::llm::canonical_provider_id)
+                    .map(|pid| !pid.is_empty() && pid != "local_openai" && pid != "offline_local")
+                    .unwrap_or(false);
+                if is_cloud_active {
+                    llm_cfg.active_provider_id = None;
+                    llm_cfg.active_model = None;
+                    Self::save_llm_app_config_in_conn(&conn, &llm_cfg)?;
+                }
+            }
+        }
+
+        if !matches!(profile, SetupProfileMode::LocalOnly) {
+            shutdown_managed_local_llm_sidecar();
         }
 
         // Also coordinate the workspace's speech transcription backend mode cleanly.
@@ -2163,6 +2437,8 @@ impl VhService {
             phase: "extracting".into(),
         });
 
+        shutdown_managed_local_llm_sidecar();
+
         if is_archive {
             let status = tokio::process::Command::new("tar")
                 .args([
@@ -2206,21 +2482,20 @@ impl VhService {
                     return Err(err);
                 }
             }
-            // Locate extracted `llama-server` inside nested subdir if needed
-            if !target_bin.is_file() {
-                if let Ok(entries) = fs::read_dir(&runtime_dir) {
-                    for entry in entries.flatten() {
-                        let nested = entry.path().join("llama-server");
-                        if nested.is_file() {
-                            let _ = fs::copy(&nested, &target_bin);
-                            break;
-                        }
-                        let nested_bin =
-                            entry.path().join("build").join("bin").join("llama-server");
-                        if nested_bin.is_file() {
-                            let _ = fs::copy(&nested_bin, &target_bin);
-                            break;
-                        }
+            // Locate extracted `llama-server` and sibling shared libs inside nested subdirs if needed.
+            if let Ok(entries) = fs::read_dir(&runtime_dir) {
+                for entry in entries.flatten() {
+                    let dir = entry.path();
+                    if !dir.is_dir() {
+                        continue;
+                    }
+                    if promote_extracted_llama_runtime_from_dir(&dir, &runtime_dir)
+                        || promote_extracted_llama_runtime_from_dir(
+                            &dir.join("build").join("bin"),
+                            &runtime_dir,
+                        )
+                    {
+                        break;
                     }
                 }
             }
@@ -3324,5 +3599,74 @@ mod tests {
             events.last().unwrap().bytes_downloaded,
             bin_payload.len() as u64
         );
+    }
+
+    #[test]
+    fn promote_extracted_llama_runtime_copies_binary_and_sibling_shared_libs() {
+        let tmp = TempDir::new().unwrap();
+        let runtime_dir = tmp.path().join("runtime");
+        let nested_bin_dir = runtime_dir.join("llama-b5000").join("build").join("bin");
+        fs::create_dir_all(&nested_bin_dir).unwrap();
+
+        fs::write(nested_bin_dir.join("llama-server"), b"bin-payload").unwrap();
+        fs::write(nested_bin_dir.join("libllama.so"), b"libllama").unwrap();
+        fs::write(nested_bin_dir.join("libggml.so.0"), b"libggml").unwrap();
+        fs::write(nested_bin_dir.join("libggml-vulkan.so"), b"libggml-vk").unwrap();
+        fs::write(nested_bin_dir.join("libllama.dylib"), b"dylib").unwrap();
+        fs::write(nested_bin_dir.join("README.md"), b"ignore-me").unwrap();
+
+        assert!(promote_extracted_llama_runtime_from_dir(
+            &nested_bin_dir,
+            &runtime_dir
+        ));
+        assert_eq!(fs::read(runtime_dir.join("llama-server")).unwrap(), b"bin-payload");
+        assert_eq!(fs::read(runtime_dir.join("libllama.so")).unwrap(), b"libllama");
+        assert_eq!(fs::read(runtime_dir.join("libggml.so.0")).unwrap(), b"libggml");
+        assert_eq!(
+            fs::read(runtime_dir.join("libggml-vulkan.so")).unwrap(),
+            b"libggml-vk"
+        );
+        assert_eq!(fs::read(runtime_dir.join("libllama.dylib")).unwrap(), b"dylib");
+        assert!(!runtime_dir.join("README.md").exists());
+
+        // Missing binary returns false without copying anything.
+        let empty_dir = tmp.path().join("empty");
+        fs::create_dir_all(&empty_dir).unwrap();
+        assert!(!promote_extracted_llama_runtime_from_dir(&empty_dir, &runtime_dir));
+    }
+
+    #[test]
+    fn sidecar_config_change_detection_catches_runtime_fields_only() {
+        let base = LocalLlmConfig::default();
+        assert!(!local_llm_sidecar_config_changed(&base, &base));
+
+        // Non-runtime preference changes do not force a sidecar restart.
+        let mut only_handoff = base.clone();
+        only_handoff.pseudonymize_external_handoff = !base.pseudonymize_external_handoff;
+        assert!(!local_llm_sidecar_config_changed(&base, &only_handoff));
+
+        // Runtime-affecting fields must trigger sidecar shutdown/restart.
+        let mut flipped_gpu = base.clone();
+        flipped_gpu.prefer_gpu_vulkan = !base.prefer_gpu_vulkan;
+        assert!(local_llm_sidecar_config_changed(&base, &flipped_gpu));
+
+        let mut changed_model = base.clone();
+        changed_model.selected_model_id = "qwen3.5-4b-q4km".into();
+        assert!(local_llm_sidecar_config_changed(&base, &changed_model));
+
+        let mut changed_ctx = base.clone();
+        changed_ctx.ctx_size = 32_768;
+        assert!(local_llm_sidecar_config_changed(&base, &changed_ctx));
+
+        let mut changed_override = base.clone();
+        changed_override.sidecar_binary_override = Some("/opt/llama-server".into());
+        assert!(local_llm_sidecar_config_changed(&base, &changed_override));
+
+        let mut disabled = base.clone();
+        disabled.enabled = false;
+        assert!(local_llm_sidecar_config_changed(&base, &disabled));
+
+        // Calling shutdown when idle must never panic.
+        shutdown_managed_local_llm_sidecar();
     }
 }

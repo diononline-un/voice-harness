@@ -909,6 +909,7 @@ async fn optional_tracking_defaults_off_subtoggles_zero_blocks_auto_hook_and_pre
                 target_area: Some(Area::Journal),
                 target_sub_area: None,
                 lock_rule_destination: Some(false),
+                prepared_capture_id: None,
             },
             now,
         )
@@ -1032,6 +1033,7 @@ async fn e2e_local_dictation_and_auto_meeting_transcription_pipelines() {
                 target_area: Some(Area::Journal),
                 target_sub_area: None,
                 lock_rule_destination: Some(false),
+                prepared_capture_id: None,
             },
             now,
         )
@@ -1080,6 +1082,7 @@ async fn e2e_local_dictation_and_auto_meeting_transcription_pipelines() {
                 target_area: None,
                 target_sub_area: None,
                 lock_rule_destination: Some(true),
+                prepared_capture_id: None,
             },
             now,
         )

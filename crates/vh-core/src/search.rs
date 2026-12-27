@@ -84,23 +84,23 @@ pub(crate) fn rebuild_capture_fts(conn: &Connection, capture_id: &str) -> VhResu
         params![capture_id],
     )?;
 
-    let Some((workspace_id, title)): Option<(String, String)> = conn
+    let Some((workspace_id, title, meeting_notes_md)): Option<(String, String, String)> = conn
         .query_row(
-            "SELECT workspace_id, title FROM captures WHERE id = ?1",
+            "SELECT workspace_id, title, COALESCE(meeting_notes_md, '') FROM captures WHERE id = ?1",
             params![capture_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?
     else {
         return Ok(());
     };
 
-    // 1. Capture title facet
+    // 1. Capture title + Hybrid Meeting Notes facet
     conn.execute(
         "INSERT INTO archive_fts
             (entity_kind, entity_id, capture_id, workspace_id, start_ms, title, body, tags, speaker_name)
-         VALUES ('capture', ?1, ?1, ?2, 0, ?3, '', '', '')",
-        params![capture_id, workspace_id, title],
+         VALUES ('capture', ?1, ?1, ?2, 0, ?3, ?4, '', '')",
+        params![capture_id, workspace_id, title, meeting_notes_md],
     )?;
 
     // 2. #tag facet
@@ -279,7 +279,7 @@ fn build_excerpt(text: &str, terms: &[String], max_chars: usize) -> String {
         .min()
         .unwrap_or(0);
 
-    let match_char_pos = normalized_ws[..first_byte_pos].chars().count();
+    let match_char_pos = lower[..first_byte_pos].chars().count().min(chars.len());
     let half = max_chars / 2;
     let start_char = match_char_pos.saturating_sub(half);
     let end_char = (start_char + max_chars).min(chars.len());
@@ -301,7 +301,20 @@ fn format_hit_snippet(
     terms: &[String],
 ) -> String {
     match kind {
-        SearchEntityKind::Capture => capture_title.to_string(),
+        SearchEntityKind::Capture => {
+            if !body.trim().is_empty()
+                && terms
+                    .iter()
+                    .any(|t| body.to_lowercase().contains(&t.to_lowercase()))
+                && !terms
+                    .iter()
+                    .any(|t| capture_title.to_lowercase().contains(&t.to_lowercase()))
+            {
+                build_excerpt(body, terms, 140)
+            } else {
+                capture_title.to_string()
+            }
+        }
         SearchEntityKind::Tag => format!("#{}", tags.trim()),
         SearchEntityKind::Speaker => speaker_name.trim().to_string(),
         SearchEntityKind::Block | SearchEntityKind::EditorNote => build_excerpt(body, terms, 140),
@@ -551,5 +564,79 @@ impl VhService {
         let _ = std::fs::remove_file(self.scratch_dir().join(format!("{capture_id}_mic_16k.wav")));
         let _ = std::fs::remove_file(self.scratch_dir().join(format!("{capture_id}_app_16k.wav")));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{CaptureKind, MediaStorageKind, MediaType, NewCaptureInput};
+    use tempfile::TempDir;
+
+    #[test]
+    fn build_excerpt_handles_unicode_case_length_changes_without_panicking() {
+        // German capital ẞ (3 bytes) lowercases to ß (2 bytes); Turkish İ (2 bytes) lowercases to i\u{307} (3 bytes).
+        let german_text = format!(
+            "{} GROẞE ARCHITEKTURENTSCHEIDUNG {} Zielbegriff am Ende des Dokuments.",
+            "Einleitung ".repeat(14),
+            "Weitere Details ".repeat(10),
+        );
+        let german_excerpt = build_excerpt(&german_text, &["Zielbegriff".to_string()], 80);
+        assert!(german_excerpt.contains("Zielbegriff"));
+
+        let turkish_text = format!(
+            "{} İSTANBUL İŞLEM İNCELEME {} aranan_terim sonunda yer alır.",
+            "Başlangıç ".repeat(14),
+            "Açıklama ".repeat(10),
+        );
+        let turkish_excerpt = build_excerpt(&turkish_text, &["aranan_terim".to_string()], 80);
+        assert!(turkish_excerpt.contains("aranan_terim"));
+    }
+
+    #[test]
+    fn search_workspace_indexes_and_finds_meeting_notes_md() {
+        let dir = TempDir::new().unwrap();
+        let now = Utc::now();
+        let svc = VhService::open(dir.path().join("archive.db"), dir.path().join("config")).unwrap();
+        let ws = svc.create_workspace("Notes FTS WS", now).unwrap();
+
+        let cap = svc
+            .create_capture(
+                NewCaptureInput {
+                    workspace_id: ws.id.clone(),
+                    title: "Weekly Sync".into(),
+                    capture_kind: CaptureKind::CaptureMeeting,
+                    area: Some(Area::Meetings),
+                    sub_area: Some("Work".into()),
+                    folder: None,
+                    pinned: false,
+                    media_type: MediaType::Audio,
+                    media_storage_kind: MediaStorageKind::Managed,
+                    media_path: None,
+                    source_label: "Test".into(),
+                    asr_model: "test".into(),
+                    duration_ms: 0,
+                    waveform_peaks_20hz: Vec::new(),
+                    tags: Vec::new(),
+                    speakers: Vec::new(),
+                    blocks: Vec::new(),
+                    suggested_destination: None,
+                    recorded_at: Some(now.to_rfc3339()),
+                },
+                now,
+            )
+            .unwrap();
+
+        svc.update_capture_meeting_notes(
+            &cap.id,
+            "- Follow up on **quasar-telemetry** migration with infra team",
+        )
+        .unwrap();
+
+        let hits = svc.search_workspace(&ws.id, "quasar-telemetry", 10).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].capture_id, cap.id);
+        assert_eq!(hits[0].entity_kind, SearchEntityKind::Capture);
+        assert!(hits[0].snippet.contains("quasar-telemetry"));
     }
 }

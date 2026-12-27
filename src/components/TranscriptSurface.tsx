@@ -11,6 +11,7 @@ export interface TranscriptSurfaceProps {
   activeMatchBlockId?: string | null;
   onSeekMs: (targetMs: number) => void;
   onUpdateBlockText: (blockId: string, nextText: string) => void;
+  onBlurBlockText?: (blockId: string) => void;
   onSplitBlock: (blockId: string, charOffset: number) => Promise<string | null> | void;
   onMergeBlocks: (
     firstBlockId: string,
@@ -37,6 +38,7 @@ export function TranscriptSurface({
   activeMatchBlockId = null,
   onSeekMs,
   onUpdateBlockText,
+  onBlurBlockText,
   onSplitBlock,
   onMergeBlocks,
   onRenameSpeaker,
@@ -403,6 +405,7 @@ export function TranscriptSurface({
                   aria-label={`Transcript paragraph at ${ts}`}
                   value={blk.text}
                   onChange={(e) => onUpdateBlockText(blk.id, e.target.value)}
+                  onBlur={() => onBlurBlockText?.(blk.id)}
                   onKeyDown={(e) => void handleProseKeyDown(e, blk)}
                 />
                 {renderHealedInspectSection(blk)}
@@ -557,6 +560,7 @@ export function TranscriptSurface({
               aria-label={`Spoken turn by ${speaker.name} at ${ts}`}
               value={blk.text}
               onChange={(e) => onUpdateBlockText(blk.id, e.target.value)}
+              onBlur={() => onBlurBlockText?.(blk.id)}
               onKeyDown={(e) => void handleProseKeyDown(e, blk)}
             />
 

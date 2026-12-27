@@ -297,15 +297,25 @@ pub fn strip_reasoning_think_tags(raw: &str) -> String {
     current.trim().to_string()
 }
 
-fn build_llm_http_client(url: &str) -> VhResult<reqwest::Client> {
+fn llm_request_timeout_for_url(url: &str) -> Duration {
     let lower = url.to_ascii_lowercase();
     let is_loopback = lower.contains("://127.0.0.1")
         || lower.contains("://localhost")
         || lower.contains("://[::1]");
+    if is_loopback {
+        Duration::from_secs(180)
+    } else {
+        Duration::from_secs(45)
+    }
+}
+
+fn build_llm_http_client(url: &str) -> VhResult<reqwest::Client> {
+    let timeout = llm_request_timeout_for_url(url);
+    let is_loopback = timeout == Duration::from_secs(180);
 
     let mut builder = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(4))
-        .timeout(Duration::from_secs(45))
+        .timeout(timeout)
         .user_agent("voice-harness/0.1");
 
     if is_loopback {
@@ -933,5 +943,34 @@ impl VhService {
             }
         }
         Ok(router)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loopback_llm_urls_get_extended_timeout_and_remote_urls_stay_45s() {
+        assert_eq!(
+            llm_request_timeout_for_url("http://127.0.0.1:18080/v1/chat/completions"),
+            Duration::from_secs(180)
+        );
+        assert_eq!(
+            llm_request_timeout_for_url("http://localhost:11434/v1/chat/completions"),
+            Duration::from_secs(180)
+        );
+        assert_eq!(
+            llm_request_timeout_for_url("http://[::1]:8080/v1/chat/completions"),
+            Duration::from_secs(180)
+        );
+        assert_eq!(
+            llm_request_timeout_for_url("https://api.openai.com/v1/chat/completions"),
+            Duration::from_secs(45)
+        );
+        assert_eq!(
+            llm_request_timeout_for_url("https://api.anthropic.com/v1/messages"),
+            Duration::from_secs(45)
+        );
     }
 }

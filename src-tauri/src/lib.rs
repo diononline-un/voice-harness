@@ -249,8 +249,14 @@ pub fn run() {
             commands::import_skill_markdown,
             commands::refine_harness_skill_llm,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Voice Harness Tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building Voice Harness Tauri application")
+        .run(|_app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                vh_core::local_llm::shutdown_managed_local_llm_sidecar();
+                vh_core::transcription::unload_warm_native_sessions();
+            }
+        });
 }
 
 #[cfg(test)]

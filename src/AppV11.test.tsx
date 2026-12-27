@@ -500,7 +500,7 @@ describe("Voice Harness v1.2 Minimal Glassy Experience", () => {
       within(updatesCard).getByRole("button", { name: "Check for Updates" })
     );
     expect(
-      await within(updatesCard).findByText(/Voice Harness v1\.(6\.1|7\.0)/i)
+      await within(updatesCard).findByText(/Voice Harness v\d+\.\d+\.\d+/i)
     ).toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "Close settings" }));
 
@@ -767,5 +767,257 @@ describe("Voice Harness v1.2 Minimal Glassy Experience", () => {
       ).toBeInTheDocument();
     });
     expect(container.querySelector("select")).toBeNull();
+  });
+
+  it("switches CPU <-> Vulkan GPU cleanly without sticking and persists Auto-detect (Multilingual) as auto", async () => {
+    const user = userEvent.setup();
+    const client = createInMemoryIpcClient();
+    const selectSpy = vi.spyOn(client, "setWorkspaceTranscriptionSelection");
+    const warmupSpy = vi.spyOn(client, "warmupTranscriptionModel");
+
+    render(<App client={client} initialView="notes" />);
+    await screen.findByRole("complementary", { name: "Library navigation" });
+
+    await user.click(screen.getByRole("button", { name: "Open Settings" }));
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    expect(dialog.querySelector("select")).toBeNull();
+
+    const computeGroup = within(dialog).getByRole("group", {
+      name: "Compute target",
+    });
+    const cpuBtn = within(computeGroup).getByRole("button", { name: "CPU" });
+    const vulkanBtn = within(computeGroup).getByRole("button", {
+      name: "Vulkan GPU",
+    });
+
+    // Starts on CPU (not falsely stuck on Vulkan even if loadedBackend reports Vulkan0)
+    await waitFor(() => {
+      expect(cpuBtn).toHaveClass("is-active");
+      expect(vulkanBtn).not.toHaveClass("is-active");
+    });
+
+    const warmupsBefore = warmupSpy.mock.calls.length;
+
+    // Switch CPU -> Vulkan GPU
+    await user.click(vulkanBtn);
+    await waitFor(() => {
+      expect(vulkanBtn).toHaveClass("is-active");
+      expect(cpuBtn).not.toHaveClass("is-active");
+    });
+    expect(selectSpy).toHaveBeenLastCalledWith(
+      expect.any(String),
+      expect.objectContaining({ computeTarget: "vulkan" })
+    );
+    expect(warmupSpy.mock.calls.length).toBeGreaterThan(warmupsBefore);
+
+    // Switch Vulkan GPU -> CPU (must NOT remain stuck on Vulkan)
+    await user.click(cpuBtn);
+    await waitFor(() => {
+      expect(cpuBtn).toHaveClass("is-active");
+      expect(vulkanBtn).not.toHaveClass("is-active");
+    });
+    expect(selectSpy).toHaveBeenLastCalledWith(
+      expect.any(String),
+      expect.objectContaining({ computeTarget: "cpu_only" })
+    );
+
+    // Switch Speech Language to English, then back to Auto-detect (Multilingual)
+    const langTrigger = within(dialog).getByRole("button", {
+      name: "Primary speech language",
+    });
+    await user.click(langTrigger);
+    await user.click(
+      await within(dialog).findByRole("option", { name: "English" })
+    );
+    await waitFor(() => {
+      expect(langTrigger).toHaveTextContent(/English/i);
+    });
+
+    await user.click(langTrigger);
+    await user.click(
+      await within(dialog).findByRole("option", {
+        name: "Auto-detect (Multilingual)",
+      })
+    );
+    await waitFor(() => {
+      expect(langTrigger).toHaveTextContent(/Auto-detect \(Multilingual\)/i);
+    });
+    expect(selectSpy).toHaveBeenLastCalledWith(
+      expect.any(String),
+      expect.objectContaining({ languageHint: null })
+    );
+
+    // Subsequent compute toggle must preserve Auto-detect (languageHint: null)
+    await user.click(vulkanBtn);
+    await waitFor(() => {
+      expect(vulkanBtn).toHaveClass("is-active");
+    });
+    expect(langTrigger).toHaveTextContent(/Auto-detect \(Multilingual\)/i);
+    expect(selectSpy).toHaveBeenLastCalledWith(
+      expect.any(String),
+      expect.objectContaining({ computeTarget: "vulkan", languageHint: null })
+    );
+  });
+
+  it("supports Harness Memory UI in Skills -> Memory sub-tab (confirm/ignore cards, vocabulary + self-heal, project context) with zero native <select>", async () => {
+    const user = userEvent.setup();
+    const client = createInMemoryIpcClient();
+    const boot = await client.bootstrapWorkbench();
+    await client.upsertHarnessVocab({
+      workspaceId: boot.activeWorkspaceId,
+      wrongVariant: "way land",
+      canonicalTerm: "Wayland",
+      status: "pending_card",
+    });
+    await client.upsertHarnessVocab({
+      workspaceId: boot.activeWorkspaceId,
+      wrongVariant: "kuber netes",
+      canonicalTerm: "Kubernetes",
+      status: "pending_card",
+    });
+
+    const { container } = render(<App client={client} initialView="notes" />);
+    await screen.findByRole("complementary", { name: "Library navigation" });
+
+    await user.click(screen.getByRole("button", { name: "Open Settings" }));
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    await user.click(within(dialog).getByRole("button", { name: /^Skills/i }));
+    await user.click(within(dialog).getByRole("tab", { name: /^Memory/i }));
+    expect(dialog.querySelector("select")).toBeNull();
+
+    // 1. Confirm & Ignore Pending Memory Cards
+    const cardsCard = await within(dialog).findByLabelText(
+      "Pending memory cards"
+    );
+    expect(within(cardsCard).getByText("way land")).toBeInTheDocument();
+    expect(within(cardsCard).getByText("kuber netes")).toBeInTheDocument();
+
+    const waylandCardEl = within(cardsCard)
+      .getByText("way land")
+      .closest(".vh-skill-card") as HTMLElement;
+    await user.click(
+      within(waylandCardEl).getByRole("button", { name: "Confirm & Heal" })
+    );
+    await waitFor(() => {
+      expect(within(cardsCard).queryByText("way land")).not.toBeInTheDocument();
+    });
+
+    const vocabCard = within(dialog).getByLabelText("Workspace vocabulary");
+    expect(within(vocabCard).getByText(/way land → Wayland/)).toBeInTheDocument();
+
+    const k8sCardEl = within(cardsCard)
+      .getByText("kuber netes")
+      .closest(".vh-skill-card") as HTMLElement;
+    await user.click(within(k8sCardEl).getByRole("button", { name: "Ignore" }));
+    await waitFor(() => {
+      expect(
+        within(cardsCard).queryByText("kuber netes")
+      ).not.toBeInTheDocument();
+    });
+
+    // 2. Add Vocabulary term & run 1-Click Self-Heal
+    await user.type(
+      within(vocabCard).getByLabelText("Wrong variant"),
+      "quickshell"
+    );
+    await user.type(
+      within(vocabCard).getByLabelText("Canonical term"),
+      "Quickshell"
+    );
+    await user.click(
+      within(vocabCard).getByRole("button", { name: "Add Term" })
+    );
+    const addedVocabRow = (
+      await within(vocabCard).findByText(/quickshell → Quickshell/)
+    ).closest(".vh-model-row") as HTMLElement;
+    await user.click(
+      within(addedVocabRow).getByRole("button", { name: "1-Click Self-Heal" })
+    );
+    expect(
+      await within(dialog).findByText(/Healed \d+ occurrence|No unhealed matches found/i)
+    ).toBeInTheDocument();
+
+    // 3. Link a Project Context source via GlassSelect (zero native <select>)
+    const ctxCard = within(dialog).getByLabelText("Linked project context");
+    await user.click(
+      within(ctxCard).getByRole("button", { name: "Context source type" })
+    );
+    await user.click(
+      await within(ctxCard).findByRole("option", { name: "Note" })
+    );
+    await user.type(
+      within(ctxCard).getByLabelText("Context source label"),
+      "Architecture Brief"
+    );
+    await user.type(
+      within(ctxCard).getByLabelText("Context note content"),
+      "PipeWire null-audio-sink architecture reference"
+    );
+    await user.click(
+      within(ctxCard).getByRole("button", { name: "Add Context" })
+    );
+    expect(
+      await within(ctxCard).findByText("Architecture Brief")
+    ).toBeInTheDocument();
+    expect(container.querySelector("select")).toBeNull();
+  });
+
+  it("debounces transcript typing without killing audio playback or losing characters", async () => {
+    const playSpy = vi
+      .spyOn(HTMLMediaElement.prototype, "play")
+      .mockResolvedValue(undefined);
+    const pauseSpy = vi
+      .spyOn(HTMLMediaElement.prototype, "pause")
+      .mockImplementation(() => {});
+    try {
+      const user = userEvent.setup();
+      const client = createInMemoryIpcClient();
+      const updateBlockSpy = vi.spyOn(client, "updateTranscriptBlockText");
+      const getDetailSpy = vi.spyOn(client, "getCaptureDetail");
+
+      render(<App client={client} initialView="notes" />);
+
+      const lensBar = await screen.findByRole("tablist", {
+        name: "Note view lenses",
+      });
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: "Play" })).toBeEnabled();
+      });
+
+      // Start audio playback
+      await user.click(screen.getByRole("button", { name: "Play" }));
+      expect(
+        await screen.findByRole("button", { name: "Pause" })
+      ).toBeInTheDocument();
+
+      // Switch to Transcript lens and type continuously into the first block
+      await user.click(within(lensBar).getByRole("tab", { name: /Transcript/i }));
+      const firstBlock = (
+        await screen.findAllByLabelText(/Spoken turn by/i)
+      )[0] as HTMLTextAreaElement;
+      const detailCallsBefore = getDetailSpy.mock.calls.length;
+
+      await user.click(firstBlock);
+      await user.type(firstBlock, " verified");
+
+      // Optimistic local state preserves every character and never kills playback
+      expect(firstBlock.value).toMatch(/ verified$/);
+      expect(screen.getByRole("button", { name: "Pause" })).toBeInTheDocument();
+      expect(updateBlockSpy.mock.calls.length).toBeLessThan(9);
+
+      // Blur flushes debounced save without calling openCapture / getCaptureDetail
+      await user.tab();
+      await waitFor(() => {
+        expect(updateBlockSpy).toHaveBeenCalled();
+      });
+      const lastSavedText =
+        updateBlockSpy.mock.calls[updateBlockSpy.mock.calls.length - 1][1];
+      expect(lastSavedText).toMatch(/ verified$/);
+      expect(getDetailSpy.mock.calls.length).toBe(detailCallsBefore);
+      expect(screen.getByRole("button", { name: "Pause" })).toBeInTheDocument();
+    } finally {
+      playSpy.mockRestore();
+      pauseSpy.mockRestore();
+    }
   });
 });

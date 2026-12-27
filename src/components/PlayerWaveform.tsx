@@ -94,11 +94,35 @@ export function PlayerWaveform({
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const lastMediaReportedMsRef = useRef<number | null>(null);
+  const onPlaybackEndedRef = useRef(onPlaybackEnded);
+  onPlaybackEndedRef.current = onPlaybackEnded;
+
+  const isMediaAvailable =
+    capture.mediaStorageKind !== "removed" && Boolean(mediaStreamUrl);
 
   useEffect(() => {
     setShowCleanupMenu(false);
     lastMediaReportedMsRef.current = null;
   }, [capture.id]);
+
+  // Preserve chosen playback speed across capture switches and src reloads
+  useEffect(() => {
+    const el =
+      capture.mediaType === "video" ? videoRef.current : audioRef.current;
+    if (!el || capture.mediaStorageKind === "removed") return;
+    try {
+      el.defaultPlaybackRate = playbackRate;
+      el.playbackRate = playbackRate;
+    } catch {
+      // Ignore jsdom stub
+    }
+  }, [
+    playbackRate,
+    mediaStreamUrl,
+    capture.id,
+    capture.mediaType,
+    capture.mediaStorageKind,
+  ]);
 
   // Synchronize HTMLMediaElement currentTime when user scrubs waveform, talk-time bar, or block timestamps
   useEffect(() => {
@@ -124,11 +148,22 @@ export function PlayerWaveform({
   useEffect(() => {
     const el =
       capture.mediaType === "video" ? videoRef.current : audioRef.current;
-    if (!el || capture.mediaStorageKind === "removed") return;
+    if (!el || !isMediaAvailable) {
+      if (isPlaying) {
+        onPlaybackEndedRef.current?.();
+      }
+      return;
+    }
     if (isPlaying) {
-      const playPromise = el.play?.();
-      if (playPromise && typeof playPromise.catch === "function") {
-        playPromise.catch(() => {});
+      try {
+        const playPromise = el.play?.();
+        if (playPromise && typeof playPromise.catch === "function") {
+          playPromise.catch(() => {
+            onPlaybackEndedRef.current?.();
+          });
+        }
+      } catch {
+        onPlaybackEndedRef.current?.();
       }
     } else if (!el.paused) {
       try {
@@ -137,7 +172,7 @@ export function PlayerWaveform({
         // Ignore jsdom stub
       }
     }
-  }, [isPlaying, capture.mediaType, capture.mediaStorageKind]);
+  }, [isPlaying, isMediaAvailable, capture.mediaType, capture.mediaStorageKind]);
 
   const peaks = useMemo(
     () =>
@@ -202,7 +237,7 @@ export function PlayerWaveform({
   }
 
   function handleMediaEnded(): void {
-    lastMediaReportedMsRef.current = 0;
+    lastMediaReportedMsRef.current = null;
     onPlaybackEnded?.();
   }
 
@@ -215,8 +250,6 @@ export function PlayerWaveform({
     !hideSpeakerBar &&
     capture.captureKind === "Capture-Meeting" &&
     capture.speakers.length > 0;
-  const isMediaAvailable =
-    capture.mediaStorageKind !== "removed" && Boolean(mediaStreamUrl);
 
   const cyclePlaybackRate = () => {
     const rates = [1, 1.25, 1.5, 2];
@@ -238,6 +271,7 @@ export function PlayerWaveform({
           playsInline
           onTimeUpdate={handleMediaTimeUpdate}
           onEnded={handleMediaEnded}
+          onError={handleMediaEnded}
         />
       )}
       {isMediaAvailable && capture.mediaType === "audio" && mediaStreamUrl && (
@@ -248,6 +282,7 @@ export function PlayerWaveform({
           preload="metadata"
           onTimeUpdate={handleMediaTimeUpdate}
           onEnded={handleMediaEnded}
+          onError={handleMediaEnded}
         />
       )}
 
@@ -287,7 +322,11 @@ export function PlayerWaveform({
               type="button"
               className="vh-pill-btn vh-pill-btn-primary vh-magnetic"
               aria-label={isPlaying ? "Pause" : "Play"}
-              onClick={onTogglePlay}
+              disabled={!isMediaAvailable}
+              onClick={() => {
+                if (!isMediaAvailable) return;
+                onTogglePlay();
+              }}
             >
               <Icon name={isPlaying ? "pause" : "play"} />
               <span>{isPlaying ? "Pause" : "Play"}</span>

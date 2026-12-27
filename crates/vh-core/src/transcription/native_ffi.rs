@@ -205,6 +205,7 @@ struct NativeEngineState {
     lib: Option<LoadedLib>,
     warm_asr: Option<WarmAsrSession>,
     warm_diarize: Option<WarmDiarizeSession>,
+    vulkan_asr_blacklisted: bool,
 }
 
 static ENGINE_STATE: OnceLock<Mutex<NativeEngineState>> = OnceLock::new();
@@ -215,8 +216,35 @@ fn state_lock() -> &'static Mutex<NativeEngineState> {
             lib: None,
             warm_asr: None,
             warm_diarize: None,
+            vulkan_asr_blacklisted: false,
         })
     })
+}
+
+/// Frees any warm ASR and diarization native sessions (releasing VRAM/RAM weights) and clears
+/// the session-scoped Vulkan ASR blacklist so updated compute/model settings take effect immediately.
+pub fn unload_warm_native_sessions() {
+    let Ok(mut state) = state_lock().lock() else {
+        return;
+    };
+    let old_asr = state.warm_asr.take();
+    let old_diarize = state.warm_diarize.take();
+    if let Some(lib) = state.lib.as_ref() {
+        if let Some(asr) = old_asr {
+            unsafe {
+                (lib.session_free)(asr.session);
+            }
+        }
+        if let Some(diarize) = old_diarize {
+            unsafe {
+                if let Some(free_fn) = lib.diarize_session_free {
+                    free_fn(diarize.session);
+                }
+                (lib.model_free)(diarize.model);
+            }
+        }
+    }
+    state.vulkan_asr_blacklisted = false;
 }
 
 pub fn runtime_download_url_for_host() -> &'static str {
@@ -602,7 +630,8 @@ pub fn warm_native_asr_model(
         let mut state = state_lock()
             .lock()
             .map_err(|_| VhError::Concurrency("NativeEngineState lock poisoned".into()))?;
-        ensure_warm_asr_session(&mut state, runtime_dir, model_path, prefer_cpu_only)?;
+        let effective_cpu = prefer_cpu_only || state.vulkan_asr_blacklisted;
+        ensure_warm_asr_session(&mut state, runtime_dir, model_path, effective_cpu)?;
     }
     Ok(get_native_runtime_status(runtime_dir.parent().and_then(|p| p.parent())))
 }
@@ -630,8 +659,9 @@ pub fn run_native_asr(
     let mut state = state_lock()
         .lock()
         .map_err(|_| VhError::Concurrency("NativeEngineState lock poisoned".into()))?;
+    let effective_cpu = prefer_cpu_only || state.vulkan_asr_blacklisted;
     let (mut backend_label, mut load_ms) =
-        ensure_warm_asr_session(&mut state, runtime_dir, model_path, prefer_cpu_only)?;
+        ensure_warm_asr_session(&mut state, runtime_dir, model_path, effective_cpu)?;
 
     let lang_cstr = language_hint
         .map(str::trim)
@@ -694,8 +724,9 @@ pub fn run_native_asr(
         rc = run_once(lib, sess, None);
     }
 
-    // If GPU/Vulkan compute failed, reload once on CPU and retry cleanly.
-    if rc != TRANSCRIBE_OK && !prefer_cpu_only {
+    // If GPU/Vulkan compute failed, blacklist Vulkan for this session, reload on CPU, and retry cleanly.
+    if rc != TRANSCRIBE_OK && !effective_cpu {
+        state.vulkan_asr_blacklisted = true;
         let (cpu_label, cpu_load_ms) =
             ensure_warm_asr_session(&mut state, runtime_dir, model_path, true)?;
         backend_label = cpu_label;
@@ -841,22 +872,13 @@ pub fn run_native_asr(
     })
 }
 
-/// Runs real neural speaker diarization (`Sortformer 4spk` or `Nemotron 3 Diarization`)
-/// through `libtranscribe.so` when a diarizer GGUF model is installed locally.
-pub fn run_native_diarization(
+fn ensure_warm_diarize_session(
+    state: &mut NativeEngineState,
     runtime_dir: &Path,
     diarizer_model_path: &Path,
-    pcm_16k: &[f32],
     prefer_cpu_only: bool,
-) -> VhResult<Vec<DiarizerTurn>> {
-    if pcm_16k.len() < 320 {
-        return Ok(Vec::new());
-    }
-
-    let mut state = state_lock()
-        .lock()
-        .map_err(|_| VhError::Concurrency("NativeEngineState lock poisoned".into()))?;
-    ensure_lib_loaded(&mut state, runtime_dir)?;
+) -> VhResult<(FnDiarizeRun, FnCount, FnDiarizeGetSegment)> {
+    ensure_lib_loaded(state, runtime_dir)?;
 
     let (init_fn, free_fn, run_fn, n_seg_fn, get_seg_fn) = {
         let lib = state.lib.as_ref().unwrap();
@@ -881,84 +903,118 @@ pub fn run_native_diarization(
         None => true,
     };
 
-    if needs_reload {
-        if let Some(old) = state.warm_diarize.take() {
-            let model_free = state.lib.as_ref().unwrap().model_free;
-            unsafe {
-                free_fn(old.session);
-                model_free(old.model);
+    if !needs_reload {
+        return Ok((run_fn, n_seg_fn, get_seg_fn));
+    }
+
+    if let Some(old) = state.warm_diarize.take() {
+        let model_free = state.lib.as_ref().unwrap().model_free;
+        unsafe {
+            free_fn(old.session);
+            model_free(old.model);
+        }
+    }
+    let lib = state.lib.as_ref().unwrap();
+
+    let c_model = CString::new(diarizer_model_path.to_string_lossy().as_bytes())
+        .map_err(|_| VhError::Validation("Invalid diarizer GGUF path".into()))?;
+
+    let load_model = |backend_req: c_int| -> Result<*mut c_void, c_int> {
+        let mut params = TranscribeModelLoadParams {
+            struct_size: 0,
+            backend: TRANSCRIBE_BACKEND_AUTO,
+            device: ptr::null_mut(),
+            no_mmap: false,
+            metadata_only: false,
+        };
+        unsafe {
+            (lib.model_load_params_init)(&mut params);
+            params.backend = backend_req;
+            let mut model: *mut c_void = ptr::null_mut();
+            let rc = (lib.model_load_file)(c_model.as_ptr(), &params, &mut model);
+            if rc == TRANSCRIBE_OK && !model.is_null() {
+                Ok(model)
+            } else {
+                Err(rc)
             }
         }
-        let lib = state.lib.as_ref().unwrap();
+    };
 
-        let c_model = CString::new(diarizer_model_path.to_string_lossy().as_bytes())
-            .map_err(|_| VhError::Validation("Invalid diarizer GGUF path".into()))?;
-
-        let load_model = |backend_req: c_int| -> Result<*mut c_void, c_int> {
-            let mut params = TranscribeModelLoadParams {
-                struct_size: 0,
-                backend: TRANSCRIBE_BACKEND_AUTO,
-                device: ptr::null_mut(),
-                no_mmap: false,
-                metadata_only: false,
-            };
-            unsafe {
-                (lib.model_load_params_init)(&mut params);
-                params.backend = backend_req;
-                let mut model: *mut c_void = ptr::null_mut();
-                let rc = (lib.model_load_file)(c_model.as_ptr(), &params, &mut model);
-                if rc == TRANSCRIBE_OK && !model.is_null() {
-                    Ok(model)
-                } else {
-                    Err(rc)
-                }
-            }
-        };
-
-        let req_backend = if prefer_cpu_only {
-            TRANSCRIBE_BACKEND_CPU
-        } else {
-            TRANSCRIBE_BACKEND_AUTO
-        };
-        let model = match load_model(req_backend) {
-            Ok(m) => m,
-            Err(_) if !prefer_cpu_only => load_model(TRANSCRIBE_BACKEND_CPU).map_err(|rc| {
-                VhError::Provider(format!(
-                    "Failed to load diarizer model ({rc}: {})",
-                    status_msg(lib, rc)
-                ))
-            })?,
-            Err(rc) => {
-                return Err(VhError::Provider(format!(
-                    "Failed to load diarizer model ({rc}: {})",
-                    status_msg(lib, rc)
-                )));
-            }
-        };
-
-        let mut sess: *mut c_void = ptr::null_mut();
-        let rc = unsafe { init_fn(model, ptr::null(), &mut sess) };
-        if rc != TRANSCRIBE_OK || sess.is_null() {
-            unsafe {
-                (lib.model_free)(model);
-            }
+    let req_backend = if prefer_cpu_only {
+        TRANSCRIBE_BACKEND_CPU
+    } else {
+        TRANSCRIBE_BACKEND_AUTO
+    };
+    let model = match load_model(req_backend) {
+        Ok(m) => m,
+        Err(_) if !prefer_cpu_only => load_model(TRANSCRIBE_BACKEND_CPU).map_err(|rc| {
+            VhError::Provider(format!(
+                "Failed to load diarizer model ({rc}: {})",
+                status_msg(lib, rc)
+            ))
+        })?,
+        Err(rc) => {
             return Err(VhError::Provider(format!(
-                "transcribe_diarize_session_init failed ({rc}: {})",
+                "Failed to load diarizer model ({rc}: {})",
                 status_msg(lib, rc)
             )));
         }
+    };
 
-        state.warm_diarize = Some(WarmDiarizeSession {
-            model_path: diarizer_model_path.to_path_buf(),
-            prefer_cpu_only,
-            model,
-            session: sess,
-        });
+    let mut sess: *mut c_void = ptr::null_mut();
+    let rc = unsafe { init_fn(model, ptr::null(), &mut sess) };
+    if rc != TRANSCRIBE_OK || sess.is_null() {
+        unsafe {
+            (lib.model_free)(model);
+        }
+        return Err(VhError::Provider(format!(
+            "transcribe_diarize_session_init failed ({rc}: {})",
+            status_msg(lib, rc)
+        )));
+    }
+
+    state.warm_diarize = Some(WarmDiarizeSession {
+        model_path: diarizer_model_path.to_path_buf(),
+        prefer_cpu_only,
+        model,
+        session: sess,
+    });
+    Ok((run_fn, n_seg_fn, get_seg_fn))
+}
+
+/// Runs real neural speaker diarization (`Sortformer 4spk` or `Nemotron 3 Diarization`)
+/// through `libtranscribe.so` when a diarizer GGUF model is installed locally.
+pub fn run_native_diarization(
+    runtime_dir: &Path,
+    diarizer_model_path: &Path,
+    pcm_16k: &[f32],
+    prefer_cpu_only: bool,
+) -> VhResult<Vec<DiarizerTurn>> {
+    if pcm_16k.len() < 320 {
+        return Ok(Vec::new());
+    }
+
+    let mut state = state_lock()
+        .lock()
+        .map_err(|_| VhError::Concurrency("NativeEngineState lock poisoned".into()))?;
+    let effective_cpu = prefer_cpu_only || state.vulkan_asr_blacklisted;
+    let (run_fn, n_seg_fn, get_seg_fn) =
+        ensure_warm_diarize_session(&mut state, runtime_dir, diarizer_model_path, effective_cpu)?;
+
+    let mut rc = {
+        let sess = state.warm_diarize.as_ref().unwrap().session;
+        unsafe { run_fn(sess, pcm_16k.as_ptr(), pcm_16k.len() as c_int, ptr::null()) }
+    };
+
+    // If GPU/Vulkan diarization failed, reload once on CPU and retry cleanly.
+    if rc != TRANSCRIBE_OK && !effective_cpu {
+        ensure_warm_diarize_session(&mut state, runtime_dir, diarizer_model_path, true)?;
+        let sess = state.warm_diarize.as_ref().unwrap().session;
+        rc = unsafe { run_fn(sess, pcm_16k.as_ptr(), pcm_16k.len() as c_int, ptr::null()) };
     }
 
     let lib = state.lib.as_ref().unwrap();
     let sess = state.warm_diarize.as_ref().unwrap().session;
-    let rc = unsafe { run_fn(sess, pcm_16k.as_ptr(), pcm_16k.len() as c_int, ptr::null()) };
     if rc != TRANSCRIBE_OK {
         return Err(VhError::Provider(format!(
             "transcribe_diarize_run failed ({rc}: {})",
@@ -989,4 +1045,22 @@ pub fn run_native_diarization(
     }
     turns.sort_by_key(|t| (t.start_ms, t.end_ms, t.speaker_index));
     Ok(turns)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unload_warm_native_sessions_resets_vulkan_blacklist_safely() {
+        {
+            let mut state = state_lock().lock().unwrap();
+            state.vulkan_asr_blacklisted = true;
+        }
+        unload_warm_native_sessions();
+        let state = state_lock().lock().unwrap();
+        assert!(!state.vulkan_asr_blacklisted);
+        assert!(state.warm_asr.is_none());
+        assert!(state.warm_diarize.is_none());
+    }
 }

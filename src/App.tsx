@@ -42,6 +42,7 @@ import { playRecordStartChime, playRecordStopChime } from "./lib/chime";
 import { formatBytesLabel, formatDurationMs, vhIpc, type VhIpcClient } from "./lib/ipc";
 import { attachMagneticHover } from "./lib/magnetic";
 import type {
+  AddWorkspaceContextSourceInput,
   AppUpdateInfo,
   AppearanceState,
   Area,
@@ -55,8 +56,10 @@ import type {
   CaptureWorkbenchPrefs,
   ClientRecapDraft,
   CloudSttProvider,
+  ConfirmMemoryCardInput,
   GitHubContextSnapshot,
   GroupedArchiveView,
+  HarnessMemorySnapshot,
   HarnessSkillsSnapshot,
   IngestMediaRequest,
   ListenerConfig,
@@ -66,6 +69,7 @@ import type {
   LocalLlmStatusSnapshot,
   McpConnectorStatus,
   ModelDownloadProgress,
+  NativeRuntimeStatus,
   NotionConnectorConfig,
   NotionParentKind,
   PolishProfileSummary,
@@ -84,9 +88,11 @@ import type {
   UpdateAppearanceInput,
   UpdateDownloadProgress,
   UpsertHarnessSkillInput,
+  UpsertHarnessVocabInput,
   VoiceyCompanionPrefs,
   WaylandKeybindSnippets,
   WeeklyReviewSnapshot,
+  WorkbenchBootstrap,
   WorkspaceHubSnapshot,
   WorkspaceSummary,
   WorkspaceTrackingSnapshot,
@@ -208,13 +214,7 @@ const DEFAULT_PREFS: CaptureWorkbenchPrefs = {
   preferredMicDeviceId: null,
 };
 
-function applyAppearanceToDom(appearance: AppearanceState): void {
-  const root = document.documentElement;
-  root.dataset.theme = appearance.theme;
-  root.dataset.accent = appearance.accent;
-  root.style.setProperty("--tile-opacity", String(appearance.tileOpacity));
-  root.style.setProperty("--glass-blur", `${appearance.glassBlur}px`);
-
+function applyCustomCssToDom(customCss: string): void {
   let styleEl = document.getElementById(
     "vh-user-theme-css"
   ) as HTMLStyleElement | null;
@@ -223,7 +223,16 @@ function applyAppearanceToDom(appearance: AppearanceState): void {
     styleEl.id = "vh-user-theme-css";
     document.head.appendChild(styleEl);
   }
-  styleEl.textContent = appearance.customCss;
+  styleEl.textContent = customCss;
+}
+
+function applyAppearanceToDom(appearance: AppearanceState): void {
+  const root = document.documentElement;
+  root.dataset.theme = appearance.theme;
+  root.dataset.accent = appearance.accent;
+  root.style.setProperty("--tile-opacity", String(appearance.tileOpacity));
+  root.style.setProperty("--glass-blur", `${appearance.glassBlur}px`);
+  applyCustomCssToDom(appearance.customCss);
 }
 
 function formatElapsed(ms: number): string {
@@ -287,7 +296,14 @@ export function App({
     useState<CaptureWorkbenchPrefs>(DEFAULT_PREFS);
   const [audioInputDevices, setAudioInputDevices] = useState<AudioInputDevice[]>([]);
   const [retentionPolicies, setRetentionPolicies] = useState<AreaRetentionPolicy[]>([]);
-  const [chimeEnabled, setChimeEnabled] = useState<boolean>(true);
+  const [chimeEnabled, setChimeEnabled] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem("vh-chime-enabled");
+      return saved === null ? true : saved !== "false";
+    } catch {
+      return true;
+    }
+  });
   const [isTranscribing, setIsTranscribing] = useState(false);
 
   const [transcription, setTranscription] =
@@ -326,6 +342,8 @@ export function App({
     useState<ModelDownloadProgress | null>(null);
   const [skillsSnapshot, setSkillsSnapshot] =
     useState<HarnessSkillsSnapshot | null>(null);
+  const [harnessMemory, setHarnessMemory] =
+    useState<HarnessMemorySnapshot | null>(null);
   const [waylandKeybindSnippets, setWaylandKeybindSnippets] =
     useState<WaylandKeybindSnippets | null>(null);
   const [polishProfiles, setPolishProfiles] = useState<PolishProfileSummary[]>([]);
@@ -335,6 +353,15 @@ export function App({
   const [meetingNotesDraft, setMeetingNotesDraft] = useState("");
   const [meetingNotesSaving, setMeetingNotesSaving] = useState(false);
   const meetingNotesTimerRef = useRef<number | null>(null);
+  const dirtyMeetingNotesRef = useRef<{ captureId: string; draft: string } | null>(
+    null
+  );
+  const pendingBlockEditsRef = useRef<
+    Map<string, { captureId: string; text: string; timer: number }>
+  >(new Map());
+  const openReqSeqRef = useRef(0);
+  const stoppingRef = useRef(false);
+  const togglingGlassRef = useRef(false);
   const activeCaptureIdRef = useRef<string | null>(null);
 
   // In-note Ctrl+F transcript find state
@@ -430,8 +457,90 @@ export function App({
     toastTimerRef.current = window.setTimeout(() => setToast(null), 4200);
   }, []);
 
+  const handleToggleChime = useCallback((enabled: boolean) => {
+    setChimeEnabled(enabled);
+    try {
+      window.localStorage.setItem("vh-chime-enabled", String(enabled));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const updateModelWarmStatusFromSnap = useCallback(
+    (
+      trSnap: TranscriptionEngineSnapshot | null,
+      warmed?: NativeRuntimeStatus | null
+    ) => {
+      const hasRuntime = trSnap?.runtime?.installed ?? false;
+      const readyAsr = trSnap?.models.find(
+        (m) => m.role === "asr" && m.availability !== "downloadable"
+      );
+      if (!hasRuntime || !readyAsr) {
+        setModelWarmStatus("Setup needed · Choose speech model");
+        return;
+      }
+      const selectedModel =
+        trSnap?.models.find(
+          (m) =>
+            m.id === trSnap.workspaceDefault.localModelId &&
+            m.availability !== "downloadable"
+        ) ?? readyAsr;
+      const loadedBackend =
+        warmed?.loadedBackend ?? trSnap?.runtime?.loadedBackend ?? null;
+      if (loadedBackend) {
+        const accel = loadedBackend.toLowerCase().includes("vulkan")
+          ? "Local GPU ready"
+          : "Local CPU ready";
+        setModelWarmStatus(`${selectedModel.displayName} · ${accel}`);
+      } else {
+        setModelWarmStatus(`${selectedModel.displayName} ready`);
+      }
+    },
+    []
+  );
+
   // Attach global magnetic hover effect once
   useEffect(() => attachMagneticHover(document), []);
+
+  // Live-reload custom ~/.config/voice-harness/theme.css into DOM
+  useEffect(() => {
+    let active = true;
+    let unsub: (() => void) | null = null;
+    void client
+      .subscribeThemeCss((newCss) => {
+        if (!active) return;
+        applyCustomCssToDom(newCss);
+        setAppearance((prev) => ({ ...prev, customCss: newCss }));
+      })
+      .then((fn) => {
+        if (active) {
+          unsub = fn;
+        } else {
+          fn();
+        }
+      })
+      .catch(() => {
+        // non-Tauri preview or unsupported event bridge
+      });
+    return () => {
+      active = false;
+      if (unsub) unsub();
+    };
+  }, [client]);
+
+  // Clear pending debounce timers on unmount
+  useEffect(() => {
+    return () => {
+      if (meetingNotesTimerRef.current) {
+        window.clearTimeout(meetingNotesTimerRef.current);
+        meetingNotesTimerRef.current = null;
+      }
+      for (const pending of pendingBlockEditsRef.current.values()) {
+        window.clearTimeout(pending.timer);
+      }
+      pendingBlockEditsRef.current.clear();
+    };
+  }, []);
 
   // Reset main scroll container when switching primary workspace views
   useEffect(() => {
@@ -569,14 +678,100 @@ export function App({
     window.addEventListener("pointerup", onUp);
   };
 
+  const flushBlockTextEdit = useCallback(
+    async (blockId: string) => {
+      const pending = pendingBlockEditsRef.current.get(blockId);
+      if (!pending) return;
+      window.clearTimeout(pending.timer);
+      pendingBlockEditsRef.current.delete(blockId);
+      try {
+        const saved = await client.updateTranscriptBlockText(
+          blockId,
+          pending.text
+        );
+        setActiveCapture((prev) =>
+          prev && prev.id === pending.captureId
+            ? {
+                ...prev,
+                blocks: prev.blocks.map((b) =>
+                  b.id === saved.id
+                    ? {
+                        ...saved,
+                        text: pendingBlockEditsRef.current.has(blockId)
+                          ? b.text
+                          : saved.text,
+                      }
+                    : b
+                ),
+              }
+            : prev
+        );
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : "Could not save transcript edit"
+        );
+      }
+    },
+    [client, showToast]
+  );
+
+  const flushAllPendingBlockEdits = useCallback(async () => {
+    const ids = Array.from(pendingBlockEditsRef.current.keys());
+    if (ids.length === 0) return;
+    await Promise.all(ids.map((id) => flushBlockTextEdit(id)));
+  }, [flushBlockTextEdit]);
+
+  const handleUpdateBlockText = useCallback(
+    (blockId: string, nextText: string) => {
+      const captureId = activeCaptureIdRef.current;
+      if (!captureId) return;
+      setActiveCapture((prev) =>
+        prev && prev.id === captureId
+          ? {
+              ...prev,
+              blocks: prev.blocks.map((b) =>
+                b.id === blockId ? { ...b, text: nextText } : b
+              ),
+            }
+          : prev
+      );
+      const existing = pendingBlockEditsRef.current.get(blockId);
+      if (existing) {
+        window.clearTimeout(existing.timer);
+      }
+      const timer = window.setTimeout(() => {
+        void flushBlockTextEdit(blockId);
+      }, 400);
+      pendingBlockEditsRef.current.set(blockId, {
+        captureId,
+        text: nextText,
+        timer,
+      });
+    },
+    [flushBlockTextEdit]
+  );
+
   const openCapture = useCallback(
     async (captureId: string, jumpMs = 0, lensOverride?: NoteLens) => {
+      const reqSeq = ++openReqSeqRef.current;
       const isSameCapture = activeCaptureIdRef.current === captureId;
       if (meetingNotesTimerRef.current) {
         window.clearTimeout(meetingNotesTimerRef.current);
         meetingNotesTimerRef.current = null;
       }
+      const dirtyNotes = dirtyMeetingNotesRef.current;
+      if (dirtyNotes) {
+        dirtyMeetingNotesRef.current = null;
+        await client
+          .updateCaptureMeetingNotes(dirtyNotes.captureId, dirtyNotes.draft)
+          .catch(() => {});
+      }
+      await flushAllPendingBlockEdits();
+      if (openReqSeqRef.current !== reqSeq) return;
+
       const detail = await client.getCaptureDetail(captureId);
+      if (openReqSeqRef.current !== reqSeq) return;
+
       activeCaptureIdRef.current = detail.id;
       setActiveCapture(detail);
       setCurrentTimeMs(jumpMs);
@@ -613,11 +808,12 @@ export function App({
           updatedAt: null,
         })),
       ]);
+      if (openReqSeqRef.current !== reqSeq) return;
       setMediaStreamUrl(url);
       setPrivateNote(pNote);
       setPrivateNoteDraft(pNote.contentMd);
     },
-    [client]
+    [client, flushAllPendingBlockEdits]
   );
 
   const refreshSkills = useCallback(
@@ -625,6 +821,29 @@ export function App({
       const snap = await client.listHarnessSkills(wsId).catch(() => null);
       if (snap) setSkillsSnapshot(snap);
       return snap;
+    },
+    [client]
+  );
+
+  const refreshHarnessMemory = useCallback(
+    async (wsId: string) => {
+      const snap = await client.getHarnessMemorySnapshot(wsId).catch(() => null);
+      if (snap) setHarnessMemory(snap);
+      return snap;
+    },
+    [client]
+  );
+
+  const refreshActiveCaptureIfHealed = useCallback(
+    async (healedCaptureIds?: string[] | null) => {
+      const currentId = activeCaptureIdRef.current;
+      if (!currentId || !healedCaptureIds?.includes(currentId)) return;
+      const detail = await client.getCaptureDetail(currentId).catch(() => null);
+      if (detail && activeCaptureIdRef.current === detail.id) {
+        setActiveCapture((prev) =>
+          prev && prev.id === detail.id ? detail : prev
+        );
+      }
     },
     [client]
   );
@@ -679,6 +898,7 @@ export function App({
         revSnap,
         ritList,
         skillsSnap,
+        memSnap,
         waylandSnips,
         profiles,
       ] = await Promise.all([
@@ -699,6 +919,7 @@ export function App({
         client.getWeeklyReview(wsId, reviewPeriodDays).catch(() => null),
         client.listRitualEntries(wsId, 15).catch(() => []),
         client.listHarnessSkills(wsId).catch(() => null),
+        client.getHarnessMemorySnapshot(wsId).catch(() => null),
         client.getWaylandDictateKeybindSnippets().catch(() => null),
         client.listPolishProfiles(wsId).catch(() => []),
       ]);
@@ -715,6 +936,7 @@ export function App({
       if (vPrefs) setVoiceyPrefs(vPrefs);
       if (revSnap) setWeeklyReview(revSnap);
       if (skillsSnap) setSkillsSnapshot(skillsSnap);
+      if (memSnap) setHarnessMemory(memSnap);
       if (waylandSnips) setWaylandKeybindSnippets(waylandSnips);
       if (profiles.length > 0) {
         setPolishProfiles(profiles);
@@ -727,6 +949,69 @@ export function App({
       return tr;
     },
     [client, reviewPeriodDays]
+  );
+
+  const applyWorkspaceSwitch = useCallback(
+    async (boot: WorkbenchBootstrap) => {
+      await flushAllPendingBlockEdits();
+      if (meetingNotesTimerRef.current) {
+        window.clearTimeout(meetingNotesTimerRef.current);
+        meetingNotesTimerRef.current = null;
+      }
+      const dirtyNotes = dirtyMeetingNotesRef.current;
+      if (dirtyNotes) {
+        dirtyMeetingNotesRef.current = null;
+        await client
+          .updateCaptureMeetingNotes(dirtyNotes.captureId, dirtyNotes.draft)
+          .catch(() => {});
+      }
+      setWorkspaces(boot.workspaces);
+      setActiveWorkspaceId(boot.activeWorkspaceId);
+      setArchive(boot.archive);
+      setSelectedProjectId(null);
+      setSelectedPersonId(null);
+      setSpeakerFilterId(null);
+      setFindOpen(false);
+      setFindQuery("");
+      setFindMatchIndex(0);
+      setEditingTitle(false);
+      setEditingFolder(false);
+      setNoteMenuOpen(false);
+      setCopyMenuOpen(false);
+      setConfirmDeleteNote(false);
+      if (boot.polishProfiles && boot.polishProfiles.length > 0) {
+        setPolishProfiles(boot.polishProfiles);
+        setSelectedPolishProfileId(boot.polishProfiles[0].id);
+      }
+      if (boot.activeCapture) {
+        await openCapture(boot.activeCapture.id);
+      } else {
+        openReqSeqRef.current += 1;
+        activeCaptureIdRef.current = null;
+        setActiveCapture(null);
+        setMediaStreamUrl(null);
+        setPrivateNote(null);
+        setPrivateNoteDraft("");
+        setPrivateNoteRevealed(false);
+        setMeetingNotesDraft("");
+        setMeetingNotesSaving(false);
+        setActivePolishOutputId(null);
+        setCurrentTimeMs(0);
+        setIsPlaying(false);
+      }
+      const trSnap = await refreshAuxiliary(
+        boot.activeWorkspaceId,
+        boot.activeCapture?.id
+      );
+      if (trSnap) updateModelWarmStatusFromSnap(trSnap);
+    },
+    [
+      client,
+      flushAllPendingBlockEdits,
+      openCapture,
+      refreshAuxiliary,
+      updateModelWarmStatusFromSnap,
+    ]
   );
 
   // Sub-5ms local live context scan for Voicey Companion
@@ -801,13 +1086,8 @@ export function App({
         setWorkspaces(boot.workspaces);
         setActiveWorkspaceId(boot.activeWorkspaceId);
         setArchive(boot.archive);
-        // Default to crisp Smoky Glassy + Cobalt accent unless user picked Light Glassy
-        const initialApp: AppearanceState =
-          boot.appearance.theme === "carbon"
-            ? { ...boot.appearance, theme: "smoke-glass", accent: "cobalt" }
-            : boot.appearance;
-        setAppearance(initialApp);
-        applyAppearanceToDom(initialApp);
+        setAppearance(boot.appearance);
+        applyAppearanceToDom(boot.appearance);
         if (boot.polishProfiles && boot.polishProfiles.length > 0) {
           setPolishProfiles(boot.polishProfiles);
           setSelectedPolishProfileId((prev) => prev || boot.polishProfiles[0].id);
@@ -859,12 +1139,7 @@ export function App({
               boot.activeWorkspaceId
             );
             if (!cancelled) {
-              const accel = warmed.loadedBackend
-                ? warmed.loadedBackend.toLowerCase().includes("vulkan")
-                  ? "Local GPU ready"
-                  : "Local CPU ready"
-                : "Ready locally";
-              setModelWarmStatus(`${readyAsr.displayName} · ${accel}`);
+              updateModelWarmStatusFromSnap(trSnap, warmed);
               const refreshed = await client
                 .getTranscriptionEngineSnapshot(
                   boot.activeWorkspaceId,
@@ -887,28 +1162,45 @@ export function App({
     return () => {
       cancelled = true;
     };
-  }, [client, refreshAuxiliary, showToast]);
+  }, [client, refreshAuxiliary, showToast, updateModelWarmStatusFromSnap]);
 
-  // Poll live recording elapsed timer
+  // Poll live recording elapsed timer (only while actively recording)
   useEffect(() => {
-    if (recordingStatus.state !== "recording" && recordingStatus.state !== "paused") {
+    if (recordingStatus.state !== "recording") {
       return;
     }
+    let cancelled = false;
     const id = window.setInterval(async () => {
       const st = await client.getRecordingStatus().catch(() => null);
-      if (st) setRecordingStatus(st);
+      if (cancelled || !st) return;
+      setRecordingStatus(st);
     }, 350);
-    return () => window.clearInterval(id);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
   }, [client, recordingStatus.state]);
 
   const flushMeetingNotesSave = useCallback(
     async (captureIdOverride?: string, draftOverride?: string) => {
-      const targetId = captureIdOverride ?? activeCapture?.id;
-      const content = draftOverride ?? meetingNotesDraft;
+      const dirty = dirtyMeetingNotesRef.current;
+      const targetId = captureIdOverride ?? dirty?.captureId ?? activeCapture?.id;
+      const content =
+        draftOverride !== undefined
+          ? draftOverride
+          : captureIdOverride !== undefined
+            ? meetingNotesDraft
+            : dirty?.draft ?? meetingNotesDraft;
       if (!targetId) return;
       if (meetingNotesTimerRef.current) {
         window.clearTimeout(meetingNotesTimerRef.current);
         meetingNotesTimerRef.current = null;
+      }
+      if (
+        dirtyMeetingNotesRef.current?.captureId === targetId &&
+        dirtyMeetingNotesRef.current?.draft === content
+      ) {
+        dirtyMeetingNotesRef.current = null;
       }
       setMeetingNotesSaving(true);
       try {
@@ -932,12 +1224,19 @@ export function App({
       setMeetingNotesDraft(nextMd);
       if (!activeCapture) return;
       const captureId = activeCapture.id;
+      dirtyMeetingNotesRef.current = { captureId, draft: nextMd };
       if (meetingNotesTimerRef.current) {
         window.clearTimeout(meetingNotesTimerRef.current);
       }
       setMeetingNotesSaving(true);
       meetingNotesTimerRef.current = window.setTimeout(() => {
         meetingNotesTimerRef.current = null;
+        if (
+          dirtyMeetingNotesRef.current?.captureId === captureId &&
+          dirtyMeetingNotesRef.current?.draft === nextMd
+        ) {
+          dirtyMeetingNotesRef.current = null;
+        }
         void client
           .updateCaptureMeetingNotes(captureId, nextMd)
           .then((updated) => {
@@ -971,15 +1270,31 @@ export function App({
   }, [client, recordingStatus.state, showToast]);
 
   const startRecordingNow = useCallback(
-    async (kind: CaptureKind, titleOverride?: string) => {
+    async (
+      kind: CaptureKind,
+      titleOverride?: string,
+      preparedCaptureIdOverride?: string | null
+    ) => {
       if (!activeWorkspaceId) return;
       setCallProposal(null);
       setCallCountdown(0);
       if (chimeEnabled) playRecordStartChime();
       try {
+        const isPreparedPlaceholder = Boolean(
+          activeCapture &&
+            activeCapture.durationMs === 0 &&
+            !activeCapture.mediaPath &&
+            activeCapture.blocks.every((b) => b.text.trim().length === 0)
+        );
+        const preparedCaptureId =
+          preparedCaptureIdOverride ??
+          (isPreparedPlaceholder ? activeCapture!.id : null);
+
         if (activeCapture && meetingNotesDraft.trim().length > 0) {
           await flushMeetingNotesSave(activeCapture.id, meetingNotesDraft);
-          await client.snapshotPreMeetingNotes(activeCapture.id).catch(() => {});
+          if (preparedCaptureId === activeCapture.id) {
+            await client.snapshotPreMeetingNotes(activeCapture.id).catch(() => {});
+          }
         }
         const streams = await client.listCaptureStreams().catch(() => []);
         const activeAppStream =
@@ -994,6 +1309,7 @@ export function App({
           selectedStreamNodeIds: activeAppStream ? [activeAppStream.nodeId] : [],
           targetArea: kind === "Capture-Meeting" ? "Meetings" : "Unsorted",
           targetSubArea: kind === "Capture-Meeting" ? "Work" : null,
+          preparedCaptureId,
         });
         setRecordingStatus(started);
         if (mode === "home") setMode("notes");
@@ -1079,21 +1395,49 @@ export function App({
   }, [callProposal, callCountdown, startRecordingNow]);
 
   const handleStopRecording = useCallback(async () => {
-    if (!activeWorkspaceId) return;
+    if (!activeWorkspaceId || stoppingRef.current) return;
+    stoppingRef.current = true;
     const wasDictate = recordingStatus.captureKind === "Capture-Single";
     if (chimeEnabled) playRecordStopChime();
     setIsTranscribing(true);
     try {
+      if (dirtyMeetingNotesRef.current) {
+        await flushMeetingNotesSave();
+      }
       const stopped = await client.stopRecordingSession();
       setRecordingStatus(DEFAULT_RECORDING);
       setMode("notes");
       let finalCapture = stopped.capture;
+      let transcriptionFailed = false;
       try {
-        const outcome = await client.processNextTranscriptionJob();
-        if (outcome.outcome === "processed") {
-          finalCapture = outcome.capture;
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          const outcome = await client.processNextTranscriptionJob();
+          if (outcome.outcome === "emptyQueue") {
+            break;
+          }
+          if (outcome.outcome === "yieldedToRecording") {
+            showToast("Recording in progress — transcription queued.");
+            break;
+          }
+          if (outcome.outcome === "processed") {
+            if (outcome.job.status === "failed") {
+              if (outcome.capture.id === stopped.capture.id) {
+                finalCapture = outcome.capture;
+                transcriptionFailed = true;
+              }
+              showToast(
+                outcome.job.errorMessage ||
+                  "Transcription failed — check Settings → Models"
+              );
+              if (outcome.capture.id === stopped.capture.id) break;
+            } else if (outcome.capture.id === stopped.capture.id) {
+              finalCapture = outcome.capture;
+              break;
+            }
+          }
         }
       } catch (transcribeErr) {
+        transcriptionFailed = true;
         showToast(
           transcribeErr instanceof Error
             ? transcribeErr.message
@@ -1104,7 +1448,7 @@ export function App({
       await openCapture(finalCapture.id);
       await refreshHub(activeWorkspaceId);
       const plain = finalCapture.blocks.map((b) => b.text).join("\n").trim();
-      if (wasDictate && capturePrefs.autoPasteDictation && plain) {
+      if (!transcriptionFailed && wasDictate && capturePrefs.autoPasteDictation && plain) {
         try {
           const pasteRes = await client.pasteDictatedText(
             plain,
@@ -1118,7 +1462,7 @@ export function App({
               : "Auto-paste unavailable; transcript saved locally."
           );
         }
-      } else if (capturePrefs.copyDictationToClipboard && plain) {
+      } else if (!transcriptionFailed && capturePrefs.copyDictationToClipboard && plain) {
         if (navigator.clipboard?.writeText) {
           await navigator.clipboard.writeText(plain).catch(() => {});
           showToast("Transcribed & copied to clipboard.");
@@ -1127,6 +1471,7 @@ export function App({
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Failed to stop recording");
     } finally {
+      stoppingRef.current = false;
       setIsTranscribing(false);
     }
   }, [
@@ -1136,6 +1481,7 @@ export function App({
     capturePrefs.pasteShortcutStyle,
     chimeEnabled,
     client,
+    flushMeetingNotesSave,
     openCapture,
     recordingStatus.captureKind,
     refreshArchive,
@@ -1145,7 +1491,7 @@ export function App({
 
   const handleInstantRecordToggle = useCallback(
     async (kind: CaptureKind = "Capture-Single") => {
-      if (!activeWorkspaceId) return;
+      if (!activeWorkspaceId || stoppingRef.current || isTranscribing) return;
       if (
         recordingStatus.state === "recording" ||
         recordingStatus.state === "paused"
@@ -1158,24 +1504,39 @@ export function App({
     [
       activeWorkspaceId,
       handleStopRecording,
+      isTranscribing,
       recordingStatus.state,
       startRecordingNow,
     ]
   );
 
-  // Global in-app shortcuts: Ctrl+Shift+D (Dictate), Ctrl+K (Search), Ctrl+F (In-note Find), Ctrl+\ (Toggle sidebar)
+  const anyModalOpen =
+    settingsOpen ||
+    searchOpen ||
+    importOpen ||
+    exportOpen ||
+    recapModalOpen ||
+    ritualModalKind !== null;
+
+  // Global in-app shortcuts: Ctrl+Shift+D (Dictate), Ctrl+K (Search), Ctrl+F (In-note Find), Ctrl+\ (Toggle sidebar), Escape (Close Find)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "d") {
         e.preventDefault();
         void handleInstantRecordToggle("Capture-Single");
-      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "k") {
+      } else if (
+        (e.ctrlKey || e.metaKey) &&
+        !e.shiftKey &&
+        e.key.toLowerCase() === "k" &&
+        !anyModalOpen
+      ) {
         e.preventDefault();
         setSearchOpen(true);
       } else if (
         (e.ctrlKey || e.metaKey) &&
         !e.shiftKey &&
         e.key.toLowerCase() === "f" &&
+        !anyModalOpen &&
         (mode === "notes" || mode === "split") &&
         activeCapture
       ) {
@@ -1189,39 +1550,62 @@ export function App({
       } else if ((e.ctrlKey || e.metaKey) && e.key === "\\") {
         e.preventDefault();
         setSidebarCollapsed((v) => !v);
+      } else if (e.key === "Escape" && !anyModalOpen && findOpen) {
+        e.preventDefault();
+        setFindOpen(false);
+        setFindQuery("");
+        setFindMatchIndex(0);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeCapture, handleInstantRecordToggle, mode]);
+  }, [activeCapture, anyModalOpen, findOpen, handleInstantRecordToggle, mode]);
 
   const handleMarkCommitmentDone = useCallback(
     async (commitmentId: string) => {
-      await client.updateCommitmentStatus(commitmentId, "done");
-      if (activeWorkspaceId) await refreshHub(activeWorkspaceId);
-      showToast("Commitment marked done.");
+      try {
+        await client.updateCommitmentStatus(commitmentId, "done");
+        if (activeWorkspaceId) await refreshHub(activeWorkspaceId);
+        showToast("Commitment marked done.");
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : "Could not update commitment"
+        );
+      }
     },
     [activeWorkspaceId, client, refreshHub, showToast]
   );
 
   const handleDeferCommitment = useCallback(
     async (commitmentId: string) => {
-      const nextDue = new Date(Date.now() + 2 * 86_400_000).toISOString();
-      await client.updateCommitmentStatus(commitmentId, "deferred", nextDue);
-      if (activeWorkspaceId) await refreshHub(activeWorkspaceId);
-      showToast("Commitment deferred (+2 days) & tracked.");
+      try {
+        const nextDue = new Date(Date.now() + 2 * 86_400_000).toISOString();
+        await client.updateCommitmentStatus(commitmentId, "deferred", nextDue);
+        if (activeWorkspaceId) await refreshHub(activeWorkspaceId);
+        showToast("Commitment deferred (+2 days) & tracked.");
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : "Could not defer commitment"
+        );
+      }
     },
     [activeWorkspaceId, client, refreshHub, showToast]
   );
 
   const handleSavePrivateNote = useCallback(async () => {
     if (!activeCapture) return;
-    const saved = await client.upsertPrivateNote(
-      activeCapture.id,
-      privateNoteDraft
-    );
-    setPrivateNote(saved);
-    showToast("Private notes saved locally (excluded from Client Recap).");
+    try {
+      const saved = await client.upsertPrivateNote(
+        activeCapture.id,
+        privateNoteDraft
+      );
+      setPrivateNote(saved);
+      showToast("Private notes saved locally (excluded from Client Recap).");
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Could not save private note"
+      );
+    }
   }, [activeCapture, client, privateNoteDraft, showToast]);
 
   const handleOpenClientRecap = useCallback(async () => {
@@ -1263,15 +1647,63 @@ export function App({
   }, [activeCapture, activeWorkspaceId, client, refreshHub, showToast]);
 
   const handleToggleGlassLook = async () => {
-    const nextTheme =
-      appearance.theme === "white-glass" ? "smoke-glass" : "white-glass";
-    const updated = await client.updateAppearance({
-      theme: nextTheme,
-      accent: appearance.accent,
-    });
-    setAppearance(updated);
-    applyAppearanceToDom(updated);
+    if (togglingGlassRef.current) return;
+    togglingGlassRef.current = true;
+    try {
+      const nextTheme =
+        appearance.theme === "white-glass" ? "smoke-glass" : "white-glass";
+      const updated = await client.updateAppearance({
+        theme: nextTheme,
+        accent: appearance.accent,
+      });
+      setAppearance(updated);
+      applyAppearanceToDom(updated);
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Could not update appearance"
+      );
+    } finally {
+      togglingGlassRef.current = false;
+    }
   };
+
+  const handleRenameSpeaker = useCallback(
+    async (speakerId: string, newName: string) => {
+      if (!activeCapture) return;
+      try {
+        const updated = await client.renameSpeaker(
+          activeCapture.id,
+          speakerId,
+          newName
+        );
+        setActiveCapture(updated);
+        setKnownSpeakersByCapture((prev) => ({
+          ...prev,
+          [updated.id]: updated.speakers
+            .filter((s) => !s.isSelf)
+            .map((s) => s.name),
+        }));
+        if (activeWorkspaceId) {
+          await refreshHub(activeWorkspaceId);
+        }
+        showToast(`Assigned speaker to ${newName}.`);
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : "Could not rename speaker"
+        );
+      }
+    },
+    [activeCapture, activeWorkspaceId, client, refreshHub, showToast]
+  );
+
+  const handleToggleSpeakerFilter = useCallback(
+    (id: string) => {
+      const next = speakerFilterId === id ? null : id;
+      setSpeakerFilterId(next);
+      if (next) setNoteLens("transcript");
+    },
+    [speakerFilterId]
+  );
 
   const activePolishOutput = useMemo(() => {
     if (!activeCapture || activeCapture.polishOutputs.length === 0) return null;
@@ -1466,10 +1898,15 @@ export function App({
 
   const handleApplySkillGlossary = async () => {
     if (!activeCapture) return;
+    const captureId = activeCapture.id;
     setBusyAction("heal-glossary");
     try {
-      const report = await client.applySkillGlossaryToCapture(activeCapture.id);
-      await openCapture(activeCapture.id, currentTimeMs, noteLens);
+      await flushAllPendingBlockEdits();
+      const report = await client.applySkillGlossaryToCapture(captureId);
+      const detail = await client.getCaptureDetail(captureId);
+      setActiveCapture((prev) =>
+        prev && prev.id === detail.id ? detail : prev
+      );
       if (activeWorkspaceId) await refreshSkills(activeWorkspaceId);
       showToast(
         report.totalReplacements > 0
@@ -1493,7 +1930,7 @@ export function App({
       captureId: string,
       stage: string,
       feedback: number
-    ) => {
+    ): Promise<boolean> => {
       try {
         await client.recordSkillFeedback(skillId, captureId, stage, feedback);
         setActiveCapture((prev) =>
@@ -1510,8 +1947,10 @@ export function App({
         );
         if (activeWorkspaceId) await refreshSkills(activeWorkspaceId);
         showToast(feedback > 0 ? "Skill rated helpful." : "Skill feedback noted.");
+        return true;
       } catch (err) {
         showToast(err instanceof Error ? err.message : "Could not record feedback");
+        return false;
       }
     },
     [activeWorkspaceId, client, refreshSkills, showToast]
@@ -1524,10 +1963,16 @@ export function App({
       const outcome = await client.enqueueAndRunTranscription({
         captureId: activeCapture.id,
       });
-      if (outcome.outcome === "processed") {
-        await openCapture(outcome.capture.id);
-        await refreshArchive(activeWorkspaceId);
-        showToast("Transcript updated.");
+      if (outcome.outcome === "yieldedToRecording") {
+        showToast("Recording in progress — transcription queued.");
+      } else if (outcome.outcome === "processed") {
+        if (outcome.job.status === "failed") {
+          showToast(outcome.job.errorMessage || "Transcription failed.");
+        } else {
+          await openCapture(outcome.capture.id);
+          await refreshArchive(activeWorkspaceId);
+          showToast("Transcript updated.");
+        }
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Transcription failed");
@@ -1706,6 +2151,7 @@ export function App({
             <button
               type="button"
               className="vh-hero-pill vh-hero-pill-record vh-magnetic is-recording"
+              disabled={isTranscribing}
               onClick={() => void handleStopRecording()}
               aria-pressed={true}
             >
@@ -1931,6 +2377,7 @@ export function App({
               <button
                 type="button"
                 className="vh-pill-btn"
+                disabled={isTranscribing}
                 onClick={() => void handleStopRecording()}
               >
                 Finish &amp; Transcribe
@@ -2159,13 +2606,21 @@ export function App({
                         onSubmit={async (e) => {
                           e.preventDefault();
                           if (!titleDraft.trim()) return;
-                          const updated = await client.updateCaptureTitle(
-                            activeCapture.id,
-                            titleDraft.trim()
-                          );
-                          setActiveCapture(updated);
-                          await refreshArchive(activeWorkspaceId);
-                          setEditingTitle(false);
+                          try {
+                            const updated = await client.updateCaptureTitle(
+                              activeCapture.id,
+                              titleDraft.trim()
+                            );
+                            setActiveCapture(updated);
+                            await refreshArchive(activeWorkspaceId);
+                            setEditingTitle(false);
+                          } catch (err) {
+                            showToast(
+                              err instanceof Error
+                                ? err.message
+                                : "Could not rename note"
+                            );
+                          }
                         }}
                       >
                         <input
@@ -2394,9 +2849,22 @@ export function App({
                         className="vh-meta-pill"
                         title="Click to remove tag"
                         onClick={async () => {
-                          await client.detachTag(activeCapture.id, t);
-                          await openCapture(activeCapture.id, currentTimeMs);
-                          await refreshArchive(activeWorkspaceId);
+                          const captureId = activeCapture.id;
+                          try {
+                            const tags = await client.detachTag(captureId, t);
+                            setActiveCapture((prev) =>
+                              prev && prev.id === captureId
+                                ? { ...prev, tags }
+                                : prev
+                            );
+                            await refreshArchive(activeWorkspaceId);
+                          } catch (err) {
+                            showToast(
+                              err instanceof Error
+                                ? err.message
+                                : "Could not remove tag"
+                            );
+                          }
                         }}
                       >
                         #{t} ×
@@ -2421,15 +2889,23 @@ export function App({
                       className="vh-inline-add"
                       onSubmit={async (e) => {
                         e.preventDefault();
-                        const updated = await client.updateCaptureOrganization(
-                          activeCapture.id,
-                          activeCapture.area,
-                          activeCapture.subArea,
-                          folderDraft.trim() || null
-                        );
-                        setActiveCapture(updated);
-                        await refreshArchive(activeWorkspaceId);
-                        setEditingFolder(false);
+                        try {
+                          const updated = await client.updateCaptureOrganization(
+                            activeCapture.id,
+                            activeCapture.area,
+                            activeCapture.subArea,
+                            folderDraft.trim() || null
+                          );
+                          setActiveCapture(updated);
+                          await refreshArchive(activeWorkspaceId);
+                          setEditingFolder(false);
+                        } catch (err) {
+                          showToast(
+                            err instanceof Error
+                              ? err.message
+                              : "Could not move note"
+                          );
+                        }
                       }}
                     >
                       <input
@@ -2447,11 +2923,25 @@ export function App({
                       className="vh-inline-add"
                       onSubmit={async (e) => {
                         e.preventDefault();
-                        if (!tagDraft.trim()) return;
-                        await client.attachTag(activeCapture.id, tagDraft.trim());
-                        setTagDraft("");
-                        await openCapture(activeCapture.id, currentTimeMs);
-                        await refreshArchive(activeWorkspaceId);
+                        const nextTag = tagDraft.trim();
+                        if (!nextTag) return;
+                        const captureId = activeCapture.id;
+                        try {
+                          const tags = await client.attachTag(captureId, nextTag);
+                          setTagDraft("");
+                          setActiveCapture((prev) =>
+                            prev && prev.id === captureId
+                              ? { ...prev, tags }
+                              : prev
+                          );
+                          await refreshArchive(activeWorkspaceId);
+                        } catch (err) {
+                          showToast(
+                            err instanceof Error
+                              ? err.message
+                              : "Could not add tag"
+                          );
+                        }
                       }}
                     >
                       <input
@@ -2478,17 +2968,28 @@ export function App({
                     onTogglePlay={() => setIsPlaying((p) => !p)}
                     onSeekMs={(ms) => setCurrentTimeMs(ms)}
                     onTogglePin={async () => {
-                      const nextPinned = await client.setCapturePinned(
-                        activeCapture.id,
-                        !activeCapture.pinned
-                      );
-                      setActiveCapture({ ...activeCapture, pinned: nextPinned });
-                      await refreshArchive(activeWorkspaceId);
+                      const captureId = activeCapture.id;
+                      try {
+                        const nextPinned = await client.setCapturePinned(
+                          captureId,
+                          !activeCapture.pinned
+                        );
+                        setActiveCapture((prev) =>
+                          prev && prev.id === captureId
+                            ? { ...prev, pinned: nextPinned }
+                            : prev
+                        );
+                        await refreshArchive(activeWorkspaceId);
+                      } catch (err) {
+                        showToast(
+                          err instanceof Error
+                            ? err.message
+                            : "Could not update pin"
+                        );
+                      }
                     }}
                     speakerFilterId={speakerFilterId}
-                    onToggleSpeakerFilter={(id) =>
-                      setSpeakerFilterId((prev) => (prev === id ? null : id))
-                    }
+                    onToggleSpeakerFilter={handleToggleSpeakerFilter}
                     onPlaybackTimeUpdate={(ms) => setCurrentTimeMs(ms)}
                     onPlaybackEnded={() => setIsPlaying(false)}
                     hideSpeakerBar
@@ -2500,25 +3001,9 @@ export function App({
                     calendarEvents={calendar?.events ?? []}
                     captureTitle={activeCapture.title}
                     speakerFilterId={speakerFilterId}
-                    onToggleSpeakerFilter={(id) =>
-                      setSpeakerFilterId((prev) => (prev === id ? null : id))
-                    }
+                    onToggleSpeakerFilter={handleToggleSpeakerFilter}
                     onSeekMs={(ms) => setCurrentTimeMs(ms)}
-                    onRenameSpeaker={async (speakerId, newName) => {
-                      const updated = await client.renameSpeaker(
-                        activeCapture.id,
-                        speakerId,
-                        newName
-                      );
-                      setActiveCapture(updated);
-                      setKnownSpeakersByCapture((prev) => ({
-                        ...prev,
-                        [updated.id]: updated.speakers
-                          .filter((s) => !s.isSelf)
-                          .map((s) => s.name),
-                      }));
-                      showToast(`Assigned speaker to ${newName}.`);
-                    }}
+                    onRenameSpeaker={handleRenameSpeaker}
                   />
                 </div>
 
@@ -2815,15 +3300,30 @@ export function App({
                                 className="vh-checkbox"
                                 checked={task.done}
                                 onChange={async (e) => {
-                                  await client.toggleTask(
-                                    task.id,
-                                    e.target.checked
-                                  );
-                                  await openCapture(
-                                    activeCapture.id,
-                                    currentTimeMs,
-                                    "notes"
-                                  );
+                                  const captureId = activeCapture.id;
+                                  const nextDone = e.target.checked;
+                                  try {
+                                    const updated = await client.toggleTask(
+                                      task.id,
+                                      nextDone
+                                    );
+                                    setActiveCapture((prev) =>
+                                      prev && prev.id === captureId
+                                        ? {
+                                            ...prev,
+                                            tasks: prev.tasks.map((t) =>
+                                              t.id === updated.id ? updated : t
+                                            ),
+                                          }
+                                        : prev
+                                    );
+                                  } catch (err) {
+                                    showToast(
+                                      err instanceof Error
+                                        ? err.message
+                                        : "Could not update task"
+                                    );
+                                  }
                                 }}
                               />
                               <span className={task.done ? "is-done" : ""}>
@@ -3007,81 +3507,146 @@ export function App({
                         findQuery={findOpen ? findQuery : ""}
                         activeMatchBlockId={activeMatchBlockId}
                         onSeekMs={(ms) => setCurrentTimeMs(ms)}
-                        onUpdateBlockText={async (blockId, nextText) => {
-                          await client.updateTranscriptBlockText(
-                            blockId,
-                            nextText
-                          );
-                          await openCapture(
-                            activeCapture.id,
-                            currentTimeMs,
-                            "transcript"
-                          );
+                        onUpdateBlockText={handleUpdateBlockText}
+                        onBlurBlockText={(blockId) => {
+                          void flushBlockTextEdit(blockId);
                         }}
                         onSplitBlock={async (blockId, charOffset) => {
-                          const res = await client.splitTranscriptBlock(
-                            blockId,
-                            charOffset
-                          );
-                          await openCapture(
-                            activeCapture.id,
-                            currentTimeMs,
-                            "transcript"
-                          );
-                          return res.second.id;
+                          const captureId = activeCapture.id;
+                          try {
+                            await flushBlockTextEdit(blockId);
+                            const res = await client.splitTranscriptBlock(
+                              blockId,
+                              charOffset
+                            );
+                            const detail = await client.getCaptureDetail(captureId);
+                            setActiveCapture((prev) =>
+                              prev && prev.id === detail.id ? detail : prev
+                            );
+                            return res.second.id;
+                          } catch (err) {
+                            showToast(
+                              err instanceof Error
+                                ? err.message
+                                : "Could not split transcript block"
+                            );
+                            return null;
+                          }
                         }}
                         onMergeBlocks={async (a, b) => {
-                          await client.mergeTranscriptBlocks(a, b);
-                          await openCapture(
-                            activeCapture.id,
-                            currentTimeMs,
-                            "transcript"
-                          );
+                          const captureId = activeCapture.id;
+                          try {
+                            await flushAllPendingBlockEdits();
+                            await client.mergeTranscriptBlocks(a, b);
+                            const detail = await client.getCaptureDetail(captureId);
+                            setActiveCapture((prev) =>
+                              prev && prev.id === detail.id ? detail : prev
+                            );
+                          } catch (err) {
+                            showToast(
+                              err instanceof Error
+                                ? err.message
+                                : "Could not merge transcript blocks"
+                            );
+                          }
                         }}
-                        onRenameSpeaker={async (speakerId, newName) => {
-                          const updated = await client.renameSpeaker(
-                            activeCapture.id,
-                            speakerId,
-                            newName
-                          );
-                          setActiveCapture(updated);
-                          if (activeWorkspaceId)
-                            await refreshHub(activeWorkspaceId);
-                        }}
+                        onRenameSpeaker={handleRenameSpeaker}
                         onMergeSpeakers={async (src, dst) => {
-                          const updated = await client.mergeSpeakers(
-                            activeCapture.id,
-                            src,
-                            dst
-                          );
-                          setActiveCapture(updated);
-                          if (activeWorkspaceId)
-                            await refreshHub(activeWorkspaceId);
+                          try {
+                            const updated = await client.mergeSpeakers(
+                              activeCapture.id,
+                              src,
+                              dst
+                            );
+                            setActiveCapture(updated);
+                            setKnownSpeakersByCapture((prev) => ({
+                              ...prev,
+                              [updated.id]: updated.speakers
+                                .filter((s) => !s.isSelf)
+                                .map((s) => s.name),
+                            }));
+                            if (activeWorkspaceId)
+                              await refreshHub(activeWorkspaceId);
+                          } catch (err) {
+                            showToast(
+                              err instanceof Error
+                                ? err.message
+                                : "Could not merge speakers"
+                            );
+                          }
                         }}
                         onUpsertEditorNote={async (blockId, text) => {
-                          await client.upsertEditorNote(blockId, text);
-                          await openCapture(
-                            activeCapture.id,
-                            currentTimeMs,
-                            "transcript"
-                          );
+                          const captureId = activeCapture.id;
+                          try {
+                            const updated = await client.upsertEditorNote(
+                              blockId,
+                              text
+                            );
+                            setActiveCapture((prev) =>
+                              prev && prev.id === captureId
+                                ? {
+                                    ...prev,
+                                    blocks: prev.blocks.map((b) =>
+                                      b.id === updated.id ? updated : b
+                                    ),
+                                  }
+                                : prev
+                            );
+                          } catch (err) {
+                            showToast(
+                              err instanceof Error
+                                ? err.message
+                                : "Could not save editor note"
+                            );
+                          }
                         }}
                         onDeleteEditorNote={async (blockId) => {
-                          await client.deleteEditorNote(blockId);
-                          await openCapture(
-                            activeCapture.id,
-                            currentTimeMs,
-                            "transcript"
-                          );
+                          const captureId = activeCapture.id;
+                          try {
+                            const updated = await client.deleteEditorNote(blockId);
+                            setActiveCapture((prev) =>
+                              prev && prev.id === captureId
+                                ? {
+                                    ...prev,
+                                    blocks: prev.blocks.map((b) =>
+                                      b.id === updated.id ? updated : b
+                                    ),
+                                  }
+                                : prev
+                            );
+                          } catch (err) {
+                            showToast(
+                              err instanceof Error
+                                ? err.message
+                                : "Could not delete editor note"
+                            );
+                          }
                         }}
                         onRevertBlockHeal={async (blockId, healId) => {
-                          await client.revertTranscriptBlockHeal(blockId, healId);
-                          await openCapture(
-                            activeCapture.id,
-                            currentTimeMs,
-                            "transcript"
-                          );
-                          showToast("Reverted self-healed token.");
+                          const captureId = activeCapture.id;
+                          try {
+                            const updated = await client.revertTranscriptBlockHeal(
+                              blockId,
+                              healId
+                            );
+                            setActiveCapture((prev) =>
+                              prev && prev.id === captureId
+                                ? {
+                                    ...prev,
+                                    blocks: prev.blocks.map((b) =>
+                                      b.id === updated.id ? updated : b
+                                    ),
+                                  }
+                                : prev
+                            );
+                            showToast("Reverted self-healed token.");
+                          } catch (err) {
+                            showToast(
+                              err instanceof Error
+                                ? err.message
+                                : "Could not revert self-heal"
+                            );
+                          }
                         }}
                       />
                     </div>
@@ -3201,7 +3766,11 @@ export function App({
                     await openCapture(created.id);
                     if (mode !== "split") setMode("notes");
                     if (startRec) {
-                      await startRecordingNow("Capture-Meeting", ev.title);
+                      await startRecordingNow(
+                        "Capture-Meeting",
+                        ev.title,
+                        created.id
+                      );
                     }
                   }}
                   onSelectCapture={(id) => {
@@ -3269,22 +3838,12 @@ export function App({
         activeWorkspaceId={activeWorkspaceId}
         onSelectWorkspace={async (wsId) => {
           const boot = await client.setActiveWorkspace(wsId);
-          setActiveWorkspaceId(boot.activeWorkspaceId);
-          setArchive(boot.archive);
-          if (boot.activeCapture) {
-            await openCapture(boot.activeCapture.id);
-          } else {
-            setActiveCapture(null);
-          }
-          await refreshAuxiliary(boot.activeWorkspaceId, boot.activeCapture?.id);
+          await applyWorkspaceSwitch(boot);
         }}
         onCreateWorkspace={async (name) => {
           const ws = await client.createWorkspace(name);
           const boot = await client.setActiveWorkspace(ws.id);
-          setWorkspaces(boot.workspaces);
-          setActiveWorkspaceId(boot.activeWorkspaceId);
-          setArchive(boot.archive);
-          setActiveCapture(boot.activeCapture);
+          await applyWorkspaceSwitch(boot);
         }}
         appearance={appearance}
         onUpdateAppearance={async (input: UpdateAppearanceInput) => {
@@ -3293,7 +3852,7 @@ export function App({
           applyAppearanceToDom(updated);
         }}
         chimeEnabled={chimeEnabled}
-        onToggleChime={setChimeEnabled}
+        onToggleChime={handleToggleChime}
         capturePrefs={capturePrefs}
         onUpdateCapturePrefs={async (prefs) => {
           const updated = await client.updateCaptureWorkbenchPrefs(prefs);
@@ -3329,41 +3888,69 @@ export function App({
         }}
         transcription={transcription}
         onSelectLocalModel={async (modelId, useVulkan, languageHint) => {
+          const prevDefault = transcription?.workspaceDefault;
+          const backendMode = prevDefault?.backendMode ?? "local_gguf";
+          const nextComputeTarget = useVulkan ? "vulkan" : "cpu_only";
+          const needsReload =
+            backendMode === "local_gguf" &&
+            (prevDefault?.computeTarget !== nextComputeTarget ||
+              prevDefault?.localModelId !== modelId);
           await client.setWorkspaceTranscriptionSelection(activeWorkspaceId, {
-            backendMode: "local_gguf",
+            backendMode,
             localModelId: modelId,
-            computeTarget: useVulkan ? "vulkan" : "cpu_only",
-            cloudProvider:
-              transcription?.workspaceDefault.cloudProvider ?? "groq_whisper",
-            cloudModel:
-              transcription?.workspaceDefault.cloudModel ??
-              "whisper-large-v3-turbo",
+            computeTarget: nextComputeTarget,
+            cloudProvider: prevDefault?.cloudProvider ?? "groq_whisper",
+            cloudModel: prevDefault?.cloudModel ?? "whisper-large-v3-turbo",
             languageHint,
           });
-          await refreshAuxiliary(activeWorkspaceId, activeCapture?.id);
+          const warmed = needsReload
+            ? await client
+                .warmupTranscriptionModel(activeWorkspaceId)
+                .catch(() => null)
+            : null;
+          const trSnap = await refreshAuxiliary(
+            activeWorkspaceId,
+            activeCapture?.id
+          );
+          if (trSnap) updateModelWarmStatusFromSnap(trSnap, warmed);
         }}
         onDownloadModel={async (modelId) => {
           try {
             await client.downloadSpeechModel(modelId, (progress) =>
               setAsrDownloadProgress(progress)
             );
-            await refreshAuxiliary(activeWorkspaceId, activeCapture?.id);
+            const trSnap = await refreshAuxiliary(
+              activeWorkspaceId,
+              activeCapture?.id
+            );
+            if (trSnap) updateModelWarmStatusFromSnap(trSnap);
           } finally {
             setAsrDownloadProgress(null);
           }
         }}
         onInstallRuntime={async () => {
           await client.installNativeRuntime();
-          await refreshAuxiliary(activeWorkspaceId, activeCapture?.id);
+          const trSnap = await refreshAuxiliary(
+            activeWorkspaceId,
+            activeCapture?.id
+          );
+          if (trSnap) updateModelWarmStatusFromSnap(trSnap);
         }}
         onWarmupModel={async () => {
           const warmed = await client.warmupTranscriptionModel(activeWorkspaceId);
-          setModelWarmStatus(
-            warmed.loadedBackend
-              ? `Model ready · ${warmed.loadedBackend}`
-              : "Model ready"
+          const trSnap = await refreshAuxiliary(
+            activeWorkspaceId,
+            activeCapture?.id
           );
-          await refreshAuxiliary(activeWorkspaceId, activeCapture?.id);
+          if (trSnap) {
+            updateModelWarmStatusFromSnap(trSnap, warmed);
+          } else {
+            setModelWarmStatus(
+              warmed.loadedBackend
+                ? `Model ready · ${warmed.loadedBackend}`
+                : "Model ready"
+            );
+          }
         }}
         calendar={calendar}
         onAddIcsUrl={async (label, url) => {
@@ -3672,6 +4259,50 @@ export function App({
           await refreshSkills(activeWorkspaceId);
           return imported;
         }}
+        harnessMemory={harnessMemory}
+        onConfirmMemoryCard={async (input: ConfirmMemoryCardInput) => {
+          const res = await client.confirmMemoryCard(input);
+          if (activeWorkspaceId) await refreshHarnessMemory(activeWorkspaceId);
+          await refreshActiveCaptureIfHealed(res.healReport?.healedCaptureIds);
+          return res;
+        }}
+        onIgnoreMemoryCard={async (cardId: string) => {
+          const res = await client.ignoreMemoryCard(cardId);
+          if (activeWorkspaceId) await refreshHarnessMemory(activeWorkspaceId);
+          return res;
+        }}
+        onUpsertHarnessVocab={async (input: UpsertHarnessVocabInput) => {
+          const res = await client.upsertHarnessVocab(input);
+          if (activeWorkspaceId) await refreshHarnessMemory(activeWorkspaceId);
+          return res;
+        }}
+        onDeleteHarnessVocab={async (vocabId: string) => {
+          await client.deleteHarnessVocab(vocabId);
+          if (activeWorkspaceId) await refreshHarnessMemory(activeWorkspaceId);
+        }}
+        onSelfHealVocab={async (vocabId: string) => {
+          const rep = await client.selfHealWorkspaceVocab(vocabId);
+          if (activeWorkspaceId) await refreshHarnessMemory(activeWorkspaceId);
+          await refreshActiveCaptureIfHealed(rep.healedCaptureIds);
+          return rep;
+        }}
+        onAddContextSource={async (input: AddWorkspaceContextSourceInput) => {
+          const res = await client.addWorkspaceContextSource(input);
+          if (activeWorkspaceId) await refreshHarnessMemory(activeWorkspaceId);
+          return res;
+        }}
+        onToggleContextSource={async (sourceId: string, enabled: boolean) => {
+          const res = await client.toggleWorkspaceContextSource(
+            sourceId,
+            enabled
+          );
+          if (activeWorkspaceId) await refreshHarnessMemory(activeWorkspaceId);
+          return res;
+        }}
+        onRemoveContextSource={async (sourceId: string) => {
+          await client.removeWorkspaceContextSource(sourceId);
+          if (activeWorkspaceId) await refreshHarnessMemory(activeWorkspaceId);
+        }}
       />
 
       {/* Morning Braindump & Evening "Speak it down" Ritual Modal */}
@@ -3716,14 +4347,7 @@ export function App({
         prefs={voiceyPrefs}
         cards={liveContextCards}
         isRecording={isRecording}
-        suppressAutoExpand={
-          settingsOpen ||
-          searchOpen ||
-          exportOpen ||
-          importOpen ||
-          recapModalOpen ||
-          ritualModalKind !== null
-        }
+        suppressAutoExpand={anyModalOpen}
         onOpenCapture={(captureId) => {
           setMode("notes");
           void openCapture(captureId);
@@ -3734,24 +4358,31 @@ export function App({
           )
         }
         onSimulateScan={async () => {
-          if (!activeWorkspaceId) return;
-          const scanText = activeCapture
-            ? `${activeCapture.title} ${activeCapture.blocks
-                .map((b) => b.text)
-                .join(" ")} PR 555`
-            : "Heroflow Skills PR 555 PipeWire routing";
-          const cards = await client.matchLiveContextForText(
-            activeWorkspaceId,
-            scanText,
-            activeCapture
-              ? activeCapture.speakers
-                  .filter((s) => !s.isSelf)
-                  .map((s) => s.name)
-              : ["Bob", "Lea Weber"],
-            "dion",
-            activeCapture?.id ?? null
-          );
-          setLiveContextCards(cards);
+          if (!activeWorkspaceId || !activeCapture) return;
+          try {
+            const scanText = [
+              activeCapture.title,
+              ...activeCapture.blocks.map((b) => b.text),
+            ]
+              .join(" ")
+              .trim();
+            if (!scanText) return;
+            const attendees = activeCapture.speakers
+              .filter((s) => !s.isSelf)
+              .map((s) => s.name);
+            const cards = await client.matchLiveContextForText(
+              activeWorkspaceId,
+              scanText,
+              attendees,
+              null,
+              activeCapture.id
+            );
+            setLiveContextCards(cards);
+          } catch (err) {
+            showToast(
+              err instanceof Error ? err.message : "Live context scan failed"
+            );
+          }
         }}
       />
 

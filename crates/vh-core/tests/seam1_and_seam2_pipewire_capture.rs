@@ -176,7 +176,7 @@ fn pipewire_private_virtual_mixer_and_passive_link_topology_contracts() {
     );
     assert_eq!(
         mixer.get("node.name").map(String::as_str),
-        Some("voice-harness.app-capture")
+        Some("voice-harness.app-capture-rec-test-1")
     );
     assert_eq!(mixer.get("node.virtual").map(String::as_str), Some("true"));
     assert_eq!(mixer.get("audio.channels").map(String::as_str), Some("2"));
@@ -429,6 +429,7 @@ async fn dual_track_capture_meeting_full_lifecycle_writes_48khz_stereo_opus_wave
                 target_area: None,
                 target_sub_area: None,
                 lock_rule_destination: Some(true),
+                prepared_capture_id: None,
             },
             now,
         )
@@ -572,6 +573,7 @@ async fn single_mic_capture_single_lifecycle_writes_48khz_mono_opus_and_queues_j
                 target_area: None,
                 target_sub_area: None,
                 lock_rule_destination: Some(false),
+                prepared_capture_id: None,
             },
             now,
         )
@@ -701,6 +703,7 @@ fn drain_capture_rings_preserves_initial_mic_samples_and_drains_app_only_frames(
         &mut mic_buf,
         &mut app_buf,
         &mut writer,
+        true,
     )
     .unwrap();
     assert_eq!(mic_cons.available(), 0);
@@ -717,6 +720,7 @@ fn drain_capture_rings_preserves_initial_mic_samples_and_drains_app_only_frames(
         &mut mic_buf,
         &mut app_buf,
         &mut writer,
+        true,
     )
     .unwrap();
     assert_eq!(
@@ -832,6 +836,7 @@ async fn stop_recording_session_propagates_workspace_transcription_selection_and
             target_area: None,
             target_sub_area: None,
             lock_rule_destination: Some(false),
+            prepared_capture_id: None,
         },
         now,
     )

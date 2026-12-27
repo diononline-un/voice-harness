@@ -43,6 +43,18 @@ export function ExportModal({
     setWorkspaceResult(null);
   }, [isOpen, activeCapture]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   async function handleExportSubmit(e: React.FormEvent): Promise<void> {
@@ -78,13 +90,8 @@ export function ExportModal({
   return (
     <div
       className="vh-modal-backdrop"
+      role="presentation"
       onClick={onClose}
-      onKeyDown={(e) => {
-        if (e.key === "Escape") {
-          e.preventDefault();
-          onClose();
-        }
-      }}
     >
       <div
         className="vh-modal-dialog"

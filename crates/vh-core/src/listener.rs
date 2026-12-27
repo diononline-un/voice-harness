@@ -935,6 +935,7 @@ mod tests {
                 target_area: Some(Area::Meetings),
                 target_sub_area: None,
                 lock_rule_destination: Some(true),
+                prepared_capture_id: None,
             },
             now,
         )

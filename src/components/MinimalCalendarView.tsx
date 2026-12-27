@@ -71,20 +71,66 @@ export function MinimalCalendarView({
   const [quickUrl, setQuickUrl] = useState("");
   const [busy, setBusy] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const loadedHorizonDaysRef = useRef<number>(7);
 
   const effectiveRange: CalendarRangeMode = compact ? "5d" : range;
   const hasSources = (snapshot?.sources.length ?? 0) > 0;
   const events = snapshot?.events ?? [];
+
+  const safeRefresh = async (days: number) => {
+    try {
+      await onRefresh(days);
+      loadedHorizonDaysRef.current = days;
+    } catch {
+      // Parent reports refresh errors; avoid unhandled promise rejection
+    }
+  };
+
+  const safePrepareEvent = async (
+    ev: UpcomingCalendarEvent,
+    startRecording = false
+  ) => {
+    try {
+      await onPrepareEvent(ev, startRecording);
+    } catch {
+      // Parent reports preparation errors; avoid unhandled promise rejection
+    }
+  };
 
   const switchRange = async (next: CalendarRangeMode) => {
     setRange(next);
     setDayOffset(0);
     setMonthOffset(0);
     const days = next === "5d" ? 5 : next === "7d" ? 7 : 31;
-    await onRefresh(days);
+    await safeRefresh(days);
   };
 
   const stepDays = effectiveRange === "5d" ? 5 : 7;
+
+  const navigateRange = (direction: -1 | 1) => {
+    if (effectiveRange === "month") {
+      const nextMonthOffset = monthOffset + direction;
+      setMonthOffset(nextMonthOffset);
+      const requiredDays = Math.max(
+        35,
+        Math.min(120, (Math.abs(nextMonthOffset) + 2) * 31)
+      );
+      if (requiredDays > loadedHorizonDaysRef.current) {
+        void safeRefresh(requiredDays);
+      }
+      return;
+    }
+    const nextDayOffset = dayOffset + direction * stepDays;
+    setDayOffset(nextDayOffset);
+    const neededWindowEnd = Math.abs(nextDayOffset) + stepDays;
+    if (neededWindowEnd > loadedHorizonDaysRef.current) {
+      const requiredDays = Math.max(
+        14,
+        Math.min(90, neededWindowEnd + stepDays)
+      );
+      void safeRefresh(requiredDays);
+    }
+  };
 
   const anchorDate = useMemo(() => {
     const d = new Date();
@@ -185,6 +231,8 @@ export function MinimalCalendarView({
     try {
       const text = await file.text();
       await onImportIcsFile(file.name.replace(/\.ics$/i, ""), text);
+    } catch {
+      // Parent reports import errors; avoid unhandled promise rejection
     } finally {
       setBusy(false);
       e.target.value = "";
@@ -223,6 +271,8 @@ export function MinimalCalendarView({
                 try {
                   await onQuickAddIcsUrl(quickUrl.trim());
                   setQuickUrl("");
+                } catch {
+                  // Keep URL on failure and avoid unhandled promise rejection
                 } finally {
                   setBusy(false);
                 }
@@ -286,11 +336,7 @@ export function MinimalCalendarView({
               type="button"
               className="vh-icon-pill vh-icon-pill-sm vh-magnetic"
               aria-label="Previous range"
-              onClick={() =>
-                effectiveRange === "month"
-                  ? setMonthOffset((m) => m - 1)
-                  : setDayOffset((d) => d - stepDays)
-              }
+              onClick={() => navigateRange(-1)}
             >
               <IconChevronLeft size={14} />
             </button>
@@ -308,11 +354,7 @@ export function MinimalCalendarView({
               type="button"
               className="vh-icon-pill vh-icon-pill-sm vh-magnetic"
               aria-label="Next range"
-              onClick={() =>
-                effectiveRange === "month"
-                  ? setMonthOffset((m) => m + 1)
-                  : setDayOffset((d) => d + stepDays)
-              }
+              onClick={() => navigateRange(1)}
             >
               <IconChevronRight size={14} />
             </button>
@@ -338,7 +380,15 @@ export function MinimalCalendarView({
           <button
             type="button"
             className="vh-pill-btn vh-magnetic"
-            onClick={() => void switchRange(effectiveRange)}
+            onClick={() => {
+              const baseDays =
+                effectiveRange === "month" ? 31 : effectiveRange === "7d" ? 7 : 5;
+              const days =
+                dayOffset !== 0 || monthOffset !== 0
+                  ? Math.max(baseDays, loadedHorizonDaysRef.current)
+                  : baseDays;
+              void safeRefresh(days);
+            }}
           >
             <IconRefresh size={13} />
             <span>Sync</span>
@@ -373,7 +423,7 @@ export function MinimalCalendarView({
                     key={ev.id}
                     type="button"
                     className="vh-cal-event-dot-row"
-                    onClick={() => void onPrepareEvent(ev, false)}
+                    onClick={() => void safePrepareEvent(ev, false)}
                     title={`${ev.title} (${formatClockOnly(ev)})`}
                   >
                     <span className="vh-cal-event-time num">
@@ -437,14 +487,14 @@ export function MinimalCalendarView({
                   <button
                     type="button"
                     className="vh-pill-btn vh-magnetic"
-                    onClick={() => void onPrepareEvent(currentOrNext, false)}
+                    onClick={() => void safePrepareEvent(currentOrNext, false)}
                   >
                     Open Note
                   </button>
                   <button
                     type="button"
                     className="vh-pill-btn vh-pill-btn-primary vh-magnetic"
-                    onClick={() => void onPrepareEvent(currentOrNext, true)}
+                    onClick={() => void safePrepareEvent(currentOrNext, true)}
                   >
                     <IconRadio size={14} />
                     <span>Record Meeting</span>
@@ -462,7 +512,7 @@ export function MinimalCalendarView({
                   key={ev.id}
                   type="button"
                   className="vh-timeline-row"
-                  onClick={() => void onPrepareEvent(ev, false)}
+                  onClick={() => void safePrepareEvent(ev, false)}
                 >
                   <span className="vh-timeline-title">{ev.title}</span>
                   <span className="vh-timeline-meta">

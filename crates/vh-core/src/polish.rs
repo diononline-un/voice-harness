@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use crate::error::{VhError, VhResult};
 use crate::llm::{canonical_provider_id, find_provider_preset, strip_reasoning_think_tags};
+use crate::local_llm::SetupProfileMode;
 use crate::models::{CaptureKind, PolishOutputSummary, PolishProfileSummary, TaskItem};
 use crate::search::rebuild_capture_fts;
 use crate::service::VhService;
@@ -1071,6 +1072,7 @@ impl VhService {
             })?;
 
         let app_cfg = self.load_llm_app_config()?;
+        let local_llm_cfg = self.load_local_llm_config().unwrap_or_default();
         let explicit_override = request
             .provider_override
             .as_deref()
@@ -1078,7 +1080,41 @@ impl VhService {
             .filter(|s| !s.is_empty())
             .map(canonical_provider_id);
 
-        let (resolved_provider_id, resolved_model, use_offline_fallback) =
+        let active_pid_opt = app_cfg
+            .active_provider_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(canonical_provider_id);
+        let has_active_cloud_key = match active_pid_opt.as_deref() {
+            Some(pid) if pid != "offline_local" && pid != "local_openai" => {
+                self.has_llm_provider_api_key(pid).unwrap_or(false)
+            }
+            _ => false,
+        };
+        let has_custom_local_openai = active_pid_opt.as_deref() == Some("local_openai")
+            && app_cfg
+                .providers
+                .get("local_openai")
+                .and_then(|c| c.base_url.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_some();
+
+        let managed_local_v1_url = if custom_provider.is_none()
+            && explicit_override.is_none()
+            && !has_active_cloud_key
+            && !has_custom_local_openai
+            && active_pid_opt.as_deref() != Some("offline_local")
+            && (local_llm_cfg.setup_profile == SetupProfileMode::LocalOnly
+                || local_llm_cfg.enabled)
+        {
+            self.ensure_local_llm_sidecar_running().await.ok().flatten()
+        } else {
+            None
+        };
+
+        let (resolved_provider_id, resolved_model, use_offline_fallback, managed_local_base_url) =
             if custom_provider.is_some() {
                 let pid = explicit_override
                     .unwrap_or_else(|| canonical_provider_id(&profile.default_provider));
@@ -1089,10 +1125,15 @@ impl VhService {
                     .filter(|s| !s.is_empty())
                     .map(String::from)
                     .unwrap_or_else(|| profile.default_model.clone());
-                (pid, m, false)
+                (pid, m, false, None)
             } else if let Some(explicit_pid) = explicit_override {
                 if explicit_pid == "offline_local" {
-                    ("offline_local".to_string(), "offline-synthesizer".to_string(), true)
+                    (
+                        "offline_local".to_string(),
+                        "offline-synthesizer".to_string(),
+                        true,
+                        None,
+                    )
                 } else {
                     let preset = find_provider_preset(&explicit_pid).ok_or_else(|| {
                         VhError::Validation(format!(
@@ -1111,17 +1152,25 @@ impl VhService {
                         .filter(|s| !s.is_empty())
                         .map(String::from)
                         .unwrap_or(configured_model);
-                    (explicit_pid, model, false)
+                    (explicit_pid, model, false, None)
                 }
-            } else if let Some(active_pid) = app_cfg
-                .active_provider_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(canonical_provider_id)
-            {
+            } else if let Some(v1_url) = managed_local_v1_url {
+                let model = request
+                    .model_override
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .unwrap_or_else(|| local_llm_cfg.selected_model_id.clone());
+                ("local_openai".to_string(), model, false, Some(v1_url))
+            } else if let Some(active_pid) = active_pid_opt {
                 if active_pid == "offline_local" {
-                    ("offline_local".to_string(), "offline-synthesizer".to_string(), true)
+                    (
+                        "offline_local".to_string(),
+                        "offline-synthesizer".to_string(),
+                        true,
+                        None,
+                    )
                 } else {
                     let preset = find_provider_preset(&active_pid).ok_or_else(|| {
                         VhError::Validation(format!("Unsupported LLM provider '{active_pid}'"))
@@ -1140,7 +1189,7 @@ impl VhService {
                                 .and_then(|c| c.selected_model.clone())
                         })
                         .unwrap_or(preset.default_model);
-                    (active_pid, configured_model, false)
+                    (active_pid, configured_model, false, None)
                 }
             } else {
                 // Default profile routing: use the profile's provider if its key is connected
@@ -1165,12 +1214,13 @@ impl VhService {
                                 .and_then(|c| c.selected_model.clone())
                         })
                         .unwrap_or_else(|| profile.default_model.clone());
-                    (prof_pid, model, false)
+                    (prof_pid, model, false, None)
                 } else {
                     (
                         "offline_local".to_string(),
                         "offline-synthesizer".to_string(),
                         true,
+                        None,
                     )
                 }
             };
@@ -1219,7 +1269,10 @@ impl VhService {
             let resp = if let Some(provider) = custom_provider {
                 provider.complete(completion_req).await?
             } else {
-                let router = self.build_llm_router()?;
+                let mut router = self.build_llm_router()?;
+                if let Some(ref base_url) = managed_local_base_url {
+                    router = router.with_base_url("local_openai", base_url.clone())?;
+                }
                 router.complete(completion_req).await?
             };
             let parsed = parse_structured_polish_output(&resp.content, default_block_ms);

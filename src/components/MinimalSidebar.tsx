@@ -366,7 +366,10 @@ export function MinimalSidebar({
             role="tab"
             aria-selected={treeMode === "files"}
             className={`vh-seg-pill ${treeMode === "files" ? "is-active" : ""}`}
-            onClick={() => setTreeMode("files")}
+            onClick={() => {
+              setTreeMode("files");
+              setSortViewMode("grouped");
+            }}
           >
             <IconFolder size={13} />
             <span>Files</span>
@@ -376,7 +379,10 @@ export function MinimalSidebar({
             role="tab"
             aria-selected={treeMode === "projects"}
             className={`vh-seg-pill ${treeMode === "projects" ? "is-active" : ""}`}
-            onClick={() => setTreeMode("projects")}
+            onClick={() => {
+              setTreeMode("projects");
+              setSortViewMode("grouped");
+            }}
           >
             <IconLayers size={13} />
             <span>Projects</span>
@@ -386,7 +392,10 @@ export function MinimalSidebar({
             role="tab"
             aria-selected={treeMode === "persons"}
             className={`vh-seg-pill ${treeMode === "persons" ? "is-active" : ""}`}
-            onClick={() => setTreeMode("persons")}
+            onClick={() => {
+              setTreeMode("persons");
+              setSortViewMode("grouped");
+            }}
           >
             <IconUsers size={13} />
             <span>Persons</span>
@@ -396,7 +405,10 @@ export function MinimalSidebar({
             role="tab"
             aria-selected={treeMode === "topics"}
             className={`vh-seg-pill ${treeMode === "topics" ? "is-active" : ""}`}
-            onClick={() => setTreeMode("topics")}
+            onClick={() => {
+              setTreeMode("topics");
+              setSortViewMode("grouped");
+            }}
           >
             <IconTag size={13} />
             <span>Topics</span>

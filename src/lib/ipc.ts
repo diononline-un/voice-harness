@@ -1620,6 +1620,9 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
   let sourceRulesByWorkspace = new Map<string, SourceRule[]>();
   let mockDetectedStreams: DetectedAudioStream[] = [];
   let recordingStatus: RecordingSessionStatus = { ...IDLE_RECORDING_STATUS };
+  let recordingAccumulatedMs = 0;
+  let recordingResumedAtWallMs: number | null = null;
+  let recordingPreparedCaptureId: string | null = null;
   const mockMediaFixtures = new Map<string, MockMediaFixtureConfig>();
   const mockSessionToken = "a1b2c3d4".repeat(8);
   let appearance: AppearanceState = {
@@ -1655,6 +1658,8 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
   };
   let mockRecordingActive = false;
   let mockModels: DiscoveredSpeechModel[] = [];
+  let mockLoadedBackend: string | null = null;
+  let mockLoadedModelPath: string | null = null;
   let workspaceTranscriptionDefaults = new Map<
     string,
     TranscriptionTargetSelection
@@ -2476,8 +2481,13 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       },
     ];
     recordingStatus = { ...IDLE_RECORDING_STATUS };
+    recordingAccumulatedMs = 0;
+    recordingResumedAtWallMs = null;
+    recordingPreparedCaptureId = null;
     mockMediaFixtures.clear();
     mockRecordingActive = false;
+    mockLoadedBackend = null;
+    mockLoadedModelPath = null;
     mockHardwareProfile = {
       cpuModel: "AMD Ryzen 7 7800X3D",
       logicalCores: 16,
@@ -4978,9 +4988,16 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
           version: "0.6.0",
           runtimeDir: "~/.local/share/voice-harness/runtime",
           loadedModelPath:
+            mockLoadedModelPath ??
+            mockModels.find((m) => m.id === wsDefault.localModelId && m.localPath)
+              ?.localPath ??
             mockModels.find((m) => m.role === "asr" && m.localPath)?.localPath ??
             null,
-          loadedBackend: mockHardwareProfile.hasVulkan ? "Vulkan0" : "CPU",
+          loadedBackend:
+            mockLoadedBackend ??
+            (wsDefault.computeTarget === "vulkan" && mockHardwareProfile.hasVulkan
+              ? "Vulkan0"
+              : "CPU"),
           lastLoadMs: 420,
           downloadUrl:
             "https://github.com/handy-computer/transcribe.cpp/releases/download/v0.6.0/transcribe-native-0.6.0-linux-x86_64-cpu-vulkan.tar.gz",
@@ -4989,8 +5006,26 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       });
     },
     setWorkspaceTranscriptionSelection: async (workspaceId, selection) => {
+      const prev =
+        workspaceTranscriptionDefaults.get(workspaceId) ??
+        defaultTranscriptionSelection();
       const cloned = structuredClone(selection);
       workspaceTranscriptionDefaults.set(workspaceId, cloned);
+      if (
+        prev.computeTarget !== cloned.computeTarget ||
+        prev.localModelId !== cloned.localModelId
+      ) {
+        mockLoadedBackend =
+          cloned.computeTarget === "vulkan" && mockHardwareProfile.hasVulkan
+            ? "Vulkan0"
+            : "CPU";
+        const matchedModel = mockModels.find(
+          (m) => m.id === cloned.localModelId && m.localPath
+        );
+        if (matchedModel?.localPath) {
+          mockLoadedModelPath = matchedModel.localPath;
+        }
+      }
       return structuredClone(cloned);
     },
     setCaptureTranscriptionOverride: async (captureId, selection) => {
@@ -5250,7 +5285,12 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       appLevel?: number
     ) => {
       if (recordingStatus.state === "recording") {
-        recordingStatus.elapsedMs += Math.max(0, deltaMs);
+        recordingAccumulatedMs += Math.max(0, deltaMs);
+        recordingStatus.elapsedMs =
+          recordingAccumulatedMs +
+          (recordingResumedAtWallMs !== null
+            ? Math.max(0, Date.now() - recordingResumedAtWallMs)
+            : 0);
         if (micLevel !== undefined) recordingStatus.micLevel = micLevel;
         if (appLevel !== undefined) recordingStatus.appLevel = appLevel;
       }
@@ -5379,7 +5419,20 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
         autoStarted: false,
       });
     },
-    getRecordingStatus: async () => structuredClone(recordingStatus),
+    getRecordingStatus: async () => {
+      const liveElapsedMs =
+        recordingStatus.state === "idle"
+          ? 0
+          : recordingAccumulatedMs +
+            (recordingStatus.state === "recording" &&
+            recordingResumedAtWallMs !== null
+              ? Math.max(0, Date.now() - recordingResumedAtWallMs)
+              : 0);
+      return structuredClone({
+        ...recordingStatus,
+        elapsedMs: liveElapsedMs,
+      });
+    },
     startRecordingSession: async (request: StartRecordingRequest) => {
       const detectedStreams =
         prioritizeDetectedStreamsInMemory(mockDetectedStreams);
@@ -5414,12 +5467,15 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
               ? matched.rule.targetSubArea
               : null;
 
+      recordingAccumulatedMs = 1_000;
+      recordingResumedAtWallMs = Date.now();
+      recordingPreparedCaptureId = request.preparedCaptureId?.trim() || null;
       recordingStatus = {
         state: "recording",
         sessionId: nextId("rec"),
         workspaceId: request.workspaceId,
         title: request.title?.trim() || null,
-        elapsedMs: 1_000,
+        elapsedMs: recordingAccumulatedMs,
         micLevel: 0.62,
         appLevel:
           captureKind === "Capture-Meeting" && selectedStreams.length > 0
@@ -5438,9 +5494,20 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       if (recordingStatus.state === "idle") {
         throw new Error("No active recording session to pause");
       }
+      if (
+        recordingStatus.state === "recording" &&
+        recordingResumedAtWallMs !== null
+      ) {
+        recordingAccumulatedMs += Math.max(
+          0,
+          Date.now() - recordingResumedAtWallMs
+        );
+      }
+      recordingResumedAtWallMs = null;
       recordingStatus = {
         ...recordingStatus,
         state: "paused",
+        elapsedMs: recordingAccumulatedMs,
         micLevel: 0,
         appLevel: 0,
       };
@@ -5450,9 +5517,18 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       if (recordingStatus.state === "idle") {
         throw new Error("No active recording session to resume");
       }
+      if (
+        recordingStatus.state !== "recording" ||
+        recordingResumedAtWallMs === null
+      ) {
+        recordingResumedAtWallMs = Date.now();
+      }
       recordingStatus = {
         ...recordingStatus,
         state: "recording",
+        elapsedMs:
+          recordingAccumulatedMs +
+          Math.max(0, Date.now() - recordingResumedAtWallMs),
         micLevel: 0.58,
         appLevel:
           recordingStatus.captureKind === "Capture-Meeting" &&
@@ -5466,8 +5542,40 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       if (recordingStatus.state === "idle" || !recordingStatus.workspaceId) {
         throw new Error("No active recording session to stop");
       }
-      const snap = { ...recordingStatus };
+      const finalElapsedMs =
+        recordingAccumulatedMs +
+        (recordingStatus.state === "recording" &&
+        recordingResumedAtWallMs !== null
+          ? Math.max(0, Date.now() - recordingResumedAtWallMs)
+          : 0);
+      const snap = { ...recordingStatus, elapsedMs: finalElapsedMs };
+      const preparedId = recordingPreparedCaptureId;
       recordingStatus = { ...IDLE_RECORDING_STATUS };
+      recordingAccumulatedMs = 0;
+      recordingResumedAtWallMs = null;
+      recordingPreparedCaptureId = null;
+
+      let inheritedMeetingNotesMd: string | undefined;
+      let inheritedPreMeetingSnapshot: string | null | undefined;
+      if (preparedId) {
+        const placeholderIdx = captures.findIndex((c) => c.id === preparedId);
+        if (placeholderIdx >= 0) {
+          const placeholder = captures[placeholderIdx];
+          if (placeholder.meetingNotesMd !== undefined) {
+            inheritedMeetingNotesMd = placeholder.meetingNotesMd;
+          }
+          if (placeholder.preMeetingNotesSnapshot !== undefined) {
+            inheritedPreMeetingSnapshot = placeholder.preMeetingNotesSnapshot;
+          }
+          const hasNonEmptyBlocks = placeholder.blocks.some(
+            (b) => b.text.trim().length > 0
+          );
+          const hasMedia = Boolean(placeholder.mediaPath);
+          if (!hasNonEmptyBlocks && !hasMedia) {
+            captures.splice(placeholderIdx, 1);
+          }
+        }
+      }
 
       const id = nextId("cap");
       const isDual =
@@ -5572,6 +5680,12 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
         ],
         polishOutputs: [],
         tasks: [],
+        ...(inheritedMeetingNotesMd !== undefined
+          ? { meetingNotesMd: inheritedMeetingNotesMd }
+          : {}),
+        ...(inheritedPreMeetingSnapshot !== undefined
+          ? { preMeetingNotesSnapshot: inheritedPreMeetingSnapshot }
+          : {}),
       };
 
       captures.unshift(created);
@@ -5956,16 +6070,36 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       downloadUrl:
         "https://github.com/handy-computer/transcribe.cpp/releases/download/v0.6.0/transcribe-native-0.6.0-linux-x86_64-cpu-vulkan.tar.gz",
     }),
-    warmupTranscriptionModel: async () => ({
-      installed: true,
-      version: "0.6.0",
-      runtimeDir: "~/.local/share/voice-harness/runtime",
-      loadedModelPath: "~/.local/share/com.pais.handy/models/parakeet-ultra-Q8_0.gguf",
-      loadedBackend: mockHardwareProfile.hasVulkan ? "Vulkan0" : "CPU",
-      lastLoadMs: 380,
-      downloadUrl:
-        "https://github.com/handy-computer/transcribe.cpp/releases/download/v0.6.0/transcribe-native-0.6.0-linux-x86_64-cpu-vulkan.tar.gz",
-    }),
+    warmupTranscriptionModel: async (workspaceId) => {
+      const wsSelection =
+        workspaceTranscriptionDefaults.get(workspaceId) ??
+        defaultTranscriptionSelection();
+      const backend =
+        wsSelection.computeTarget === "vulkan" && mockHardwareProfile.hasVulkan
+          ? "Vulkan0"
+          : "CPU";
+      const selectedModel =
+        mockModels.find(
+          (m) => m.id === wsSelection.localModelId && m.localPath
+        ) ??
+        mockModels.find((m) => m.role === "asr" && m.localPath) ??
+        null;
+      const modelPath =
+        selectedModel?.localPath ??
+        "~/.local/share/com.pais.handy/models/parakeet-ultra-Q8_0.gguf";
+      mockLoadedBackend = backend;
+      mockLoadedModelPath = modelPath;
+      return {
+        installed: true,
+        version: "0.6.0",
+        runtimeDir: "~/.local/share/voice-harness/runtime",
+        loadedModelPath: modelPath,
+        loadedBackend: backend,
+        lastLoadMs: 380,
+        downloadUrl:
+          "https://github.com/handy-computer/transcribe.cpp/releases/download/v0.6.0/transcribe-native-0.6.0-linux-x86_64-cpu-vulkan.tar.gz",
+      };
+    },
     getNotionConfig: async () => structuredClone(mockNotionConfig),
     updateNotionConfig: async (input) => {
       mockNotionConfig = {
@@ -6443,21 +6577,21 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       return { sanitizedText: text, replacements };
     },
     checkForAppUpdate: async () => ({
-      currentVersion: "1.7.0",
-      latestVersion: "1.7.0",
+      currentVersion: "1.7.1",
+      latestVersion: "1.7.1",
       updateAvailable: false,
-      releaseName: "Voice Harness v1.7.0",
-      releaseUrl: "https://github.com/diononline-un/voice-harness/releases/tag/v1.7.0",
+      releaseName: "Voice Harness v1.7.1",
+      releaseUrl: "https://github.com/diononline-un/voice-harness/releases/tag/v1.7.1",
       releaseNotes:
-        "Hybrid Meeting Notes, live update & local LLM progress with one-click AppImage relaunch, Wayland clipboard-preserving dictation paste, and Local Self-Improving Skill Engine.",
+        "True CPU/Vulkan GPU switching, managed llama-server supervisor, PipeWire audio & Hybrid Notes hardening, and Harness Memory UI.",
       publishedAt: new Date().toISOString(),
       installChannel: "app_image",
-      assetName: "VoiceHarness_1.7.0_amd64.AppImage",
+      assetName: "VoiceHarness_1.7.1_amd64.AppImage",
       assetDownloadUrl:
-        "https://github.com/diononline-un/voice-harness/releases/download/v1.7.0/VoiceHarness_1.7.0_amd64.AppImage",
+        "https://github.com/diononline-un/voice-harness/releases/download/v1.7.1/VoiceHarness_1.7.1_amd64.AppImage",
       assetSizeBytes: 58_400_000,
       linuxUpdateCommand:
-        "chmod +x ~/.config/voice-harness/updates/VoiceHarness_1.7.0_amd64.AppImage && ~/.config/voice-harness/updates/VoiceHarness_1.7.0_amd64.AppImage",
+        "chmod +x ~/.config/voice-harness/updates/VoiceHarness_1.7.1_amd64.AppImage && ~/.config/voice-harness/updates/VoiceHarness_1.7.1_amd64.AppImage",
       checkedAt: new Date().toISOString(),
     }),
     downloadAppUpdateAsset: async (info, onProgress) => {

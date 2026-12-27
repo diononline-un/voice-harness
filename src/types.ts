@@ -810,6 +810,7 @@ export interface StartRecordingRequest {
   targetArea?: Area | null;
   targetSubArea?: string | null;
   lockRuleDestination?: boolean | null;
+  preparedCaptureId?: string | null;
 }
 
 export interface StoppedRecordingResult {

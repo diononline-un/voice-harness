@@ -13,6 +13,7 @@ use crate::error::{VhError, VhResult};
 #[serde(rename_all = "snake_case")]
 pub enum CloudSttProvider {
     GroqWhisper,
+    #[serde(rename = "openai_audio")]
     OpenAiAudio,
     Deepgram,
 }
@@ -353,5 +354,31 @@ pub fn recommend_for_hardware(profile: &HardwareProfile) -> HardwareTierRecommen
             CloudSttProvider::Deepgram,
         ],
         profile: profile.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cloud_stt_provider_serde_matches_as_str_and_roundtrips() {
+        for provider in CloudSttProvider::all() {
+            let serialized = serde_json::to_string(&provider).expect("serialize provider");
+            let expected = format!("\"{}\"", provider.as_str());
+            assert_eq!(serialized, expected);
+
+            let deserialized: CloudSttProvider =
+                serde_json::from_str(&serialized).expect("deserialize provider");
+            assert_eq!(deserialized, provider);
+            assert_eq!(
+                provider.as_str().parse::<CloudSttProvider>().unwrap(),
+                provider
+            );
+        }
+        assert_eq!(
+            serde_json::to_string(&CloudSttProvider::OpenAiAudio).unwrap(),
+            "\"openai_audio\""
+        );
     }
 }

@@ -78,6 +78,7 @@ impl VhService {
         migrate_calendar_sources_table(&conn)?;
         migrate_captures_hybrid_notes_columns(&conn)?;
         ensure_fts_triggers(&conn)?;
+        recover_orphaned_running_jobs(&conn)?;
 
         let mut service = Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -160,6 +161,7 @@ impl VhService {
                 "Capture '{capture_id}' not found"
             )));
         }
+        rebuild_capture_fts(&conn, capture_id)?;
         self.load_capture_detail_in_conn(&conn, capture_id, now)
     }
 
@@ -1851,4 +1853,97 @@ fn migrate_captures_hybrid_notes_columns(conn: &Connection) -> VhResult<()> {
         )?;
     }
     Ok(())
+}
+
+/// Resets jobs left stuck in `status = 'running'` by a prior crash/SIGKILL back to `'queued'`
+/// (when `attempts < 3`) or `'failed'` (when `attempts >= 3`).
+fn recover_orphaned_running_jobs(conn: &Connection) -> VhResult<()> {
+    let now_ts = Utc::now().to_rfc3339();
+    conn.execute(
+        "UPDATE jobs
+         SET status = CASE WHEN attempts < 3 THEN 'queued' ELSE 'failed' END,
+             error_message = CASE
+                 WHEN attempts >= 3 THEN 'Recovered after unexpected shutdown'
+                 ELSE error_message
+             END,
+             updated_at = ?1
+         WHERE status = 'running'",
+        params![now_ts],
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn open_recovers_orphaned_running_jobs_on_startup() {
+        let dir = TempDir::new().unwrap();
+        let db_path = dir.path().join("archive.db");
+        let cfg_dir = dir.path().join("config");
+        let now = Utc::now();
+        let ts = now.to_rfc3339();
+
+        {
+            let svc = VhService::open(&db_path, &cfg_dir).unwrap();
+            let ws = svc.create_workspace("Recovery WS", now).unwrap();
+            let conn = svc.lock_conn().unwrap();
+            conn.execute(
+                "INSERT INTO jobs (id, workspace_id, capture_id, job_kind, status, priority, payload_json, attempts, created_at, updated_at)
+                 VALUES ('job-retry', ?1, NULL, 'transcribe_capture', 'running', 10, '{}', 1, ?2, ?2)",
+                params![ws.id, ts],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO jobs (id, workspace_id, capture_id, job_kind, status, priority, payload_json, attempts, created_at, updated_at)
+                 VALUES ('job-exhausted', ?1, NULL, 'transcribe_capture', 'running', 10, '{}', 3, ?2, ?2)",
+                params![ws.id, ts],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO jobs (id, workspace_id, capture_id, job_kind, status, priority, payload_json, attempts, created_at, updated_at)
+                 VALUES ('job-done', ?1, NULL, 'transcribe_capture', 'succeeded', 10, '{}', 1, ?2, ?2)",
+                params![ws.id, ts],
+            )
+            .unwrap();
+        }
+
+        // Reopen service to simulate restart after unexpected shutdown
+        let reopened = VhService::open(&db_path, &cfg_dir).unwrap();
+        let conn = reopened.lock_conn().unwrap();
+
+        let (retry_status, retry_err): (String, Option<String>) = conn
+            .query_row(
+                "SELECT status, error_message FROM jobs WHERE id = 'job-retry'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(retry_status, "queued");
+        assert_eq!(retry_err, None);
+
+        let (exhausted_status, exhausted_err): (String, Option<String>) = conn
+            .query_row(
+                "SELECT status, error_message FROM jobs WHERE id = 'job-exhausted'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(exhausted_status, "failed");
+        assert_eq!(
+            exhausted_err.as_deref(),
+            Some("Recovered after unexpected shutdown")
+        );
+
+        let done_status: String = conn
+            .query_row(
+                "SELECT status FROM jobs WHERE id = 'job-done'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(done_status, "succeeded");
+    }
 }

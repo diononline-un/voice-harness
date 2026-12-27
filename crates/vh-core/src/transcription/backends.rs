@@ -1191,7 +1191,7 @@ impl CloudSttBackend {
         append_multipart_field(&mut body, &boundary, "timestamp_granularities[]", "word");
         append_multipart_field(&mut body, &boundary, "timestamp_granularities[]", "segment");
 
-        if let Some(lang) = language_hint.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(lang) = normalize_cloud_language_hint(language_hint) {
             append_multipart_field(&mut body, &boundary, "language", lang);
         }
         if !vocabulary_hints.is_empty() {
@@ -1299,7 +1299,7 @@ impl CloudSttBackend {
             ("utterances", "true".into()),
             ("diarize", if diarize { "true" } else { "false" }.into()),
         ];
-        if let Some(lang) = language_hint.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(lang) = normalize_cloud_language_hint(language_hint) {
             query_pairs.push(("language", lang.to_string()));
         }
         for kw in vocabulary_hints {
@@ -1409,6 +1409,12 @@ impl TranscriptionBackend for CloudSttBackend {
     }
 }
 
+fn normalize_cloud_language_hint(language_hint: Option<&str>) -> Option<&str> {
+    language_hint
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"))
+}
+
 fn append_multipart_field(buf: &mut Vec<u8>, boundary: &str, name: &str, value: &str) {
     buf.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
     buf.extend_from_slice(
@@ -1507,4 +1513,21 @@ struct DeepgramUtterance {
     end: f64,
     #[serde(default)]
     speaker: Option<usize>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cloud_language_hint_filters_empty_and_auto_case_insensitively() {
+        assert_eq!(normalize_cloud_language_hint(None), None);
+        assert_eq!(normalize_cloud_language_hint(Some("")), None);
+        assert_eq!(normalize_cloud_language_hint(Some("   ")), None);
+        assert_eq!(normalize_cloud_language_hint(Some("auto")), None);
+        assert_eq!(normalize_cloud_language_hint(Some(" AUTO ")), None);
+        assert_eq!(normalize_cloud_language_hint(Some("Auto")), None);
+        assert_eq!(normalize_cloud_language_hint(Some(" en ")), Some("en"));
+        assert_eq!(normalize_cloud_language_hint(Some("de")), Some("de"));
+    }
 }

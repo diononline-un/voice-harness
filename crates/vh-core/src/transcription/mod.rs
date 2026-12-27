@@ -52,7 +52,7 @@ pub use catalog::{
 };
 pub use native_ffi::{
     discover_native_runtime_dir, ensure_native_runtime_installed, get_native_runtime_status,
-    warm_native_asr_model, NativeRuntimeStatus,
+    unload_warm_native_sessions, warm_native_asr_model, NativeRuntimeStatus,
 };
 pub use dsp::{
     align_app_words_to_diarizer_turns, coalesce_single_prose_blocks, coalesce_you_words_into_blocks,
@@ -459,9 +459,7 @@ impl VhService {
             return Ok(get_native_runtime_status(Some(&data_root)));
         };
         let model_path = PathBuf::from(found.local_path.as_ref().unwrap());
-        let hw = self.probe_hardware_tier()?;
-        // Use Vulkan automatically when available unless user explicitly forced CPU.
-        let prefer_cpu = sel.compute_target.prefer_cpu_only() && !hw.profile.has_vulkan;
+        let prefer_cpu = resolve_warmup_prefer_cpu(&sel);
         tokio::task::spawn_blocking(move || {
             warm_native_asr_model(&runtime_dir, &model_path, prefer_cpu)
         })
@@ -694,10 +692,21 @@ impl VhService {
             )));
         }
         let mut settings = load_persisted_transcription_settings(&conn)?;
+        let prev = settings
+            .workspace_defaults
+            .get(workspace_id)
+            .cloned()
+            .unwrap_or_default();
+        let native_target_changed = prev.compute_target != selection.compute_target
+            || prev.local_model_id != selection.local_model_id;
         settings
             .workspace_defaults
             .insert(workspace_id.to_string(), selection.clone());
         save_persisted_transcription_settings(&conn, &settings)?;
+        drop(conn);
+        if native_target_changed {
+            native_ffi::unload_warm_native_sessions();
+        }
         Ok(selection)
     }
 
@@ -1006,56 +1015,89 @@ impl VhService {
 
         let _concurrency_guard = ActiveJobConcurrencyGuard::enter(&self.transcription_runtime);
 
-        // Claim the next queued job atomically in SQLite
+        // Claim the next valid queued job atomically in SQLite, marking any poison-pill
+        // head jobs (deleted capture or corrupt payload_json) as failed so the queue never wedges.
         let claimed: Option<(String, String, String, CaptureKind, StoredJobPayload)> = {
             let mut conn = self.lock_conn()?;
             let tx = conn.transaction()?;
-
-            let next_row: Option<(String, Option<String>, Option<String>, String)> = tx
-                .query_row(
-                    "SELECT id, workspace_id, capture_id, payload_json
-                     FROM jobs
-                     WHERE job_kind IN (?1, 'transcribe_capture') AND status = 'queued'
-                     ORDER BY priority DESC, created_at ASC, rowid ASC
-                     LIMIT 1",
-                    params![TRANSCRIPTION_JOB_KIND],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-                )
-                .optional()?;
-
-            let Some((job_id, ws_opt, cap_opt, payload_json)) = next_row else {
-                return Ok(JobProcessOutcome::EmptyQueue);
-            };
-
-            let capture_id = cap_opt.unwrap_or_default();
-            let (workspace_id, kind_str): (String, String) = tx
-                .query_row(
-                    "SELECT workspace_id, capture_kind FROM captures WHERE id = ?1",
-                    params![capture_id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()?
-                .ok_or_else(|| {
-                    VhError::NotFound(format!(
-                        "Capture '{capture_id}' referenced by job '{job_id}' not found"
-                    ))
-                })?;
-
-            let ws_id = ws_opt.unwrap_or(workspace_id);
-            let capture_kind = kind_str
-                .parse::<CaptureKind>()
-                .unwrap_or(CaptureKind::CaptureSingle);
-            let payload: StoredJobPayload = serde_json::from_str(&payload_json)?;
-
             let ts = now.to_rfc3339();
-            tx.execute(
-                "UPDATE jobs
-                 SET status = 'running', attempts = attempts + 1, updated_at = ?1, error_message = NULL
-                 WHERE id = ?2",
-                params![ts, job_id],
-            )?;
+            let mut claimed_job = None;
+
+            loop {
+                let next_row: Option<(String, Option<String>, Option<String>, String)> = tx
+                    .query_row(
+                        "SELECT id, workspace_id, capture_id, payload_json
+                         FROM jobs
+                         WHERE job_kind IN (?1, 'transcribe_capture') AND status = 'queued'
+                         ORDER BY priority DESC, created_at ASC, rowid ASC
+                         LIMIT 1",
+                        params![TRANSCRIPTION_JOB_KIND],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    )
+                    .optional()?;
+
+                let Some((job_id, ws_opt, cap_opt, payload_json)) = next_row else {
+                    break;
+                };
+
+                let capture_id = cap_opt.unwrap_or_default();
+                let capture_row: Option<(String, String)> = if capture_id.is_empty() {
+                    None
+                } else {
+                    tx.query_row(
+                        "SELECT workspace_id, capture_kind FROM captures WHERE id = ?1",
+                        params![capture_id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?
+                };
+
+                let Some((workspace_id, kind_str)) = capture_row else {
+                    let msg = format!(
+                        "Capture '{capture_id}' referenced by job '{job_id}' not found"
+                    );
+                    tx.execute(
+                        "UPDATE jobs
+                         SET status = 'failed', attempts = attempts + 1, error_message = ?1, updated_at = ?2
+                         WHERE id = ?3",
+                        params![msg, ts, job_id],
+                    )?;
+                    continue;
+                };
+
+                let payload: StoredJobPayload = match serde_json::from_str(&payload_json) {
+                    Ok(p) => p,
+                    Err(err) => {
+                        let msg = format!(
+                            "Invalid payload_json for transcription job '{job_id}': {err}"
+                        );
+                        tx.execute(
+                            "UPDATE jobs
+                             SET status = 'failed', attempts = attempts + 1, error_message = ?1, updated_at = ?2
+                             WHERE id = ?3",
+                            params![msg, ts, job_id],
+                        )?;
+                        continue;
+                    }
+                };
+
+                let ws_id = ws_opt.unwrap_or(workspace_id);
+                let capture_kind = kind_str
+                    .parse::<CaptureKind>()
+                    .unwrap_or(CaptureKind::CaptureSingle);
+
+                tx.execute(
+                    "UPDATE jobs
+                     SET status = 'running', attempts = attempts + 1, updated_at = ?1, error_message = NULL
+                     WHERE id = ?2",
+                    params![ts, job_id],
+                )?;
+                claimed_job = Some((job_id, ws_id, capture_id, capture_kind, payload));
+                break;
+            }
+
             tx.commit()?;
-            Some((job_id, ws_id, capture_id, capture_kind, payload))
+            claimed_job
         };
 
         let Some((job_id, workspace_id, capture_id, capture_kind, payload)) = claimed else {
@@ -1109,16 +1151,10 @@ impl VhService {
         };
 
         // Persist speakers, transcript_blocks (`words_json`), FTS5 index, job status, and telemetry
-        let rtf_prefix = match effective_selection.backend_mode {
-            TranscriptionBackendMode::LocalGguf => {
-                if prefer_cpu_only {
-                    "CPU"
-                } else {
-                    "Vulkan"
-                }
-            }
-            TranscriptionBackendMode::CloudStt => "Cloud",
-        };
+        let rtf_prefix = telemetry_rtf_prefix(
+            effective_selection.backend_mode,
+            &rich.output.model_label,
+        );
         let cpu_rtf_label = format!(
             "{rtf_prefix} {:.1}x RTF · {} MiB",
             rich.output.rtf_x, rich.output.peak_rss_mib
@@ -1451,4 +1487,312 @@ fn merge_vocab_hints_preferring_canonical(
     }
     out.truncate(64);
     out
+}
+
+fn resolve_warmup_prefer_cpu(selection: &TranscriptionTargetSelection) -> bool {
+    selection.compute_target.prefer_cpu_only()
+}
+
+fn telemetry_rtf_prefix(
+    backend_mode: TranscriptionBackendMode,
+    model_label: &str,
+) -> &'static str {
+    match backend_mode {
+        TranscriptionBackendMode::LocalGguf => {
+            if model_label.to_ascii_lowercase().contains("vulkan") {
+                "Vulkan"
+            } else {
+                "CPU"
+            }
+        }
+        TranscriptionBackendMode::CloudStt => "Cloud",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use chrono::TimeZone;
+    use std::sync::Mutex;
+    use tempfile::TempDir;
+
+    use crate::models::{Area, MediaStorageKind, MediaType, NewBlockInput, NewCaptureInput};
+    use crate::traits::TranscriptionOutput;
+
+    struct RecordingMockBackend {
+        seen_prefer_cpu: Mutex<Vec<bool>>,
+        returned_model_label: String,
+    }
+
+    #[async_trait]
+    impl TranscriptionBackend for RecordingMockBackend {
+        fn backend_id(&self) -> &str {
+            "mock_local_backend"
+        }
+
+        async fn transcribe(&self, request: TranscriptionRequest) -> VhResult<TranscriptionOutput> {
+            self.seen_prefer_cpu
+                .lock()
+                .unwrap()
+                .push(request.prefer_cpu_only);
+            Ok(TranscriptionOutput {
+                model_label: self.returned_model_label.clone(),
+                rtf_x: 24.5,
+                peak_rss_mib: 512,
+                speakers: vec![],
+                blocks: vec![NewBlockInput {
+                    start_ms: 0,
+                    end_ms: 1_000,
+                    speaker_slot_id: None,
+                    text: "Mock transcript line".into(),
+                }],
+            })
+        }
+    }
+
+    fn open_test_service() -> (TempDir, VhService) {
+        let tmp = TempDir::new().unwrap();
+        let svc = VhService::open(tmp.path().join("vh.db"), tmp.path().join("cfg")).unwrap();
+        (tmp, svc)
+    }
+
+    fn make_single_capture(svc: &VhService, workspace_id: &str, title: &str, now: DateTime<Utc>) -> CaptureDetail {
+        svc.create_capture(
+            NewCaptureInput {
+                workspace_id: workspace_id.to_string(),
+                title: title.to_string(),
+                capture_kind: CaptureKind::CaptureSingle,
+                area: Some(Area::Recordings),
+                sub_area: None,
+                folder: None,
+                pinned: false,
+                media_type: MediaType::Audio,
+                media_storage_kind: MediaStorageKind::Managed,
+                media_path: None,
+                source_label: "Test Mic".into(),
+                asr_model: "parakeet-ultra-Q8_0".into(),
+                duration_ms: 2_000,
+                waveform_peaks_20hz: vec![20, 40],
+                tags: vec![],
+                speakers: vec![],
+                blocks: vec![],
+                suggested_destination: None,
+                recorded_at: None,
+            },
+            now,
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn warmup_and_selection_honor_explicit_cpu_only_even_on_vulkan_hardware() {
+        let (_tmp, svc) = open_test_service();
+        let now = Utc.with_ymd_and_hms(2026, 4, 10, 9, 0, 0).unwrap();
+        let ws = svc.create_workspace("CPU Only Test", now).unwrap();
+
+        svc.set_hardware_profile_override(Some(HardwareProfile {
+            cpu_model: "Test AVX-512 CPU".into(),
+            logical_cores: 16,
+            available_ram_mib: 32_768,
+            total_ram_mib: 65_536,
+            has_avx2: true,
+            has_avx512: true,
+            has_vulkan: true,
+            vulkan_device_name: Some("AMD Radeon (Vulkan)".into()),
+        }))
+        .unwrap();
+
+        let cpu_sel = TranscriptionTargetSelection {
+            compute_target: LocalComputeTarget::CpuOnly,
+            ..TranscriptionTargetSelection::default()
+        };
+        let vulkan_sel = TranscriptionTargetSelection {
+            compute_target: LocalComputeTarget::Vulkan,
+            ..TranscriptionTargetSelection::default()
+        };
+
+        assert!(resolve_warmup_prefer_cpu(&cpu_sel));
+        assert!(!resolve_warmup_prefer_cpu(&vulkan_sel));
+
+        svc.set_workspace_transcription_selection(&ws.id, cpu_sel)
+            .unwrap();
+        let cap = make_single_capture(&svc, &ws.id, "CPU Forced Note", now);
+
+        let backend = Arc::new(RecordingMockBackend {
+            seen_prefer_cpu: Mutex::new(Vec::new()),
+            returned_model_label: "parakeet-ultra-Q8_0 · Q8_0 (CPU)".into(),
+        });
+        svc.set_custom_transcription_backend(Some(backend.clone()))
+            .unwrap();
+
+        svc.enqueue_transcription_job(
+            EnqueueTranscriptionInput {
+                capture_id: cap.id.clone(),
+                ..Default::default()
+            },
+            now,
+        )
+        .unwrap();
+
+        let outcome = svc.process_next_transcription_job(now).await.unwrap();
+        assert!(matches!(outcome, JobProcessOutcome::Processed { .. }));
+        assert_eq!(*backend.seen_prefer_cpu.lock().unwrap(), vec![true]);
+    }
+
+    #[tokio::test]
+    async fn poison_pill_missing_capture_and_corrupt_payload_fail_cleanly_without_wedging_queue() {
+        let (_tmp, svc) = open_test_service();
+        let now = Utc.with_ymd_and_hms(2026, 4, 10, 10, 0, 0).unwrap();
+        let ws = svc.create_workspace("Queue Hygiene", now).unwrap();
+
+        let corrupt_cap = make_single_capture(&svc, &ws.id, "Corrupt Payload Capture", now);
+        let valid_cap = make_single_capture(&svc, &ws.id, "Valid Capture", now);
+
+        let t0 = (now - chrono::Duration::seconds(20)).to_rfc3339();
+        let t1 = (now - chrono::Duration::seconds(10)).to_rfc3339();
+
+        // Insert two poison-pill jobs ahead of the valid capture job:
+        // 1) missing capture (capture_id IS NULL)
+        // 2) corrupt payload_json that fails StoredJobPayload deserialization
+        {
+            let conn = svc.lock_conn().unwrap();
+            conn.execute(
+                "INSERT INTO jobs
+                    (id, workspace_id, capture_id, job_kind, status, priority, payload_json, attempts, created_at, updated_at)
+                 VALUES ('job-poison-missing', ?1, NULL, ?2, 'queued', 100, '{}', 0, ?3, ?3)",
+                params![ws.id, TRANSCRIPTION_JOB_KIND, t0],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO jobs
+                    (id, workspace_id, capture_id, job_kind, status, priority, payload_json, attempts, created_at, updated_at)
+                 VALUES ('job-poison-corrupt', ?1, ?2, ?3, 'queued', 50, '{not-json', 0, ?4, ?4)",
+                params![ws.id, corrupt_cap.id, TRANSCRIPTION_JOB_KIND, t1],
+            )
+            .unwrap();
+        }
+
+        let valid_job = svc
+            .enqueue_transcription_job(
+                EnqueueTranscriptionInput {
+                    capture_id: valid_cap.id.clone(),
+                    priority: 0,
+                    ..Default::default()
+                },
+                now,
+            )
+            .unwrap();
+
+        let outcome = svc.process_next_transcription_job(now).await.unwrap();
+        let JobProcessOutcome::Processed { job, capture, .. } = outcome else {
+            panic!("Expected valid queued job to run after skipping poison pills");
+        };
+        assert_eq!(job.id, valid_job.id);
+        assert_eq!(job.status, TranscriptionJobStatus::Succeeded);
+        assert_eq!(capture.id, valid_cap.id);
+
+        let all_jobs = svc.list_transcription_jobs(Some(&ws.id)).unwrap();
+        let missing = all_jobs
+            .iter()
+            .find(|j| j.id == "job-poison-missing")
+            .expect("missing-capture poison job present");
+        assert_eq!(missing.status, TranscriptionJobStatus::Failed);
+        assert!(missing
+            .error_message
+            .as_deref()
+            .unwrap_or("")
+            .contains("not found"));
+
+        let corrupt = all_jobs
+            .iter()
+            .find(|j| j.id == "job-poison-corrupt")
+            .expect("corrupt-payload poison job present");
+        assert_eq!(corrupt.status, TranscriptionJobStatus::Failed);
+        assert!(corrupt
+            .error_message
+            .as_deref()
+            .unwrap_or("")
+            .contains("Invalid payload_json"));
+
+        // A lone poison-pill job is also marked failed and drains cleanly to EmptyQueue.
+        {
+            let conn = svc.lock_conn().unwrap();
+            conn.execute(
+                "INSERT INTO jobs
+                    (id, workspace_id, capture_id, job_kind, status, priority, payload_json, attempts, created_at, updated_at)
+                 VALUES ('job-poison-lone', ?1, NULL, ?2, 'queued', 0, '{}', 0, ?3, ?3)",
+                params![ws.id, TRANSCRIPTION_JOB_KIND, now.to_rfc3339()],
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            svc.process_next_transcription_job(now).await.unwrap(),
+            JobProcessOutcome::EmptyQueue
+        );
+        let lone = svc
+            .list_transcription_jobs(Some(&ws.id))
+            .unwrap()
+            .into_iter()
+            .find(|j| j.id == "job-poison-lone")
+            .expect("lone poison job present");
+        assert_eq!(lone.status, TranscriptionJobStatus::Failed);
+    }
+
+    #[tokio::test]
+    async fn telemetry_rtf_prefix_uses_executed_backend_label_on_vulkan_fallback() {
+        assert_eq!(
+            telemetry_rtf_prefix(
+                TranscriptionBackendMode::LocalGguf,
+                "parakeet-ultra-Q8_0 · Q8_0 (Vulkan0)"
+            ),
+            "Vulkan"
+        );
+        assert_eq!(
+            telemetry_rtf_prefix(
+                TranscriptionBackendMode::LocalGguf,
+                "parakeet-ultra-Q8_0 · Q8_0 (CPU)"
+            ),
+            "CPU"
+        );
+        assert_eq!(
+            telemetry_rtf_prefix(TranscriptionBackendMode::CloudStt, "Groq Whisper · whisper"),
+            "Cloud"
+        );
+
+        let (_tmp, svc) = open_test_service();
+        let now = Utc.with_ymd_and_hms(2026, 4, 10, 11, 0, 0).unwrap();
+        let ws = svc.create_workspace("Telemetry Fallback", now).unwrap();
+
+        svc.set_workspace_transcription_selection(
+            &ws.id,
+            TranscriptionTargetSelection {
+                compute_target: LocalComputeTarget::Vulkan,
+                ..TranscriptionTargetSelection::default()
+            },
+        )
+        .unwrap();
+
+        let cap = make_single_capture(&svc, &ws.id, "Vulkan Fallback Note", now);
+        svc.set_custom_transcription_backend(Some(Arc::new(RecordingMockBackend {
+            seen_prefer_cpu: Mutex::new(Vec::new()),
+            returned_model_label: "parakeet-ultra-Q8_0 · Q8_0 (CPU)".into(),
+        })))
+        .unwrap();
+
+        svc.enqueue_transcription_job(
+            EnqueueTranscriptionInput {
+                capture_id: cap.id,
+                ..Default::default()
+            },
+            now,
+        )
+        .unwrap();
+
+        let outcome = svc.process_next_transcription_job(now).await.unwrap();
+        let JobProcessOutcome::Processed { telemetry, .. } = outcome else {
+            panic!("Expected Processed outcome");
+        };
+        assert_eq!(telemetry.cpu_rtf_label, "CPU 24.5x RTF · 512 MiB");
+    }
 }

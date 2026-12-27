@@ -2214,6 +2214,11 @@ export function SettingsModal({
                         <p className="vh-muted-copy">
                           {waylandKeybindSnippets.signalNote}
                         </p>
+                        <p className="vh-muted-copy">
+                          CLI flags: <code>--toggle-dictate</code> to start or stop dictation,{" "}
+                          <code>--cancel</code> to discard an active capture, and{" "}
+                          <code>--start-hidden</code> to launch in the background system tray.
+                        </p>
                         {(
                           [
                             ["Hyprland", waylandKeybindSnippets.hyprland],
@@ -2270,6 +2275,34 @@ export function SettingsModal({
                         next
                           ? "Auto-detect meeting audio enabled."
                           : "Auto-detect meeting audio paused."
+                      )
+                    }
+                  />
+                </div>
+
+                <div className="vh-setting-row">
+                  <div className="vh-setting-copy">
+                    <h3 className="vh-setting-heading">
+                      Auto-wrap meetings on Stop
+                    </h3>
+                    <p className="vh-muted-copy">
+                      Automatically polish and extract commitments in one pass after a meeting stops.
+                    </p>
+                  </div>
+                  <GlassSwitch
+                    checked={capturePrefs.autoWrapMeetings ?? true}
+                    label="Auto-wrap meetings on Stop"
+                    onChange={(next) =>
+                      void runAction(
+                        "pref-auto-wrap-meetings",
+                        () =>
+                          onUpdateCapturePrefs({
+                            ...capturePrefs,
+                            autoWrapMeetings: next,
+                          }),
+                        next
+                          ? "Auto-wrap meetings on Stop enabled."
+                          : "Auto-wrap meetings on Stop disabled."
                       )
                     }
                   />
@@ -2591,7 +2624,7 @@ export function SettingsModal({
                     <div className="vh-setting-copy">
                       <h3 className="vh-setting-heading">App Updates</h3>
                       <p className="vh-muted-copy">
-                        <strong className="num">v{localUpdateInfo?.currentVersion ?? "1.7.1"}</strong>
+                        <strong className="num">v{localUpdateInfo?.currentVersion ?? "1.8.0"}</strong>
                         {localUpdateInfo
                           ? ` · ${localUpdateInfo.installChannel} · Latest v${localUpdateInfo.latestVersion}`
                           : " · GitHub Releases"}

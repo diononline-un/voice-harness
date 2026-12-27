@@ -17,8 +17,11 @@ tauri-build = { version = "2", features = [] }
 chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
 vh-core.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
 
 [features]
 # Embeds `../dist` into the standalone binary instead of loading `devUrl`.

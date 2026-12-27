@@ -986,6 +986,10 @@ pub struct RecordingSessionStatus {
     pub elapsed_ms: i64,
     pub mic_level: f32,
     pub app_level: f32,
+    #[serde(default)]
+    pub mic_silent_secs: u32,
+    #[serde(default)]
+    pub app_silent_secs: u32,
     pub capture_kind: CaptureKind,
     pub selected_streams: Vec<DetectedAudioStream>,
     pub target_area: Area,
@@ -1003,6 +1007,8 @@ impl Default for RecordingSessionStatus {
             elapsed_ms: 0,
             mic_level: 0.0,
             app_level: 0.0,
+            mic_silent_secs: 0,
+            app_silent_secs: 0,
             capture_kind: CaptureKind::CaptureSingle,
             selected_streams: Vec::new(),
             target_area: Area::Unsorted,
@@ -1016,6 +1022,10 @@ fn default_paste_shortcut_style() -> String {
     "ctrl_v".to_string()
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CaptureWorkbenchPrefs {
@@ -1027,6 +1037,8 @@ pub struct CaptureWorkbenchPrefs {
     pub auto_paste_dictation: bool,
     #[serde(default = "default_paste_shortcut_style", alias = "pasteShortcutMode")]
     pub paste_shortcut_style: String,
+    #[serde(default = "default_true")]
+    pub auto_wrap_meetings: bool,
 }
 
 impl Default for CaptureWorkbenchPrefs {
@@ -1038,6 +1050,7 @@ impl Default for CaptureWorkbenchPrefs {
             preferred_mic_device_id: None,
             auto_paste_dictation: false,
             paste_shortcut_style: default_paste_shortcut_style(),
+            auto_wrap_meetings: true,
         }
     }
 }
@@ -1082,6 +1095,8 @@ struct ActiveRecordingSession {
     accumulated_ms: i64,
     last_resumed_at: Instant,
     started_at_iso: String,
+    last_mic_signal_ms: AtomicU64,
+    last_app_signal_ms: AtomicU64,
 }
 
 #[derive(Default)]
@@ -1257,6 +1272,8 @@ fn split_stereo_opus_to_dual_16k_scratch(
     Ok(Some((mic_wav, app_wav, dual_peaks)))
 }
 
+const SILENCE_SIGNAL_THRESHOLD: f32 = 0.012;
+
 fn build_status_snapshot(
     sess: &ActiveRecordingSession,
     capture_source: &dyn AudioCaptureSource,
@@ -1272,19 +1289,48 @@ fn build_status_snapshot(
     } else {
         capture_source.read_live_levels(&sess.session_id)
     };
+    let state = if sess.paused {
+        RecordingLifecycleState::Paused
+    } else {
+        RecordingLifecycleState::Recording
+    };
+    let (mic_silent_secs, app_silent_secs) = if state == RecordingLifecycleState::Recording {
+        let elapsed_u64 = elapsed_ms.max(0) as u64;
+        let mic_silent = if mic_level >= SILENCE_SIGNAL_THRESHOLD {
+            sess.last_mic_signal_ms
+                .store(elapsed_u64, Ordering::Relaxed);
+            0
+        } else {
+            let last = sess.last_mic_signal_ms.load(Ordering::Relaxed);
+            (elapsed_u64.saturating_sub(last) / 1_000) as u32
+        };
+        let app_silent = if sess.capture_kind == CaptureKind::CaptureMeeting {
+            if app_level >= SILENCE_SIGNAL_THRESHOLD {
+                sess.last_app_signal_ms
+                    .store(elapsed_u64, Ordering::Relaxed);
+                0
+            } else {
+                let last = sess.last_app_signal_ms.load(Ordering::Relaxed);
+                (elapsed_u64.saturating_sub(last) / 1_000) as u32
+            }
+        } else {
+            0
+        };
+        (mic_silent, app_silent)
+    } else {
+        (0, 0)
+    };
 
     RecordingSessionStatus {
-        state: if sess.paused {
-            RecordingLifecycleState::Paused
-        } else {
-            RecordingLifecycleState::Recording
-        },
+        state,
         session_id: Some(sess.session_id.clone()),
         workspace_id: Some(sess.workspace_id.clone()),
         title: sess.title.clone(),
         elapsed_ms,
         mic_level,
         app_level,
+        mic_silent_secs,
+        app_silent_secs,
         capture_kind: sess.capture_kind,
         selected_streams: sess.selected_streams.clone(),
         target_area: sess.target_area,
@@ -1456,6 +1502,8 @@ impl VhService {
             accumulated_ms: 0,
             last_resumed_at: Instant::now(),
             started_at_iso: now.to_rfc3339(),
+            last_mic_signal_ms: AtomicU64::new(0),
+            last_app_signal_ms: AtomicU64::new(0),
         };
 
         let snapshot = build_status_snapshot(&active_sess, self.capture_source().as_ref());
@@ -1884,10 +1932,149 @@ mod prefs_tests {
         assert!(parsed.copy_dictation_to_clipboard);
         assert!(!parsed.auto_paste_dictation);
         assert_eq!(parsed.paste_shortcut_style, "ctrl_v");
+        assert!(parsed.auto_wrap_meetings);
+
+        let explicit_off: CaptureWorkbenchPrefs =
+            serde_json::from_str(r#"{"autoWrapMeetings":false}"#).unwrap();
+        assert!(!explicit_off.auto_wrap_meetings);
 
         let defaults = CaptureWorkbenchPrefs::default();
         assert!(!defaults.auto_paste_dictation);
         assert_eq!(defaults.paste_shortcut_style, "ctrl_v");
+        assert!(defaults.auto_wrap_meetings);
+    }
+
+    struct StubLevelCaptureSource {
+        levels: Mutex<(f32, f32)>,
+    }
+
+    impl StubLevelCaptureSource {
+        fn new(mic: f32, app: f32) -> Self {
+            Self {
+                levels: Mutex::new((mic, app)),
+            }
+        }
+
+        fn set_levels(&self, mic: f32, app: f32) {
+            *self.levels.lock().unwrap() = (mic, app);
+        }
+    }
+
+    #[async_trait]
+    impl AudioCaptureSource for StubLevelCaptureSource {
+        async fn list_streams(&self) -> VhResult<Vec<DetectedAudioStream>> {
+            Ok(Vec::new())
+        }
+
+        async fn start_session(&self, _config: CaptureSessionConfig) -> VhResult<()> {
+            Ok(())
+        }
+
+        async fn pause_session(&self, _session_id: &str) -> VhResult<()> {
+            Ok(())
+        }
+
+        async fn resume_session(&self, _session_id: &str) -> VhResult<()> {
+            Ok(())
+        }
+
+        async fn stop_session(&self, session_id: &str) -> VhResult<CaptureSessionArtifacts> {
+            Ok(CaptureSessionArtifacts {
+                session_id: session_id.to_string(),
+                primary_media_path: PathBuf::new(),
+                app_track_path: None,
+                duration_ms: 0,
+                waveform_peaks_20hz: Vec::new(),
+            })
+        }
+
+        fn read_live_levels(&self, _session_id: &str) -> (f32, f32) {
+            *self.levels.lock().unwrap()
+        }
+    }
+
+    fn make_active_session(capture_kind: CaptureKind) -> ActiveRecordingSession {
+        ActiveRecordingSession {
+            session_id: "rec-silence-test".into(),
+            workspace_id: "ws-test".into(),
+            title: Some("Silence Meter Test".into()),
+            capture_kind,
+            selected_streams: Vec::new(),
+            target_area: Area::Meetings,
+            target_sub_area: None,
+            matched_rule: None,
+            prepared_capture_id: None,
+            paused: false,
+            accumulated_ms: 0,
+            last_resumed_at: Instant::now(),
+            started_at_iso: "2026-01-01T00:00:00Z".into(),
+            last_mic_signal_ms: AtomicU64::new(0),
+            last_app_signal_ms: AtomicU64::new(0),
+        }
+    }
+
+    #[test]
+    fn status_snapshot_tracks_mic_and_app_silence_meters() {
+        let source = StubLevelCaptureSource::new(0.0, 0.0);
+        let mut meeting = make_active_session(CaptureKind::CaptureMeeting);
+
+        meeting.accumulated_ms = 5_200;
+        meeting.last_resumed_at = Instant::now();
+        let snap = build_status_snapshot(&meeting, &source);
+        assert_eq!(snap.mic_silent_secs, 5);
+        assert_eq!(snap.app_silent_secs, 5);
+
+        // Below-threshold level does not reset silence counters
+        source.set_levels(0.011, 0.011);
+        meeting.accumulated_ms = 6_200;
+        meeting.last_resumed_at = Instant::now();
+        let snap = build_status_snapshot(&meeting, &source);
+        assert_eq!(snap.mic_silent_secs, 6);
+        assert_eq!(snap.app_silent_secs, 6);
+
+        // Mic signal at threshold resets mic_silent_secs while app remains silent
+        source.set_levels(0.012, 0.0);
+        meeting.accumulated_ms = 7_200;
+        meeting.last_resumed_at = Instant::now();
+        let snap = build_status_snapshot(&meeting, &source);
+        assert_eq!(snap.mic_silent_secs, 0);
+        assert_eq!(snap.app_silent_secs, 7);
+
+        // Mic returns to silence while app signal arrives
+        source.set_levels(0.0, 0.05);
+        meeting.accumulated_ms = 10_500;
+        meeting.last_resumed_at = Instant::now();
+        let snap = build_status_snapshot(&meeting, &source);
+        assert_eq!(snap.mic_silent_secs, 3);
+        assert_eq!(snap.app_silent_secs, 0);
+
+        // Paused session reports 0 silence on both tracks
+        meeting.paused = true;
+        meeting.accumulated_ms = 20_500;
+        let snap = build_status_snapshot(&meeting, &source);
+        assert_eq!(snap.state, RecordingLifecycleState::Paused);
+        assert_eq!(snap.mic_silent_secs, 0);
+        assert_eq!(snap.app_silent_secs, 0);
+
+        // CaptureSingle tracks mic_silent_secs and keeps app_silent_secs == 0
+        source.set_levels(0.0, 0.0);
+        let mut single = make_active_session(CaptureKind::CaptureSingle);
+        single.accumulated_ms = 8_200;
+        single.last_resumed_at = Instant::now();
+        let snap = build_status_snapshot(&single, &source);
+        assert_eq!(snap.mic_silent_secs, 8);
+        assert_eq!(snap.app_silent_secs, 0);
+
+        source.set_levels(0.08, 0.0);
+        single.accumulated_ms = 9_200;
+        single.last_resumed_at = Instant::now();
+        let snap = build_status_snapshot(&single, &source);
+        assert_eq!(snap.mic_silent_secs, 0);
+        assert_eq!(snap.app_silent_secs, 0);
+
+        let idle = RecordingSessionStatus::default();
+        assert_eq!(idle.mic_silent_secs, 0);
+        assert_eq!(idle.app_silent_secs, 0);
     }
 
     struct InspectingCaptureSource {

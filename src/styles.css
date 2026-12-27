@@ -5764,5 +5764,198 @@ textarea {
   color: var(--ink-primary);
 }
 
+/* ============================================================================
+ * v1.8 — Live Dual-Audio Meters, Pre-Call Strip, Retro Calendar Chip,
+ * Editable CRM Hub, 6s Undo Toast & Compact Project Selector
+ * ============================================================================ */
+
+.vh-live-banner {
+  flex-wrap: wrap;
+}
+
+.vh-live-meters {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.vh-meter-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.75rem;
+  color: var(--ink-secondary);
+}
+
+.vh-meter-label {
+  font-weight: 500;
+  color: var(--ink-muted);
+}
+
+.vh-meter-track {
+  width: 52px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+
+.vh-meter-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent-fill);
+  transition: width 100ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.vh-meter-fill.is-sys {
+  background: var(--ok-text);
+}
+
+.vh-silence-warn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-1);
+  color: var(--warn-text);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.vh-quick-mic-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  position: relative;
+}
+
+.vh-precall-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-1);
+}
+
+.vh-precall-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-primary);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.vh-precall-toggle:hover {
+  color: var(--accent-text);
+}
+
+.vh-precall-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.vh-retro-cal-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px 2px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-1);
+  color: var(--ink-primary);
+  font-size: 0.75rem;
+}
+
+.vh-retro-cal-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-primary);
+  font-size: 0.75rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.vh-retro-cal-link-btn:hover {
+  color: var(--accent-text);
+}
+
+.vh-hub-edit-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+}
+
+.vh-toast {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.vh-toast-undo-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 24px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-fill);
+  background: var(--accent-fill);
+  color: var(--accent-on-fill);
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.vh-toast-undo-btn:hover {
+  opacity: 0.9;
+}
+
+.vh-sidebar-quick-add {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+}
+
+.vh-note-project-select {
+  min-width: 120px;
+  max-width: 200px;
+}
+
+.vh-note-project-select .vh-glass-select-trigger {
+  min-height: 28px;
+  padding: 4px 10px;
+  font-size: 0.75rem;
+}
+
+
 
 

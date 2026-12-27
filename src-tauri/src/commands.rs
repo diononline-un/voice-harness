@@ -2036,3 +2036,20 @@ pub async fn refine_harness_skill_llm(
         .map_err(map_err)
 }
 
+#[tauri::command]
+pub fn refresh_project_rolling_brief(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<ProjectHubSummary, String> {
+    state
+        .service
+        .refresh_project_rolling_brief(&project_id, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn set_tray_recording_state(app: tauri::AppHandle, state: String) -> Result<(), String> {
+    crate::tray_and_trigger::update_tray_recording_state(&app, &state);
+    Ok(())
+}
+

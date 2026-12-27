@@ -4,12 +4,16 @@
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 use crate::error::{VhError, VhResult};
+use crate::hub::{
+    CommitmentItem, DailyScrubSnapshot, LinkedCaptureExcerpt, PersonHubSummary, ProjectHubSummary,
+};
 use crate::models::{CaptureFilter, CaptureSortRule};
 use crate::polish::{ExtractedPolishTask, ParsedPolishPayload, RunPolishRequest};
 use crate::service::VhService;
@@ -68,6 +72,18 @@ pub fn mcp_tool_descriptors() -> Vec<McpToolDescriptor> {
         McpToolDescriptor {
             name: "get_project_tracking".into(),
             description: "Read optional outcome, meeting progress, and project track tracking snapshot for a workspace or capture.".into(),
+        },
+        McpToolDescriptor {
+            name: "get_project_brief".into(),
+            description: "Read a project's rolling brief, open commitments, and linked capture summaries (strictly excluding private notes).".into(),
+        },
+        McpToolDescriptor {
+            name: "get_person_context".into(),
+            description: "Read a person's CRM summary, open commitments, and linked capture summaries (strictly excluding private notes).".into(),
+        },
+        McpToolDescriptor {
+            name: "daily_digest".into(),
+            description: "Read the workspace daily scrub digest: due/overdue commitments, deferrals, recent recaps, pre-call briefs, and hub counts (strictly excluding private notes).".into(),
         },
     ]
 }
@@ -471,7 +487,78 @@ fn mcp_tools_schema() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "name": "get_project_brief",
+            "description": "Read a project's rolling brief, open commitments, and linked capture summaries (strictly excluding private notes).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "workspaceId": { "type": "string" },
+                    "projectId": { "type": "string" },
+                    "projectName": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "get_person_context",
+            "description": "Read a person's CRM summary, open commitments, and linked capture summaries (strictly excluding private notes).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "workspaceId": { "type": "string" },
+                    "personId": { "type": "string" },
+                    "personName": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "daily_digest",
+            "description": "Read the workspace daily scrub digest: due/overdue commitments, deferrals, recent recaps, pre-call briefs, and hub counts (strictly excluding private notes).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "workspaceId": { "type": "string" }
+                }
+            }
+        }),
     ]
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectBriefToolResponse {
+    project: ProjectHubSummary,
+    open_commitments: Vec<CommitmentItem>,
+    linked_captures: Vec<LinkedCaptureExcerpt>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PersonContextToolResponse {
+    person: PersonHubSummary,
+    open_commitments: Vec<CommitmentItem>,
+    linked_captures: Vec<LinkedCaptureExcerpt>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DailyDigestToolResponse {
+    #[serde(flatten)]
+    daily_scrub: DailyScrubSnapshot,
+    project_count: usize,
+    person_count: usize,
+}
+
+fn arg_str<'a>(
+    args: &'a serde_json::Map<String, Value>,
+    camel: &str,
+    snake: &str,
+) -> Option<&'a str> {
+    args.get(camel)
+        .or_else(|| args.get(snake))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
 }
 
 fn resolve_workspace_id(service: &VhService, explicit: Option<&str>) -> VhResult<String> {
@@ -819,6 +906,163 @@ async fn handle_tools_call(service: &VhService, id: Value, params: Value) -> Val
                 Err(e) => tool_error(id, e.to_string()),
             }
         }
+        "get_project_brief" => {
+            let ws_arg = arg_str(args, "workspaceId", "workspace_id");
+            let project_id = arg_str(args, "projectId", "project_id");
+            let project_name = arg_str(args, "projectName", "project_name");
+            if project_id.is_none() && project_name.is_none() {
+                return jsonrpc_error(
+                    id,
+                    -32602,
+                    "Invalid params: provide 'projectId' or 'projectName'",
+                );
+            }
+            let workspace_id = match resolve_workspace_id(service, ws_arg) {
+                Ok(w) => w,
+                Err(e) => return tool_error(id, e.to_string()),
+            };
+            let hub = match service.get_workspace_hub(&workspace_id, now) {
+                Ok(h) => h,
+                Err(e) => return tool_error(id, e.to_string()),
+            };
+            let matched = if let Some(pid) = project_id {
+                hub.projects.into_iter().find(|p| p.id == pid)
+            } else {
+                let needle = project_name.unwrap_or_default().to_lowercase();
+                hub.projects
+                    .iter()
+                    .find(|p| p.name.to_lowercase() == needle)
+                    .or_else(|| {
+                        hub.projects
+                            .iter()
+                            .find(|p| p.name.to_lowercase().contains(&needle))
+                    })
+                    .cloned()
+            };
+            let Some(project) = matched else {
+                return tool_error(
+                    id,
+                    format!(
+                        "Project not found for selector '{}'",
+                        project_id.or(project_name).unwrap_or_default()
+                    ),
+                );
+            };
+            let cap_set: HashSet<&str> = project.capture_ids.iter().map(String::as_str).collect();
+            let open_commitments: Vec<CommitmentItem> = hub
+                .commitments
+                .into_iter()
+                .filter(|c| {
+                    c.status == "open"
+                        && (c.project_id.as_deref() == Some(project.id.as_str())
+                            || c.capture_id
+                                .as_deref()
+                                .map(|cid| cap_set.contains(cid))
+                                .unwrap_or(false))
+                })
+                .collect();
+            let linked_captures =
+                match service.load_linked_capture_excerpts(&project.capture_ids, 20) {
+                    Ok(caps) => caps,
+                    Err(e) => return tool_error(id, e.to_string()),
+                };
+            tool_success(
+                id,
+                &ProjectBriefToolResponse {
+                    project,
+                    open_commitments,
+                    linked_captures,
+                },
+            )
+        }
+        "get_person_context" => {
+            let ws_arg = arg_str(args, "workspaceId", "workspace_id");
+            let person_id = arg_str(args, "personId", "person_id");
+            let person_name = arg_str(args, "personName", "person_name");
+            if person_id.is_none() && person_name.is_none() {
+                return jsonrpc_error(
+                    id,
+                    -32602,
+                    "Invalid params: provide 'personId' or 'personName'",
+                );
+            }
+            let workspace_id = match resolve_workspace_id(service, ws_arg) {
+                Ok(w) => w,
+                Err(e) => return tool_error(id, e.to_string()),
+            };
+            let hub = match service.get_workspace_hub(&workspace_id, now) {
+                Ok(h) => h,
+                Err(e) => return tool_error(id, e.to_string()),
+            };
+            let matched = if let Some(pid) = person_id {
+                hub.persons.into_iter().find(|p| p.id == pid)
+            } else {
+                let needle = person_name.unwrap_or_default().to_lowercase();
+                hub.persons
+                    .iter()
+                    .find(|p| p.name.to_lowercase() == needle)
+                    .or_else(|| {
+                        hub.persons
+                            .iter()
+                            .find(|p| p.name.to_lowercase().contains(&needle))
+                    })
+                    .cloned()
+            };
+            let Some(person) = matched else {
+                return tool_error(
+                    id,
+                    format!(
+                        "Person not found for selector '{}'",
+                        person_id.or(person_name).unwrap_or_default()
+                    ),
+                );
+            };
+            let cap_set: HashSet<&str> = person.capture_ids.iter().map(String::as_str).collect();
+            let open_commitments: Vec<CommitmentItem> = hub
+                .commitments
+                .into_iter()
+                .filter(|c| {
+                    c.status == "open"
+                        && (c.person_id.as_deref() == Some(person.id.as_str())
+                            || c.capture_id
+                                .as_deref()
+                                .map(|cid| cap_set.contains(cid))
+                                .unwrap_or(false))
+                })
+                .collect();
+            let linked_captures =
+                match service.load_linked_capture_excerpts(&person.capture_ids, 20) {
+                    Ok(caps) => caps,
+                    Err(e) => return tool_error(id, e.to_string()),
+                };
+            tool_success(
+                id,
+                &PersonContextToolResponse {
+                    person,
+                    open_commitments,
+                    linked_captures,
+                },
+            )
+        }
+        "daily_digest" => {
+            let ws_arg = arg_str(args, "workspaceId", "workspace_id");
+            let workspace_id = match resolve_workspace_id(service, ws_arg) {
+                Ok(w) => w,
+                Err(e) => return tool_error(id, e.to_string()),
+            };
+            let hub = match service.get_workspace_hub(&workspace_id, now) {
+                Ok(h) => h,
+                Err(e) => return tool_error(id, e.to_string()),
+            };
+            tool_success(
+                id,
+                &DailyDigestToolResponse {
+                    daily_scrub: hub.daily_scrub,
+                    project_count: hub.projects.len(),
+                    person_count: hub.persons.len(),
+                },
+            )
+        }
         other => jsonrpc_error(id, -32601, format!("Unknown tool: {other}")),
     }
 }
@@ -923,4 +1167,210 @@ fn handle_resources_read(service: &VhService, id: Value, params: Value) -> Value
     }
 
     jsonrpc_error(id, -32602, format!("Unknown resource URI: {uri}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hub::UpsertCommitmentInput;
+    use crate::models::{
+        Area, CaptureKind, MediaStorageKind, MediaType, NewBlockInput, NewCaptureInput,
+        NewSpeakerInput,
+    };
+    use tempfile::TempDir;
+
+    fn call_tool(svc: &VhService, id: i64, name: &str, arguments: Value) -> (Value, String) {
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": {
+                "name": name,
+                "arguments": arguments
+            }
+        });
+        let resp = handle_mcp_json_line(svc, &req.to_string()).expect("expected JSON-RPC response");
+        assert_eq!(resp["result"]["isError"], false, "tool {name} errored: {resp}");
+        let raw_text = resp["result"]["content"][0]["text"]
+            .as_str()
+            .expect("expected text content")
+            .to_string();
+        let parsed: Value = serde_json::from_str(&raw_text).expect("expected valid JSON payload");
+        (parsed, raw_text)
+    }
+
+    #[test]
+    fn recall_tools_return_hub_context_and_strictly_exclude_private_notes() {
+        let dir = TempDir::new().unwrap();
+        let now = Utc::now();
+        let svc = VhService::open(dir.path().join("archive.db"), dir.path().join("cfg")).unwrap();
+        let ws = svc.create_workspace("Advisory", now).unwrap();
+
+        let cap = svc
+            .create_capture(
+                NewCaptureInput {
+                    workspace_id: ws.id.clone(),
+                    title: "Atlas Pricing Sync".into(),
+                    capture_kind: CaptureKind::CaptureMeeting,
+                    area: Some(Area::Meetings),
+                    sub_area: Some("Work".into()),
+                    folder: Some("Project Atlas".into()),
+                    pinned: false,
+                    media_type: MediaType::Audio,
+                    media_storage_kind: MediaStorageKind::Managed,
+                    media_path: None,
+                    source_label: "PipeWire".into(),
+                    asr_model: "parakeet-ultra-Q8_0".into(),
+                    duration_ms: 1_200_000,
+                    waveform_peaks_20hz: vec![],
+                    tags: vec!["pricing".into()],
+                    speakers: vec![
+                        NewSpeakerInput {
+                            slot_id: "spk-you".into(),
+                            name: "You".into(),
+                            is_self: true,
+                            color_var: "--spk-you".into(),
+                            talk_ms: Some(600_000),
+                        },
+                        NewSpeakerInput {
+                            slot_id: "spk-1".into(),
+                            name: "Clara Novak".into(),
+                            is_self: false,
+                            color_var: "--spk-1".into(),
+                            talk_ms: Some(600_000),
+                        },
+                    ],
+                    blocks: vec![NewBlockInput {
+                        start_ms: 0,
+                        end_ms: 4000,
+                        speaker_slot_id: Some("spk-1".into()),
+                        text: "Agreed on annual tier structure for Q1 rollout.".into(),
+                    }],
+                    suggested_destination: None,
+                    recorded_at: Some(now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
+                },
+                now,
+            )
+            .unwrap();
+
+        // Plant private note that MUST NEVER appear in any MCP recall tool output
+        svc.upsert_private_note(
+            &cap.id,
+            "TOP_SECRET_PRIVATE_NOTE_991: floor price is 85 EUR",
+            now,
+        )
+        .unwrap();
+
+        let hub = svc.get_workspace_hub(&ws.id, now).unwrap();
+        let proj = hub
+            .projects
+            .iter()
+            .find(|p| p.name == "Project Atlas")
+            .unwrap()
+            .clone();
+        let person = hub
+            .persons
+            .iter()
+            .find(|p| p.name == "Clara Novak")
+            .unwrap()
+            .clone();
+
+        svc.upsert_commitment(
+            UpsertCommitmentInput {
+                workspace_id: ws.id.clone(),
+                capture_id: Some(cap.id.clone()),
+                project_id: Some(proj.id.clone()),
+                person_id: Some(person.id.clone()),
+                direction: Some("i_owe".into()),
+                text: "Send revised annual quote".into(),
+                owner_name: Some("You".into()),
+                evidence_quote: None,
+                source_ms: Some(0),
+                deadline_at: Some(
+                    (now - chrono::Duration::hours(1))
+                        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                ),
+                due_hint: None,
+            },
+            now,
+        )
+        .unwrap();
+        svc.refresh_project_rolling_brief(&proj.id, now).unwrap();
+
+        // tools/list advertises all 3 new recall tools
+        let list_resp =
+            handle_mcp_json_line(&svc, r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+                .unwrap();
+        let tool_names: Vec<&str> = list_resp["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert!(tool_names.contains(&"get_project_brief"));
+        assert!(tool_names.contains(&"get_person_context"));
+        assert!(tool_names.contains(&"daily_digest"));
+        assert_eq!(mcp_tool_descriptors().len(), tool_names.len());
+
+        // 1. get_project_brief (by case-insensitive projectName substring, default active workspace)
+        let (proj_payload, proj_raw) = call_tool(
+            &svc,
+            2,
+            "get_project_brief",
+            json!({ "projectName": "atlas" }),
+        );
+        assert_eq!(proj_payload["project"]["id"], proj.id);
+        assert!(proj_payload["project"]["rollingBrief"]
+            .as_str()
+            .unwrap()
+            .contains("Send revised annual quote"));
+        assert_eq!(proj_payload["openCommitments"].as_array().unwrap().len(), 1);
+        let proj_caps = proj_payload["linkedCaptures"].as_array().unwrap();
+        assert_eq!(proj_caps.len(), 1);
+        assert_eq!(proj_caps[0]["id"], cap.id);
+        assert_eq!(proj_caps[0]["title"], "Atlas Pricing Sync");
+        assert!(proj_caps[0]["summaryExcerpt"]
+            .as_str()
+            .unwrap()
+            .contains("annual tier structure"));
+        assert!(!proj_raw.contains("TOP_SECRET_PRIVATE_NOTE_991"));
+        assert!(!proj_raw.contains("85 EUR"));
+
+        // 2. get_person_context (by case-insensitive personName substring)
+        let (person_payload, person_raw) = call_tool(
+            &svc,
+            3,
+            "get_person_context",
+            json!({ "personName": "novak" }),
+        );
+        assert_eq!(person_payload["person"]["id"], person.id);
+        assert_eq!(person_payload["person"]["name"], "Clara Novak");
+        assert_eq!(
+            person_payload["openCommitments"].as_array().unwrap().len(),
+            1
+        );
+        assert_eq!(
+            person_payload["linkedCaptures"].as_array().unwrap().len(),
+            1
+        );
+        assert!(!person_raw.contains("TOP_SECRET_PRIVATE_NOTE_991"));
+        assert!(!person_raw.contains("85 EUR"));
+
+        // 3. daily_digest (default active workspace)
+        let (digest_payload, digest_raw) = call_tool(&svc, 4, "daily_digest", json!({}));
+        assert_eq!(digest_payload["workspaceId"], ws.id);
+        assert_eq!(digest_payload["projectCount"], 1);
+        assert_eq!(digest_payload["personCount"], 1);
+        assert_eq!(
+            digest_payload["dueTodayOrOverdue"].as_array().unwrap().len(),
+            1
+        );
+        assert_eq!(
+            digest_payload["yesterdayRecaps"].as_array().unwrap().len(),
+            1
+        );
+        assert_eq!(digest_payload["totalMeetingMsLast7d"], 1_200_000);
+        assert!(!digest_raw.contains("TOP_SECRET_PRIVATE_NOTE_991"));
+        assert!(!digest_raw.contains("85 EUR"));
+    }
 }

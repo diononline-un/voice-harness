@@ -1,5 +1,6 @@
 pub mod commands;
 pub mod paste;
+pub mod tray_and_trigger;
 pub mod webkit_renderer;
 
 use commands::AppState;
@@ -78,6 +79,17 @@ pub fn run() {
                 .ok();
 
             app.manage(AppState::new(service, watcher));
+
+            tray_and_trigger::start_control_socket_listener(app.handle().clone());
+            tray_and_trigger::install_sigusr2_trigger(app.handle().clone());
+            let _ = tray_and_trigger::setup_system_tray(app);
+
+            let args: Vec<String> = env::args().collect();
+            if tray_and_trigger::has_start_hidden_flag(&args) {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.hide();
+                }
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -248,11 +260,14 @@ pub fn run() {
             commands::export_skill_markdown,
             commands::import_skill_markdown,
             commands::refine_harness_skill_llm,
+            commands::refresh_project_rolling_brief,
+            commands::set_tray_recording_state,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Voice Harness Tauri application")
         .run(|_app_handle, event| {
             if let tauri::RunEvent::Exit = event {
+                tray_and_trigger::cleanup_control_socket();
                 vh_core::local_llm::shutdown_managed_local_llm_sidecar();
                 vh_core::transcription::unload_warm_native_sessions();
             }

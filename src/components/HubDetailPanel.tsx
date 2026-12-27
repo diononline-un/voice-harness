@@ -1,10 +1,12 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import type {
   CaptureSummary,
   CommitmentDirection,
   CommitmentItem,
   PersonHubSummary,
   ProjectHubSummary,
+  UpsertPersonInput,
+  UpsertProjectInput,
 } from "../types";
 import { GlassSelect } from "./GlassSelect";
 import { IconClose } from "./Icons";
@@ -26,6 +28,9 @@ export interface HubDetailPanelProps {
     personId?: string | null;
     ownerName?: string | null;
   }) => Promise<void>;
+  onUpdatePerson?: (input: UpsertPersonInput) => Promise<void>;
+  onUpdateProject?: (input: UpsertProjectInput) => Promise<void>;
+  onRefreshProjectBrief?: (projectId: string) => Promise<void>;
 }
 
 const DIRECTION_OPTIONS: ReadonlyArray<{
@@ -36,6 +41,35 @@ const DIRECTION_OPTIONS: ReadonlyArray<{
   { value: "they_owe", label: "They owe" },
   { value: "mutual", label: "Mutual" },
 ];
+
+type ProjectStatusOption = "active" | "on_hold" | "at_risk" | "completed";
+
+const PROJECT_STATUS_OPTIONS: ReadonlyArray<{
+  value: ProjectStatusOption;
+  label: string;
+}> = [
+  { value: "active", label: "Active" },
+  { value: "on_hold", label: "On hold" },
+  { value: "at_risk", label: "At risk" },
+  { value: "completed", label: "Completed" },
+];
+
+function normalizeProjectStatus(status: string | undefined): ProjectStatusOption {
+  if (
+    status === "active" ||
+    status === "on_hold" ||
+    status === "at_risk" ||
+    status === "completed"
+  ) {
+    return status;
+  }
+  return "active";
+}
+
+function formatProjectStatusLabel(status: string): string {
+  const match = PROJECT_STATUS_OPTIONS.find((opt) => opt.value === status);
+  return match ? match.label : status;
+}
 
 function formatMinutes(ms: number): string {
   const mins = Math.max(0, Math.round(ms / 60_000));
@@ -55,11 +89,36 @@ export function HubDetailPanel({
   onMarkCommitmentDone,
   onDeferCommitment,
   onAddCommitment,
+  onUpdatePerson,
+  onUpdateProject,
+  onRefreshProjectBrief,
 }: HubDetailPanelProps): React.ReactElement | null {
   const [newText, setNewText] = useState("");
   const [newDir, setNewDir] = useState<CommitmentDirection>("i_owe");
   const [newDue, setNewDue] = useState("");
   const [submitting, setSubmitting] = useState(false);
+
+  const [editing, setEditing] = useState(false);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [refreshingBrief, setRefreshingBrief] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  // Person edit drafts
+  const [roleOrOrgDraft, setRoleOrOrgDraft] = useState("");
+  const [emailDraft, setEmailDraft] = useState("");
+  const [notesDraft, setNotesDraft] = useState("");
+
+  // Project edit drafts
+  const [statusDraft, setStatusDraft] = useState<ProjectStatusOption>("active");
+  const [descriptionDraft, setDescriptionDraft] = useState("");
+  const [rollingBriefDraft, setRollingBriefDraft] = useState("");
+
+  const entityKey = project ? `prj:${project.id}` : person ? `per:${person.id}` : "";
+
+  useEffect(() => {
+    setEditing(false);
+    setActionError(null);
+  }, [entityKey]);
 
   if (!project && !person) return null;
 
@@ -68,6 +127,7 @@ export function HubDetailPanel({
   const captureIds = project ? project.captureIds : person!.captureIds;
   const captureSet = new Set(captureIds);
   const meetingCount = project ? project.meetingCount : person!.meetingCount;
+  const canEdit = isProject ? Boolean(onUpdateProject) : Boolean(onUpdatePerson);
 
   const relevantCommitments = commitments.filter((c) => {
     if (c.status !== "open") return false;
@@ -85,10 +145,102 @@ export function HubDetailPanel({
     );
   });
 
+  const handleToggleEdit = () => {
+    setActionError(null);
+    if (!editing) {
+      if (project) {
+        setStatusDraft(normalizeProjectStatus(project.status));
+        setDescriptionDraft(project.description ?? "");
+        setRollingBriefDraft(project.rollingBrief ?? "");
+      } else if (person) {
+        setRoleOrOrgDraft(person.roleOrOrg ?? "");
+        setEmailDraft(person.email ?? "");
+        setNotesDraft(person.notes ?? "");
+      }
+      setEditing(true);
+    } else {
+      setEditing(false);
+    }
+  };
+
+  const handleSavePerson = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!person || !onUpdatePerson) return;
+    setSavingEdit(true);
+    setActionError(null);
+    try {
+      await onUpdatePerson({
+        workspaceId: person.workspaceId,
+        name: person.name,
+        roleOrOrg: roleOrOrgDraft.trim(),
+        email: emailDraft.trim() || null,
+        notes: notesDraft,
+      });
+      setEditing(false);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Could not save person details.");
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleSaveProject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!project || !onUpdateProject) return;
+    setSavingEdit(true);
+    setActionError(null);
+    try {
+      await onUpdateProject({
+        workspaceId: project.workspaceId,
+        name: project.name,
+        status: statusDraft,
+        description: descriptionDraft.trim(),
+        rollingBrief: rollingBriefDraft,
+      });
+      setEditing(false);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Could not save project details.");
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleRefreshBrief = async () => {
+    if (!project || !onRefreshProjectBrief) return;
+    setRefreshingBrief(true);
+    setActionError(null);
+    try {
+      await onRefreshProjectBrief(project.id);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Could not refresh rolling brief.");
+    } finally {
+      setRefreshingBrief(false);
+    }
+  };
+
+  const handleMarkDone = async (commitmentId: string) => {
+    setActionError(null);
+    try {
+      await onMarkCommitmentDone(commitmentId);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Could not mark commitment done.");
+    }
+  };
+
+  const handleDefer = async (commitmentId: string) => {
+    setActionError(null);
+    try {
+      await onDeferCommitment(commitmentId);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Could not defer commitment.");
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newText.trim()) return;
     setSubmitting(true);
+    setActionError(null);
     try {
       await onAddCommitment({
         text: newText.trim(),
@@ -103,10 +255,16 @@ export function HubDetailPanel({
       });
       setNewText("");
       setNewDue("");
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Could not add commitment.");
     } finally {
       setSubmitting(false);
     }
   };
+
+  const personMetaParts = person
+    ? [person.roleOrOrg?.trim(), person.email?.trim()].filter(Boolean)
+    : [];
 
   return (
     <section
@@ -119,28 +277,166 @@ export function HubDetailPanel({
             {isProject ? "Project" : "Person"}
           </span>
           <h3 className="vh-hub-detail-title">{title}</h3>
-          {person?.roleOrOrg && (
-            <p className="vh-muted-copy">
-              {person.roleOrOrg}
-              {person.email ? ` · ${person.email}` : ""}
-            </p>
+          {person && !editing && personMetaParts.length > 0 && (
+            <p className="vh-muted-copy">{personMetaParts.join(" · ")}</p>
           )}
-          {project?.description && (
+          {project && !editing && project.description && (
             <p className="vh-muted-copy">{project.description}</p>
           )}
         </div>
-        <button
-          type="button"
-          className="vh-icon-pill vh-icon-pill-sm"
-          onClick={onClose}
-          aria-label="Close hub detail"
-          title="Close"
-        >
-          <IconClose size={14} />
-        </button>
+        <div className="vh-inline-actions">
+          {project && onRefreshProjectBrief && (
+            <button
+              type="button"
+              className="vh-ghost-pill"
+              onClick={() => void handleRefreshBrief()}
+              disabled={refreshingBrief}
+            >
+              {refreshingBrief ? "Refreshing…" : "Refresh Brief"}
+            </button>
+          )}
+          {canEdit && (
+            <button
+              type="button"
+              className="vh-ghost-pill"
+              onClick={handleToggleEdit}
+              disabled={savingEdit}
+            >
+              {editing ? "Cancel" : "Edit"}
+            </button>
+          )}
+          <button
+            type="button"
+            className="vh-icon-pill vh-icon-pill-sm"
+            onClick={onClose}
+            aria-label="Close hub detail"
+            title="Close"
+          >
+            <IconClose size={14} />
+          </button>
+        </div>
       </header>
 
+      {actionError && (
+        <div className="vh-async-notice" role="alert">
+          {actionError}
+        </div>
+      )}
+
+      {editing && person && onUpdatePerson && (
+        <form className="vh-hub-subblock" onSubmit={handleSavePerson}>
+          <label className="vh-field-stack">
+            <span className="vh-micro-label">Role / Org</span>
+            <input
+              type="text"
+              className="vh-pill-input"
+              value={roleOrOrgDraft}
+              onChange={(e) => setRoleOrOrgDraft(e.target.value)}
+              placeholder="e.g. Engineering Lead · Acme"
+              aria-label="Role / Org"
+            />
+          </label>
+          <label className="vh-field-stack">
+            <span className="vh-micro-label">Email</span>
+            <input
+              type="email"
+              className="vh-pill-input"
+              value={emailDraft}
+              onChange={(e) => setEmailDraft(e.target.value)}
+              placeholder="name@example.com"
+              aria-label="Email"
+            />
+          </label>
+          <label className="vh-field-stack">
+            <span className="vh-micro-label">Notes</span>
+            <textarea
+              className="vh-textarea"
+              rows={3}
+              value={notesDraft}
+              onChange={(e) => setNotesDraft(e.target.value)}
+              placeholder="Working style, preferences, background…"
+              aria-label="Notes"
+            />
+          </label>
+          <div className="vh-inline-actions">
+            <button
+              type="submit"
+              className="vh-pill-btn vh-pill-btn-primary"
+              disabled={savingEdit}
+            >
+              {savingEdit ? "Saving…" : "Save"}
+            </button>
+            <button
+              type="button"
+              className="vh-ghost-pill"
+              onClick={() => setEditing(false)}
+              disabled={savingEdit}
+            >
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
+
+      {editing && project && onUpdateProject && (
+        <form className="vh-hub-subblock" onSubmit={handleSaveProject}>
+          <div className="vh-field-stack">
+            <span className="vh-micro-label">Status</span>
+            <GlassSelect
+              value={statusDraft}
+              options={PROJECT_STATUS_OPTIONS}
+              ariaLabel="Project status"
+              onChange={setStatusDraft}
+            />
+          </div>
+          <label className="vh-field-stack">
+            <span className="vh-micro-label">Description</span>
+            <input
+              type="text"
+              className="vh-pill-input"
+              value={descriptionDraft}
+              onChange={(e) => setDescriptionDraft(e.target.value)}
+              placeholder="Concise project scope…"
+              aria-label="Description"
+            />
+          </label>
+          <label className="vh-field-stack">
+            <span className="vh-micro-label">Rolling Brief</span>
+            <textarea
+              className="vh-textarea"
+              rows={4}
+              value={rollingBriefDraft}
+              onChange={(e) => setRollingBriefDraft(e.target.value)}
+              placeholder="Current status, recent decisions, open items…"
+              aria-label="Rolling Brief"
+            />
+          </label>
+          <div className="vh-inline-actions">
+            <button
+              type="submit"
+              className="vh-pill-btn vh-pill-btn-primary"
+              disabled={savingEdit}
+            >
+              {savingEdit ? "Saving…" : "Save"}
+            </button>
+            <button
+              type="button"
+              className="vh-ghost-pill"
+              onClick={() => setEditing(false)}
+              disabled={savingEdit}
+            >
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
+
       <div className="vh-hub-metrics-row">
+        {project?.status && (
+          <span className="vh-meta-pill">
+            {formatProjectStatusLabel(project.status)}
+          </span>
+        )}
         <span className="vh-meta-pill num">
           {meetingCount} {meetingCount === 1 ? "meeting" : "meetings"} ·{" "}
           {formatMinutes(
@@ -160,6 +456,24 @@ export function HubDetailPanel({
           </span>
         )}
       </div>
+
+      {person && !editing && person.notes?.trim() && (
+        <div className="vh-hub-subblock">
+          <span className="vh-micro-label">Notes</span>
+          <p className="vh-muted-copy" style={{ whiteSpace: "pre-wrap" }}>
+            {person.notes}
+          </p>
+        </div>
+      )}
+
+      {project && !editing && project.rollingBrief?.trim() && (
+        <div className="vh-hub-subblock">
+          <span className="vh-micro-label">Rolling Brief</span>
+          <p className="vh-muted-copy" style={{ whiteSpace: "pre-wrap" }}>
+            {project.rollingBrief}
+          </p>
+        </div>
+      )}
 
       {project?.asyncCandidateNotice && (
         <div className="vh-async-notice" role="note">
@@ -223,14 +537,14 @@ export function HubDetailPanel({
                   <button
                     type="button"
                     className="vh-pill-btn"
-                    onClick={() => void onMarkCommitmentDone(c.id)}
+                    onClick={() => void handleMarkDone(c.id)}
                   >
                     Done
                   </button>
                   <button
                     type="button"
                     className="vh-ghost-pill"
-                    onClick={() => void onDeferCommitment(c.id)}
+                    onClick={() => void handleDefer(c.id)}
                   >
                     Defer
                   </button>

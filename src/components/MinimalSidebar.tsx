@@ -37,6 +37,8 @@ export interface MinimalSidebarProps {
   onSelectProject?: (project: ProjectHubSummary) => void;
   onSelectPerson?: (person: PersonHubSummary) => void;
   onCreateProject?: (name: string) => Promise<void>;
+  onQuickCreateProject?: (name: string) => Promise<void>;
+  onQuickCreatePerson?: (name: string) => Promise<void>;
   onCreateCustomFolder: (folderPath: string) => void;
   onChangeSortRules: (rules: CaptureSortRule[]) => void;
   onOpenSearch: () => void;
@@ -101,6 +103,8 @@ export function MinimalSidebar({
   onSelectProject,
   onSelectPerson,
   onCreateProject,
+  onQuickCreateProject,
+  onQuickCreatePerson,
   onCreateCustomFolder,
   onChangeSortRules,
   onOpenSearch,
@@ -112,6 +116,13 @@ export function MinimalSidebar({
   const [newFolderInput, setNewFolderInput] = useState("");
   const [addingProject, setAddingProject] = useState(false);
   const [newProjectInput, setNewProjectInput] = useState("");
+  const [creatingProject, setCreatingProject] = useState(false);
+  const [addingPerson, setAddingPerson] = useState(false);
+  const [newPersonInput, setNewPersonInput] = useState("");
+  const [creatingPerson, setCreatingPerson] = useState(false);
+  const createProjectHandler = onQuickCreateProject ?? onCreateProject;
+  const projectSubmitLabel =
+    onCreateProject && !onQuickCreateProject ? "Save" : "Add";
   const [sortOpen, setSortOpen] = useState(false);
   const [sortViewMode, setSortViewMode] = useState<"grouped" | "sorted">("grouped");
   const [dragging, setDragging] = useState(false);
@@ -548,7 +559,7 @@ export function MinimalSidebar({
           </div>
         ) : treeMode === "projects" ? (
           <div className="vh-tree-section">
-            {onCreateProject && (
+            {createProjectHandler && (
               <div className="vh-tree-actions-row">
                 <button
                   type="button"
@@ -560,30 +571,46 @@ export function MinimalSidebar({
               </div>
             )}
 
-            {addingProject && onCreateProject && (
+            {addingProject && createProjectHandler && (
               <form
                 className="vh-inline-add"
                 onSubmit={async (e) => {
                   e.preventDefault();
-                  if (!newProjectInput.trim()) return;
-                  await onCreateProject(newProjectInput.trim());
-                  setNewProjectInput("");
-                  setAddingProject(false);
+                  const trimmed = newProjectInput.trim();
+                  if (!trimmed || creatingProject) return;
+                  setCreatingProject(true);
+                  try {
+                    await createProjectHandler(trimmed);
+                    setNewProjectInput("");
+                    setAddingProject(false);
+                  } catch {
+                    // Caller surfaces toast/error state
+                  } finally {
+                    setCreatingProject(false);
+                  }
                 }}
               >
                 <input
                   type="text"
                   className="vh-pill-input"
                   placeholder="Project / topic cluster…"
+                  aria-label="New project name"
                   value={newProjectInput}
                   onChange={(e) => setNewProjectInput(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === "Escape") setAddingProject(false);
+                    if (e.key === "Escape") {
+                      setAddingProject(false);
+                      setNewProjectInput("");
+                    }
                   }}
                   autoFocus
                 />
-                <button type="submit" className="vh-pill-btn vh-pill-btn-primary">
-                  Save
+                <button
+                  type="submit"
+                  className="vh-pill-btn vh-pill-btn-primary"
+                  disabled={creatingProject || !newProjectInput.trim()}
+                >
+                  {projectSubmitLabel}
                 </button>
               </form>
             )}
@@ -632,6 +659,62 @@ export function MinimalSidebar({
           </div>
         ) : treeMode === "persons" ? (
           <div className="vh-tree-section">
+            {onQuickCreatePerson && (
+              <div className="vh-tree-actions-row">
+                <button
+                  type="button"
+                  className="vh-ghost-pill"
+                  onClick={() => setAddingPerson((v) => !v)}
+                >
+                  + Person
+                </button>
+              </div>
+            )}
+
+            {addingPerson && onQuickCreatePerson && (
+              <form
+                className="vh-inline-add"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const trimmed = newPersonInput.trim();
+                  if (!trimmed || creatingPerson) return;
+                  setCreatingPerson(true);
+                  try {
+                    await onQuickCreatePerson(trimmed);
+                    setNewPersonInput("");
+                    setAddingPerson(false);
+                  } catch {
+                    // Caller surfaces toast/error state
+                  } finally {
+                    setCreatingPerson(false);
+                  }
+                }}
+              >
+                <input
+                  type="text"
+                  className="vh-pill-input"
+                  placeholder="Person name…"
+                  aria-label="New person name"
+                  value={newPersonInput}
+                  onChange={(e) => setNewPersonInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      setAddingPerson(false);
+                      setNewPersonInput("");
+                    }
+                  }}
+                  autoFocus
+                />
+                <button
+                  type="submit"
+                  className="vh-pill-btn vh-pill-btn-primary"
+                  disabled={creatingPerson || !newPersonInput.trim()}
+                >
+                  Add
+                </button>
+              </form>
+            )}
+
             {hub && hub.persons.length > 0 ? (
               hub.persons.map((person) => {
                 const key = `person:${person.id}`;

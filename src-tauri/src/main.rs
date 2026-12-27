@@ -8,5 +8,9 @@ fn main() {
         }
         return;
     }
+    let args: Vec<String> = std::env::args().collect();
+    if voice_harness_lib::tray_and_trigger::try_forward_cli_command(&args) {
+        return;
+    }
     voice_harness_lib::run();
 }

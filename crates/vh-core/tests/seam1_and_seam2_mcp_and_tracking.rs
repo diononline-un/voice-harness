@@ -379,7 +379,7 @@ async fn mcp_protocol_direct_and_provider_synthesis_errors_and_claude_desktop_in
     let tools_resp =
         handle_mcp_json_line(&svc, r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#).unwrap();
     let tools = tools_resp["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 7);
+    assert_eq!(tools.len(), 10);
 
     // 2. Error codes: -32700 parse error, -32601 unknown method, -32602 invalid params
     let parse_err = handle_mcp_json_line(&svc, "{not valid json").unwrap();

@@ -509,6 +509,13 @@ export interface VhIpcClient {
     rawMd: string
   ): Promise<HarnessSkill>;
   refineHarnessSkillLlm(skillId: string): Promise<HarnessSkill>;
+  refreshProjectRollingBrief(projectId: string): Promise<ProjectHubSummary>;
+  setTrayRecordingState(state: string): Promise<void>;
+  subscribeGlobalTriggers(handlers: {
+    onToggleDictate: () => void;
+    onToggleRecording: () => void;
+    onCancel: () => void;
+  }): Promise<() => void>;
 }
 
 function isTauriRuntime(): boolean {
@@ -1199,6 +1206,30 @@ function createTauriIpcClient(): VhIpcClient {
       call<HarnessSkill>("import_skill_markdown", { workspaceId, rawMd }),
     refineHarnessSkillLlm: (skillId) =>
       call<HarnessSkill>("refine_harness_skill_llm", { skillId }),
+    refreshProjectRollingBrief: (projectId) =>
+      call<ProjectHubSummary>("refresh_project_rolling_brief", { projectId }),
+    setTrayRecordingState: (state) =>
+      call<void>("set_tray_recording_state", { state }),
+    subscribeGlobalTriggers: async (handlers) => {
+      const { listen } = await import("@tauri-apps/api/event");
+      const [unlistenDictate, unlistenRecording, unlistenCancel] =
+        await Promise.all([
+          listen("vh://global-dictate-toggle", () => {
+            handlers.onToggleDictate();
+          }),
+          listen("vh://global-recording-toggle", () => {
+            handlers.onToggleRecording();
+          }),
+          listen("vh://global-recording-cancel", () => {
+            handlers.onCancel();
+          }),
+        ]);
+      return () => {
+        unlistenDictate();
+        unlistenRecording();
+        unlistenCancel();
+      };
+    },
   };
 }
 
@@ -1604,6 +1635,8 @@ const IDLE_RECORDING_STATUS: RecordingSessionStatus = {
   elapsedMs: 0,
   micLevel: 0,
   appLevel: 0,
+  micSilentSecs: 0,
+  appSilentSecs: 0,
   captureKind: "Capture-Single",
   selectedStreams: [],
   targetArea: "Unsorted",
@@ -1687,6 +1720,7 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
     autoStartOnRuleMatch: false,
     copyDictationToClipboard: false,
     preferredMicDeviceId: null,
+    autoWrapMeetings: true,
   };
   let mockNotionConfig: NotionConnectorConfig = {
     parentKind: "page",
@@ -5428,9 +5462,19 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
             recordingResumedAtWallMs !== null
               ? Math.max(0, Date.now() - recordingResumedAtWallMs)
               : 0);
+      const isRecording = recordingStatus.state === "recording";
       return structuredClone({
         ...recordingStatus,
         elapsedMs: liveElapsedMs,
+        micLevel: isRecording
+          ? Math.max(0.25, recordingStatus.micLevel || 0.62)
+          : recordingStatus.micLevel,
+        appLevel:
+          isRecording && recordingStatus.captureKind === "Capture-Meeting"
+            ? Math.max(0.2, recordingStatus.appLevel || 0.48)
+            : recordingStatus.appLevel,
+        micSilentSecs: recordingStatus.micSilentSecs ?? 0,
+        appSilentSecs: recordingStatus.appSilentSecs ?? 0,
       });
     },
     startRecordingSession: async (request: StartRecordingRequest) => {
@@ -5481,6 +5525,8 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
           captureKind === "Capture-Meeting" && selectedStreams.length > 0
             ? 0.48
             : 0,
+        micSilentSecs: 0,
+        appSilentSecs: 0,
         captureKind,
         selectedStreams:
           captureKind === "Capture-Meeting" ? selectedStreams : [],
@@ -5510,6 +5556,8 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
         elapsedMs: recordingAccumulatedMs,
         micLevel: 0,
         appLevel: 0,
+        micSilentSecs: 0,
+        appSilentSecs: 0,
       };
       return structuredClone(recordingStatus);
     },
@@ -5535,6 +5583,8 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
           recordingStatus.selectedStreams.length > 0
             ? 0.44
             : 0,
+        micSilentSecs: 0,
+        appSilentSecs: 0,
       };
       return structuredClone(recordingStatus);
     },
@@ -6057,6 +6107,22 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
         autoMeetingMonitor: Boolean(prefs.autoMeetingMonitor),
         autoStartOnRuleMatch: Boolean(prefs.autoStartOnRuleMatch),
         copyDictationToClipboard: Boolean(prefs.copyDictationToClipboard),
+        preferredMicDeviceId:
+          prefs.preferredMicDeviceId !== undefined
+            ? prefs.preferredMicDeviceId
+            : captureWorkbenchPrefs.preferredMicDeviceId ?? null,
+        autoPasteDictation:
+          prefs.autoPasteDictation !== undefined
+            ? Boolean(prefs.autoPasteDictation)
+            : captureWorkbenchPrefs.autoPasteDictation,
+        pasteShortcutStyle:
+          prefs.pasteShortcutStyle !== undefined
+            ? prefs.pasteShortcutStyle
+            : captureWorkbenchPrefs.pasteShortcutStyle,
+        autoWrapMeetings:
+          prefs.autoWrapMeetings !== undefined
+            ? Boolean(prefs.autoWrapMeetings)
+            : captureWorkbenchPrefs.autoWrapMeetings ?? true,
       };
       return structuredClone(captureWorkbenchPrefs);
     },
@@ -6205,7 +6271,10 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
         id,
         workspaceId: input.workspaceId,
         name,
-        email: input.email?.trim() || existing?.email || null,
+        email:
+          input.email !== undefined
+            ? input.email?.trim() || null
+            : existing?.email ?? null,
         roleOrOrg: input.roleOrOrg?.trim() ?? existing?.roleOrOrg ?? "",
         notes: input.notes ?? existing?.notes ?? "",
         firstSeenAt: existing?.firstSeenAt ?? nowIso,
@@ -6238,9 +6307,7 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       return found;
     },
     linkCaptureToProject: async (captureId, projectId) => {
-      const set = mockCaptureProjectLinks.get(captureId) ?? new Set<string>();
-      set.add(projectId);
-      mockCaptureProjectLinks.set(captureId, set);
+      mockCaptureProjectLinks.set(captureId, new Set<string>([projectId]));
     },
     upsertCommitment: async (input) => {
       const text = input.text.trim();
@@ -6577,21 +6644,21 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       return { sanitizedText: text, replacements };
     },
     checkForAppUpdate: async () => ({
-      currentVersion: "1.7.1",
-      latestVersion: "1.7.1",
+      currentVersion: "1.8.0",
+      latestVersion: "1.8.0",
       updateAvailable: false,
-      releaseName: "Voice Harness v1.7.1",
-      releaseUrl: "https://github.com/diononline-un/voice-harness/releases/tag/v1.7.1",
+      releaseName: "Voice Harness v1.8.0",
+      releaseUrl: "https://github.com/diononline-un/voice-harness/releases/tag/v1.8.0",
       releaseNotes:
-        "True CPU/Vulkan GPU switching, managed llama-server supervisor, PipeWire audio & Hybrid Notes hardening, and Harness Memory UI.",
+        "Global Wayland dictation triggers & 3-state system tray, editable CRM/Project Hub + Rolling Briefs, Pre-Call Brief strip, Auto-Wrap, retroactive Calendar link, live Mic/Sys meters + 12s silence warning, MCP recall tools & 6s Delete Undo.",
       publishedAt: new Date().toISOString(),
       installChannel: "app_image",
-      assetName: "VoiceHarness_1.7.1_amd64.AppImage",
+      assetName: "VoiceHarness_1.8.0_amd64.AppImage",
       assetDownloadUrl:
-        "https://github.com/diononline-un/voice-harness/releases/download/v1.7.1/VoiceHarness_1.7.1_amd64.AppImage",
+        "https://github.com/diononline-un/voice-harness/releases/download/v1.8.0/VoiceHarness_1.8.0_amd64.AppImage",
       assetSizeBytes: 58_400_000,
       linuxUpdateCommand:
-        "chmod +x ~/.config/voice-harness/updates/VoiceHarness_1.7.1_amd64.AppImage && ~/.config/voice-harness/updates/VoiceHarness_1.7.1_amd64.AppImage",
+        "chmod +x ~/.config/voice-harness/updates/VoiceHarness_1.8.0_amd64.AppImage && ~/.config/voice-harness/updates/VoiceHarness_1.8.0_amd64.AppImage",
       checkedAt: new Date().toISOString(),
     }),
     downloadAppUpdateAsset: async (info, onProgress) => {
@@ -7585,6 +7652,115 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       skill.updatedAt = new Date().toISOString();
       return structuredClone(skill);
     },
+    refreshProjectRollingBrief: async (projectId) => {
+      const targetId = projectId.trim();
+      let matchedWorkspaceId: string | null = null;
+      let matchedProject: ProjectHubSummary | null = null;
+      const wsIds = Array.from(
+        new Set([activeWorkspaceId, ...workspaces.map((w) => w.id)])
+      );
+      for (const wsId of wsIds) {
+        const hub = buildMockWorkspaceHub(wsId);
+        const found = hub.projects.find((p) => p.id === targetId);
+        if (found) {
+          matchedWorkspaceId = wsId;
+          matchedProject = found;
+          break;
+        }
+      }
+      if (!matchedProject || !matchedWorkspaceId) {
+        throw new Error(`Project '${targetId}' not found`);
+      }
+
+      const capSet = new Set(matchedProject.captureIds);
+      const linkedCaptures = captures
+        .filter(
+          (c) =>
+            c.workspaceId === matchedWorkspaceId && capSet.has(c.id)
+        )
+        .slice(0, 8);
+      const openCommitments = mockCommitments
+        .filter(
+          (cm) =>
+            cm.workspaceId === matchedWorkspaceId &&
+            cm.status === "open" &&
+            (cm.projectId === matchedProject!.id ||
+              cm.projectName?.toLowerCase() ===
+                matchedProject!.name.toLowerCase() ||
+              (cm.captureId !== null && capSet.has(cm.captureId)))
+        )
+        .slice(0, 12);
+
+      const totalMins = Math.max(
+        0,
+        Math.round(matchedProject.totalMeetingMs / 60_000)
+      );
+      const meetingWord =
+        matchedProject.meetingCount === 1 ? "meeting" : "meetings";
+      const lines: string[] = [
+        `Status: ${matchedProject.status} · ${matchedProject.meetingCount} ${meetingWord} (${totalMins}m)`,
+      ];
+
+      if (linkedCaptures.length > 0) {
+        lines.push("", "Recent updates:");
+        for (const cap of linkedCaptures) {
+          const dateShort = cap.recordedAt.slice(0, 10);
+          const excerpt = (
+            cap.polishOutputs[0]?.summary ||
+            cap.blocks[0]?.text ||
+            ""
+          )
+            .trim()
+            .slice(0, 140);
+          lines.push(
+            excerpt
+              ? `- ${dateShort} · ${cap.title}: ${excerpt}`
+              : `- ${dateShort} · ${cap.title}`
+          );
+        }
+      }
+
+      if (openCommitments.length > 0) {
+        lines.push("", "Open commitments:");
+        for (const cm of openCommitments) {
+          const dirLabel =
+            cm.direction === "i_owe"
+              ? "I owe"
+              : cm.direction === "they_owe"
+                ? "They owe"
+                : "Mutual";
+          const duePart = cm.deadlineAt
+            ? ` (due ${cm.deadlineAt.slice(0, 10)})`
+            : "";
+          lines.push(`- [${dirLabel}] ${cm.text}${duePart}`);
+        }
+      }
+
+      const rollingBrief = lines.join("\n");
+      const nowIso = new Date().toISOString();
+      const key = `${matchedWorkspaceId}::${matchedProject.name.toLowerCase()}`;
+      const existing = mockCustomProjects.get(key);
+      mockCustomProjects.set(key, {
+        id: existing?.id ?? matchedProject.id,
+        workspaceId: matchedWorkspaceId,
+        name: matchedProject.name,
+        description: existing?.description ?? matchedProject.description,
+        status: existing?.status ?? matchedProject.status,
+        rollingBrief,
+        updatedAt: nowIso,
+      });
+
+      const refreshedHub = buildMockWorkspaceHub(matchedWorkspaceId);
+      const refreshed = refreshedHub.projects.find(
+        (p) => p.name.toLowerCase() === matchedProject!.name.toLowerCase()
+      );
+      if (!refreshed) {
+        throw new Error(`Project '${targetId}' not found after refresh`);
+      }
+      return structuredClone(refreshed);
+    },
+    setTrayRecordingState: async () => {},
+    subscribeGlobalTriggers: async () => () => {},
   };
 
   function matchSkillsForCaptureInMemory(cap: CaptureDetail): MatchedSkill[] {
@@ -8052,6 +8228,27 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       });
     }
     for (const cap of wsCaptures) {
+      const explicitLinks = mockCaptureProjectLinks.get(cap.id);
+      if (explicitLinks && explicitLinks.size > 0) {
+        for (const prj of projMap.values()) {
+          if (explicitLinks.has(prj.id)) {
+            if (!prj.captureIds.includes(cap.id)) {
+              prj.captureIds.push(cap.id);
+              prj.meetingCount += 1;
+              prj.totalMeetingMs += cap.durationMs;
+            }
+            for (const t of cap.tags) {
+              if (!prj.recurringTopics.includes(t)) prj.recurringTopics.push(t);
+            }
+            for (const s of cap.speakers) {
+              if (!s.isSelf && s.name && !prj.personNames.includes(s.name)) {
+                prj.personNames.push(s.name);
+              }
+            }
+          }
+        }
+        continue;
+      }
       const projName = (cap.folder || cap.subArea || "").trim();
       if (!projName || /^(work|professional|private|unsorted|general)$/i.test(projName)) {
         continue;
@@ -8680,6 +8877,21 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
           name: "get_project_tracking",
           description:
             "Read optional workspace outcomes, meeting progress, and project tracks",
+        },
+        {
+          name: "get_project_brief",
+          description:
+            "Read a project's rolling brief, open commitments, and linked capture summaries (strictly excluding private notes).",
+        },
+        {
+          name: "get_person_context",
+          description:
+            "Read a person's CRM summary, open commitments, and linked capture summaries (strictly excluding private notes).",
+        },
+        {
+          name: "daily_digest",
+          description:
+            "Read the workspace daily scrub digest: due/overdue commitments, deferrals, recent recaps, pre-call briefs, and hub counts (strictly excluding private notes).",
         },
       ],
       resources: [

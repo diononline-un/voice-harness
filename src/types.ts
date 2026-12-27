@@ -794,6 +794,8 @@ export interface RecordingSessionStatus {
   elapsedMs: number;
   micLevel: number;
   appLevel: number;
+  micSilentSecs?: number;
+  appSilentSecs?: number;
   captureKind: CaptureKind;
   selectedStreams: DetectedAudioStream[];
   targetArea: Area;
@@ -1012,6 +1014,7 @@ export interface CaptureWorkbenchPrefs {
   preferredMicDeviceId?: string | null;
   autoPasteDictation?: boolean;
   pasteShortcutStyle?: "ctrl_v" | "ctrl_shift_v" | "shift_insert" | (string & {});
+  autoWrapMeetings?: boolean;
 }
 
 export type NotionParentKind = "page" | "database";

@@ -81,7 +81,9 @@ describe("Voice Harness v1.2 Minimal Glassy Experience", () => {
       within(sidebar).getByPlaceholderText(/Selbstständigkeit/i),
       "Selbstständigkeit/Kunde Alpha"
     );
-    await user.click(within(sidebar).getByRole("button", { name: "Save" }));
+    await user.click(
+      within(sidebar).getByRole("button", { name: /^(Save|Add)$/i })
+    );
     expect(within(sidebar).getByText("Kunde Alpha")).toBeInTheDocument();
 
     await user.click(within(sidebar).getByRole("tab", { name: "Topics" }));
@@ -357,7 +359,9 @@ describe("Voice Harness v1.2 Minimal Glassy Experience", () => {
       within(sidebar).getByPlaceholderText(/Project \/ topic cluster/i),
       "Kunde Nordwind"
     );
-    await user.click(within(sidebar).getByRole("button", { name: "Save" }));
+    await user.click(
+      within(sidebar).getByRole("button", { name: /^(Save|Add)$/i })
+    );
 
     const hubCard = await screen.findByLabelText("Project Kunde Nordwind");
     expect(hubCard).toBeInTheDocument();
@@ -1019,5 +1023,180 @@ describe("Voice Harness v1.2 Minimal Glassy Experience", () => {
       playSpy.mockRestore();
       pauseSpy.mockRestore();
     }
+  });
+
+  it("supports v1.8 Editable CRM/Project Hub (+ Project, inline edit Project/Person, Refresh Brief, and Note-header Project link chip) with zero native <select>", async () => {
+    const user = userEvent.setup();
+    const client = createInMemoryIpcClient();
+    const { container } = render(<App client={client} initialView="notes" />);
+
+    const sidebar = await screen.findByRole("complementary", {
+      name: "Library navigation",
+    });
+
+    // 1. Quick-create a project via + Project in Sidebar
+    await user.click(within(sidebar).getByRole("tab", { name: "Projects" }));
+    await user.click(within(sidebar).getByRole("button", { name: "+ Project" }));
+    await user.type(
+      within(sidebar).getByLabelText("New project name"),
+      "Atlas Platform"
+    );
+    await user.click(within(sidebar).getByRole("button", { name: "Add" }));
+
+    const projectCard = await screen.findByLabelText("Project Atlas Platform");
+    expect(projectCard).toBeInTheDocument();
+
+    // 2. Inline edit Project status (GlassSelect) and description
+    await user.click(within(projectCard).getByRole("button", { name: "Edit" }));
+    expect(container.querySelector("select")).toBeNull();
+    await user.click(
+      within(projectCard).getByRole("button", { name: "Project status" })
+    );
+    await user.click(
+      await within(projectCard).findByRole("option", { name: "At risk" })
+    );
+    await user.type(
+      within(projectCard).getByLabelText("Description"),
+      "Core Wayland voice pipeline"
+    );
+    await user.click(within(projectCard).getByRole("button", { name: "Save" }));
+
+    expect(
+      await within(projectCard).findByText("Core Wayland voice pipeline")
+    ).toBeInTheDocument();
+    expect(within(projectCard).getByText("At risk")).toBeInTheDocument();
+
+    // 3. Link active note to Atlas Platform from Note header Project GlassSelect
+    const projectSelectTrigger = await screen.findByRole("button", {
+      name: "Link note to project",
+    });
+    await user.click(projectSelectTrigger);
+    await user.click(
+      await screen.findByRole("option", { name: "Atlas Platform" })
+    );
+    await waitFor(() => {
+      expect(projectSelectTrigger).toHaveTextContent("Atlas Platform");
+    });
+
+    // 4. Refresh Brief aggregates status and linked notes
+    await user.click(
+      within(projectCard).getByRole("button", { name: "Refresh Brief" })
+    );
+    expect(
+      await within(projectCard).findByText(/Status: at_risk/i)
+    ).toBeInTheDocument();
+
+    // 5. Quick-create & inline edit a Person in Persons tab
+    await user.click(within(sidebar).getByRole("tab", { name: "Persons" }));
+    await user.click(within(sidebar).getByRole("button", { name: "+ Person" }));
+    await user.type(
+      within(sidebar).getByLabelText("New person name"),
+      "Elena Voss"
+    );
+    await user.click(within(sidebar).getByRole("button", { name: "Add" }));
+
+    const personCard = await screen.findByLabelText("Person Elena Voss");
+    await user.click(within(personCard).getByRole("button", { name: "Edit" }));
+    await user.type(
+      within(personCard).getByLabelText("Role / Org"),
+      "Staff Architect · Acme"
+    );
+    await user.type(
+      within(personCard).getByLabelText("Email"),
+      "elena@acme.dev"
+    );
+    await user.click(within(personCard).getByRole("button", { name: "Save" }));
+
+    expect(
+      await within(personCard).findByText(
+        /Staff Architect · Acme · elena@acme\.dev/i
+      )
+    ).toBeInTheDocument();
+    expect(container.querySelector("select")).toBeNull();
+  });
+
+  it("shows a 6-second Undo toast on note deletion and restores the note immediately on Undo", async () => {
+    const user = userEvent.setup();
+    const client = createInMemoryIpcClient();
+    const deleteSpy = vi.spyOn(client, "deleteCapture");
+    render(<App client={client} initialView="notes" />);
+
+    await screen.findByLabelText("Recording metadata");
+    const originalTitle = screen.getByRole("heading", { level: 2 }).textContent;
+
+    await user.click(
+      screen.getByRole("button", { name: "Note actions and deletion" })
+    );
+    await user.click(
+      await screen.findByRole("menuitem", { name: /Delete note & audio/i })
+    );
+    await user.click(
+      await screen.findByRole("menuitem", { name: /Confirm permanent delete/i })
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { level: 2 }).textContent).not.toBe(
+        originalTitle
+      );
+    });
+    expect(deleteSpy).not.toHaveBeenCalled();
+
+    const undoBtn = await screen.findByRole("button", { name: "Undo" });
+    await user.click(undoBtn);
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { level: 2 }).textContent).toBe(
+        originalTitle
+      );
+    });
+    expect(await screen.findByText("Restored note.")).toBeInTheDocument();
+    expect(deleteSpy).not.toHaveBeenCalled();
+  });
+
+  it("renders Mic/Sys live level meters during recording and toggles Auto-wrap meetings on Stop in Settings", async () => {
+    const user = userEvent.setup();
+    const client = createInMemoryIpcClient();
+    const { container } = render(<App client={client} />);
+
+    await screen.findByRole("heading", { name: "Voice Harness" });
+    await user.click(screen.getByRole("button", { name: /Record Meeting/i }));
+
+    const meters = await screen.findByLabelText("Live audio input levels");
+    expect(within(meters).getByText("Mic")).toBeInTheDocument();
+    expect(within(meters).getByText("Sys")).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: /Finish & Transcribe/i })
+    );
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: /Finish & Transcribe/i })
+      ).not.toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole("button", { name: "Open Settings" }));
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    await user.click(
+      within(dialog).getByRole("button", { name: "Audio & Look" })
+    );
+
+    const autoWrapSwitch = await within(dialog).findByRole("switch", {
+      name: "Auto-wrap meetings on Stop",
+    });
+    expect(autoWrapSwitch).toHaveAttribute("aria-checked", "true");
+
+    await user.click(autoWrapSwitch);
+    await waitFor(() => {
+      expect(autoWrapSwitch).toHaveAttribute("aria-checked", "false");
+    });
+    expect(
+      await within(dialog).findByText(/Auto-wrap meetings on Stop disabled/i)
+    ).toBeInTheDocument();
+
+    await user.click(autoWrapSwitch);
+    await waitFor(() => {
+      expect(autoWrapSwitch).toHaveAttribute("aria-checked", "true");
+    });
+    expect(container.querySelector("select")).toBeNull();
   });
 });

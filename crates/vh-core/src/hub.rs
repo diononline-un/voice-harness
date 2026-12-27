@@ -180,6 +180,16 @@ pub struct ClientRecapDraft {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct LinkedCaptureExcerpt {
+    pub id: String,
+    pub title: String,
+    pub recorded_at: String,
+    pub duration_ms: i64,
+    pub summary_excerpt: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WorkspaceHubSnapshot {
     pub workspace_id: String,
     pub projects: Vec<ProjectHubSummary>,
@@ -705,6 +715,138 @@ impl VhService {
             params![capture_id, project_id],
         )?;
         Ok(())
+    }
+
+    /// Loads compact capture metadata + polish summary or top transcript excerpt
+    /// for up to `limit` captures in the given order.
+    /// HARD SECURITY INVARIANT: Never reads `capture_private_notes`.
+    pub(crate) fn load_linked_capture_excerpts(
+        &self,
+        capture_ids: &[String],
+        limit: usize,
+    ) -> VhResult<Vec<LinkedCaptureExcerpt>> {
+        let conn = self.lock_conn()?;
+        load_linked_capture_excerpts_in_conn(&conn, capture_ids, limit)
+    }
+
+    /// Synthesizes and persists a deterministic Markdown Rolling Brief for a project
+    /// from its latest 8 linked captures, open commitments, recurring topics, and meeting totals.
+    /// HARD SECURITY INVARIANT: Never reads `capture_private_notes`.
+    pub fn refresh_project_rolling_brief(
+        &self,
+        project_id: &str,
+        now: DateTime<Utc>,
+    ) -> VhResult<ProjectHubSummary> {
+        let project_id = project_id.trim();
+        let workspace_id: String = {
+            let conn = self.lock_conn()?;
+            conn.query_row(
+                "SELECT workspace_id FROM projects WHERE id = ?1",
+                params![project_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| VhError::NotFound(format!("Project '{project_id}' not found")))?
+        };
+
+        let hub = self.get_workspace_hub(&workspace_id, now)?;
+        let mut project = hub
+            .projects
+            .into_iter()
+            .find(|p| p.id == project_id)
+            .ok_or_else(|| VhError::NotFound(format!("Project '{project_id}' not found")))?;
+
+        let cap_set: HashSet<&str> = project.capture_ids.iter().map(String::as_str).collect();
+        let open_commitments: Vec<&CommitmentItem> = hub
+            .commitments
+            .iter()
+            .filter(|cm| {
+                cm.status == "open"
+                    && (cm.project_id.as_deref() == Some(project.id.as_str())
+                        || cm
+                            .capture_id
+                            .as_deref()
+                            .map(|cid| cap_set.contains(cid))
+                            .unwrap_or(false))
+            })
+            .collect();
+
+        let excerpts = self.load_linked_capture_excerpts(&project.capture_ids, 8)?;
+
+        let total_mins = (project.total_meeting_ms / 60_000).max(0);
+        let meeting_word = if project.meeting_count == 1 {
+            "meeting"
+        } else {
+            "meetings"
+        };
+
+        let mut lines = Vec::new();
+        lines.push(format!(
+            "Status: {} · {} {meeting_word} ({total_mins}m)",
+            project.status, project.meeting_count
+        ));
+
+        if !excerpts.is_empty() {
+            lines.push(String::new());
+            lines.push("Recent updates:".to_string());
+            for ex in &excerpts {
+                let date_short = ex.recorded_at.get(0..10).unwrap_or(ex.recorded_at.as_str());
+                if ex.summary_excerpt.is_empty() {
+                    lines.push(format!("- {date_short} · {}", ex.title));
+                } else {
+                    lines.push(format!(
+                        "- {date_short} · {}: {}",
+                        ex.title, ex.summary_excerpt
+                    ));
+                }
+            }
+        }
+
+        if !open_commitments.is_empty() {
+            lines.push(String::new());
+            lines.push("Open commitments:".to_string());
+            for c in open_commitments.iter().take(12) {
+                let dir_label = match c.direction.as_str() {
+                    "i_owe" => "I owe",
+                    "they_owe" => "They owe",
+                    _ => "Mutual",
+                };
+                let owner_part = if !c.owner_name.trim().is_empty() && c.direction != "i_owe" {
+                    format!(" ({})", c.owner_name.trim())
+                } else {
+                    String::new()
+                };
+                let due_part = c
+                    .deadline_at
+                    .as_deref()
+                    .and_then(|d| d.get(0..10))
+                    .map(|d| format!(" · due {d}"))
+                    .unwrap_or_default();
+                lines.push(format!("- [{dir_label}{owner_part}] {}{due_part}", c.text));
+            }
+        }
+
+        if !project.recurring_topics.is_empty() {
+            lines.push(String::new());
+            lines.push(format!(
+                "Recurring topics: {}",
+                project.recurring_topics.join(", ")
+            ));
+        }
+
+        let rolling_brief = lines.join("\n");
+        let now_iso = now.to_rfc3339_opts(SecondsFormat::Secs, true);
+        {
+            let conn = self.lock_conn()?;
+            conn.execute(
+                "UPDATE projects SET rolling_brief = ?1, updated_at = ?2 WHERE id = ?3",
+                params![&rolling_brief, &now_iso, project_id],
+            )?;
+        }
+
+        project.rolling_brief = rolling_brief;
+        project.updated_at = now_iso;
+        Ok(project)
     }
 
     pub fn upsert_commitment(
@@ -1312,6 +1454,92 @@ impl VhService {
 // ============================================================================
 // Internal SQLite Queries & Analytics Builders
 // ============================================================================
+
+fn truncate_single_line(raw: &str, max_chars: usize) -> String {
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() <= max_chars {
+        return collapsed;
+    }
+    let truncated: String = collapsed.chars().take(max_chars.saturating_sub(1)).collect();
+    format!("{}…", truncated.trim_end())
+}
+
+/// Loads compact capture metadata + polish summary or top transcript excerpt.
+/// HARD SECURITY INVARIANT: Never queries `capture_private_notes`.
+fn load_linked_capture_excerpts_in_conn(
+    conn: &Connection,
+    capture_ids: &[String],
+    limit: usize,
+) -> VhResult<Vec<LinkedCaptureExcerpt>> {
+    let mut out = Vec::new();
+    for cid in capture_ids.iter().take(limit) {
+        let row: Option<(String, String, String, i64, Option<String>, Option<String>)> = conn
+            .query_row(
+                "SELECT c.id, c.title, c.recorded_at, c.duration_ms,
+                        (SELECT summary FROM polish_outputs po WHERE po.capture_id = c.id ORDER BY version_num DESC LIMIT 1),
+                        (SELECT content_md FROM polish_outputs po WHERE po.capture_id = c.id ORDER BY version_num DESC LIMIT 1)
+                 FROM captures c
+                 WHERE c.id = ?1",
+                params![cid],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((id, title, recorded_at, duration_ms, summary_opt, content_md_opt)) = row else {
+            continue;
+        };
+
+        let polish_excerpt = summary_opt
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| truncate_single_line(s, 220))
+            .or_else(|| {
+                content_md_opt.as_deref().and_then(|md| {
+                    md.lines()
+                        .map(|l| l.trim().trim_start_matches(['#', '-', '*', ' ']).trim())
+                        .find(|l| !l.is_empty())
+                        .map(|l| truncate_single_line(l, 220))
+                })
+            });
+
+        let summary_excerpt = match polish_excerpt {
+            Some(ex) => ex,
+            None => {
+                let mut blk_stmt = conn.prepare(
+                    "SELECT text FROM transcript_blocks WHERE capture_id = ?1 ORDER BY seq ASC LIMIT 3",
+                )?;
+                let blk_texts: Vec<String> = blk_stmt
+                    .query_map(params![&id], |r| r.get(0))?
+                    .collect::<Result<_, _>>()?;
+                let joined = blk_texts
+                    .iter()
+                    .map(|t| t.trim())
+                    .filter(|t| !t.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                truncate_single_line(&joined, 220)
+            }
+        };
+
+        out.push(LinkedCaptureExcerpt {
+            id,
+            title,
+            recorded_at,
+            duration_ms,
+            summary_excerpt,
+        });
+    }
+    Ok(out)
+}
 
 fn load_commitments_in_conn(conn: &Connection, workspace_id: &str) -> VhResult<Vec<CommitmentItem>> {
     let mut stmt = conn.prepare(
@@ -1921,5 +2149,218 @@ mod tests {
         let hub = svc.get_workspace_hub(&ws.id, now).unwrap();
         assert!(hub.persons.iter().any(|p| p.name == "Lea Weber" && p.total_meeting_ms == 1_800_000));
         assert!(hub.projects.iter().any(|p| p.name == "Client Alpha" && p.deferred_total == 1));
+    }
+
+    #[test]
+    fn refresh_project_rolling_brief_aggregates_summaries_commitments_and_excludes_private_notes() {
+        let dir = TempDir::new().unwrap();
+        let day1 = Utc.with_ymd_and_hms(2026, 12, 26, 10, 0, 0).unwrap();
+        let day2 = Utc.with_ymd_and_hms(2026, 12, 28, 10, 0, 0).unwrap();
+        let svc = VhService::open(dir.path().join("archive.db"), dir.path().join("cfg")).unwrap();
+        let ws = svc.create_workspace("Consulting", day1).unwrap();
+
+        let cap1 = svc
+            .create_capture(
+                NewCaptureInput {
+                    workspace_id: ws.id.clone(),
+                    title: "Phoenix Architecture Sync".into(),
+                    capture_kind: CaptureKind::CaptureMeeting,
+                    area: Some(Area::Meetings),
+                    sub_area: Some("Work".into()),
+                    folder: Some("Project Phoenix".into()),
+                    pinned: false,
+                    media_type: MediaType::Audio,
+                    media_storage_kind: MediaStorageKind::Managed,
+                    media_path: None,
+                    source_label: "PipeWire".into(),
+                    asr_model: "parakeet-ultra-Q8_0".into(),
+                    duration_ms: 1_800_000,
+                    waveform_peaks_20hz: vec![],
+                    tags: vec!["migration".into()],
+                    speakers: vec![NewSpeakerInput {
+                        slot_id: "spk-1".into(),
+                        name: "Jonas Lind".into(),
+                        is_self: false,
+                        color_var: "--spk-1".into(),
+                        talk_ms: Some(900_000),
+                    }],
+                    blocks: vec![NewBlockInput {
+                        start_ms: 0,
+                        end_ms: 5000,
+                        speaker_slot_id: Some("spk-1".into()),
+                        text: "Migrated event queue to SQLite WAL mode.".into(),
+                    }],
+                    suggested_destination: None,
+                    recorded_at: Some(day1.to_rfc3339()),
+                },
+                day1,
+            )
+            .unwrap();
+
+        let cap2 = svc
+            .create_capture(
+                NewCaptureInput {
+                    workspace_id: ws.id.clone(),
+                    title: "Phoenix Cutover Review".into(),
+                    capture_kind: CaptureKind::CaptureMeeting,
+                    area: Some(Area::Meetings),
+                    sub_area: Some("Work".into()),
+                    folder: Some("Project Phoenix".into()),
+                    pinned: false,
+                    media_type: MediaType::Audio,
+                    media_storage_kind: MediaStorageKind::Managed,
+                    media_path: None,
+                    source_label: "PipeWire".into(),
+                    asr_model: "parakeet-ultra-Q8_0".into(),
+                    duration_ms: 900_000,
+                    waveform_peaks_20hz: vec![],
+                    tags: vec!["migration".into()],
+                    speakers: vec![NewSpeakerInput {
+                        slot_id: "spk-1".into(),
+                        name: "Jonas Lind".into(),
+                        is_self: false,
+                        color_var: "--spk-1".into(),
+                        talk_ms: Some(450_000),
+                    }],
+                    blocks: vec![NewBlockInput {
+                        start_ms: 0,
+                        end_ms: 5000,
+                        speaker_slot_id: Some("spk-1".into()),
+                        text: "Raw transcript fallback text.".into(),
+                    }],
+                    suggested_destination: None,
+                    recorded_at: Some(day2.to_rfc3339()),
+                },
+                day2,
+            )
+            .unwrap();
+
+        // Persist a polish summary on cap2 so brief picks polish summary over transcript
+        svc.ensure_builtin_profiles(day2).unwrap();
+        svc.persist_polish_result(
+            &ws.id,
+            &cap2.id,
+            &cap2.title,
+            cap2.duration_ms,
+            "prof-meeting-distill",
+            "Meeting Distill",
+            "local",
+            "test-model",
+            120,
+            crate::polish::ParsedPolishPayload {
+                summary: "Cutover window locked for Friday 18:00 UTC with rollback runbook.".into(),
+                content_md: "- Cutover locked".into(),
+                tasks: vec![],
+                memory_cards: vec![],
+            },
+            day2,
+        )
+        .unwrap();
+
+        // Plant private notes on both captures that must NEVER leak into rolling_brief
+        svc.upsert_private_note(&cap1.id, "PRIVATE_SENTINEL_ALPHA: internal margin risk", day2)
+            .unwrap();
+        svc.upsert_private_note(&cap2.id, "PRIVATE_SENTINEL_BETA: vendor escalation", day2)
+            .unwrap();
+
+        let hub = svc.get_workspace_hub(&ws.id, day2).unwrap();
+        let proj = hub
+            .projects
+            .iter()
+            .find(|p| p.name == "Project Phoenix")
+            .unwrap()
+            .clone();
+
+        svc.upsert_commitment(
+            UpsertCommitmentInput {
+                workspace_id: ws.id.clone(),
+                capture_id: Some(cap2.id.clone()),
+                project_id: Some(proj.id.clone()),
+                person_id: None,
+                direction: Some("i_owe".into()),
+                text: "Send cutover runbook".into(),
+                owner_name: Some("You".into()),
+                evidence_quote: None,
+                source_ms: Some(0),
+                deadline_at: Some("2026-12-30T17:00:00Z".into()),
+                due_hint: None,
+            },
+            day2,
+        )
+        .unwrap();
+        svc.upsert_commitment(
+            UpsertCommitmentInput {
+                workspace_id: ws.id.clone(),
+                capture_id: Some(cap2.id.clone()),
+                project_id: Some(proj.id.clone()),
+                person_id: None,
+                direction: Some("they_owe".into()),
+                text: "Confirm DNS TTL lowered".into(),
+                owner_name: Some("Jonas Lind".into()),
+                evidence_quote: None,
+                source_ms: Some(0),
+                deadline_at: None,
+                due_hint: None,
+            },
+            day2,
+        )
+        .unwrap();
+        svc.upsert_commitment(
+            UpsertCommitmentInput {
+                workspace_id: ws.id.clone(),
+                capture_id: Some(cap2.id.clone()),
+                project_id: Some(proj.id.clone()),
+                person_id: None,
+                direction: Some("mutual".into()),
+                text: "Run joint smoke test".into(),
+                owner_name: None,
+                evidence_quote: None,
+                source_ms: Some(0),
+                deadline_at: None,
+                due_hint: None,
+            },
+            day2,
+        )
+        .unwrap();
+
+        let refreshed = svc.refresh_project_rolling_brief(&proj.id, day2).unwrap();
+        assert!(refreshed.rolling_brief.contains("Status: active · 2 meetings (45m)"));
+        assert!(refreshed.rolling_brief.contains("Recent updates:"));
+        assert!(refreshed
+            .rolling_brief
+            .contains("Cutover window locked for Friday 18:00 UTC with rollback runbook."));
+        assert!(refreshed
+            .rolling_brief
+            .contains("Migrated event queue to SQLite WAL mode."));
+        assert!(refreshed.rolling_brief.contains("Open commitments:"));
+        assert!(refreshed
+            .rolling_brief
+            .contains("[I owe] Send cutover runbook · due 2026-12-30"));
+        assert!(refreshed
+            .rolling_brief
+            .contains("[They owe (Jonas Lind)] Confirm DNS TTL lowered"));
+        assert!(refreshed
+            .rolling_brief
+            .contains("[Mutual] Run joint smoke test"));
+        assert!(refreshed
+            .rolling_brief
+            .contains("Recurring topics: migration"));
+        assert!(!refreshed.rolling_brief.contains("PRIVATE_SENTINEL_ALPHA"));
+        assert!(!refreshed.rolling_brief.contains("PRIVATE_SENTINEL_BETA"));
+
+        // Persisted in SQLite across fresh hub read
+        let reloaded = svc.get_workspace_hub(&ws.id, day2).unwrap();
+        let stored = reloaded
+            .projects
+            .iter()
+            .find(|p| p.id == proj.id)
+            .unwrap();
+        assert_eq!(stored.rolling_brief, refreshed.rolling_brief);
+
+        // Missing project returns VhError::NotFound
+        let err = svc
+            .refresh_project_rolling_brief("prj-does-not-exist", day2)
+            .unwrap_err();
+        assert!(matches!(err, VhError::NotFound(_)));
     }
 }

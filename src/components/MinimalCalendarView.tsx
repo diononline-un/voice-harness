@@ -7,7 +7,7 @@ import type {
 import {
   IconChevronLeft,
   IconChevronRight,
-  IconMic,
+  IconRadio,
   IconRefresh,
 } from "./Icons";
 
@@ -66,6 +66,7 @@ export function MinimalCalendarView({
 }: MinimalCalendarViewProps): React.ReactElement {
   const [range, setRange] = useState<CalendarRangeMode>("5d");
   const [dayOffset, setDayOffset] = useState(0);
+  const [monthOffset, setMonthOffset] = useState(0);
   const [collapsed, setCollapsed] = useState(false);
   const [quickUrl, setQuickUrl] = useState("");
   const [busy, setBusy] = useState(false);
@@ -78,18 +79,22 @@ export function MinimalCalendarView({
   const switchRange = async (next: CalendarRangeMode) => {
     setRange(next);
     setDayOffset(0);
+    setMonthOffset(0);
     const days = next === "5d" ? 5 : next === "7d" ? 7 : 31;
     await onRefresh(days);
   };
 
-  const stepDays = effectiveRange === "5d" ? 5 : effectiveRange === "7d" ? 7 : 28;
+  const stepDays = effectiveRange === "5d" ? 5 : 7;
 
   const anchorDate = useMemo(() => {
     const d = new Date();
     d.setHours(0, 0, 0, 0);
+    if (effectiveRange === "month") {
+      return new Date(d.getFullYear(), d.getMonth() + monthOffset, 1);
+    }
     d.setDate(d.getDate() + dayOffset);
     return d;
-  }, [dayOffset]);
+  }, [dayOffset, monthOffset, effectiveRange]);
 
   const monthHeading = useMemo(
     () =>
@@ -102,15 +107,47 @@ export function MinimalCalendarView({
 
   const dayColumns = useMemo(() => {
     const todayKey = sameDayKey(new Date());
-    const count = effectiveRange === "5d" ? 5 : effectiveRange === "7d" ? 7 : 28;
     const cols: {
       key: string;
       weekday: string;
       dayNum: number;
       isToday: boolean;
+      isOutsideMonth: boolean;
       events: UpcomingCalendarEvent[];
     }[] = [];
 
+    if (effectiveRange === "month") {
+      const year = anchorDate.getFullYear();
+      const month = anchorDate.getMonth();
+      const firstOfMonth = new Date(year, month, 1);
+      const lastOfMonth = new Date(year, month + 1, 0);
+      // Monday-first grid offset (0 = Mon .. 6 = Sun)
+      const leadDays = (firstOfMonth.getDay() + 6) % 7;
+      const totalCells = Math.ceil((leadDays + lastOfMonth.getDate()) / 7) * 7;
+      const gridStart = new Date(year, month, 1 - leadDays);
+      for (let i = 0; i < totalCells; i += 1) {
+        const d = new Date(
+          gridStart.getFullYear(),
+          gridStart.getMonth(),
+          gridStart.getDate() + i
+        );
+        const key = sameDayKey(d);
+        cols.push({
+          key,
+          weekday: d.toLocaleDateString(undefined, { weekday: "short" }),
+          dayNum: d.getDate(),
+          isToday: key === todayKey,
+          isOutsideMonth: d.getMonth() !== month,
+          events: events.filter((ev) => {
+            const parsed = new Date(ev.startsAt);
+            return !Number.isNaN(parsed.getTime()) && sameDayKey(parsed) === key;
+          }),
+        });
+      }
+      return cols;
+    }
+
+    const count = effectiveRange === "5d" ? 5 : 7;
     for (let i = 0; i < count; i += 1) {
       const d = new Date(anchorDate.getTime() + i * 86_400_000);
       const key = sameDayKey(d);
@@ -119,6 +156,7 @@ export function MinimalCalendarView({
         weekday: d.toLocaleDateString(undefined, { weekday: "short" }),
         dayNum: d.getDate(),
         isToday: key === todayKey,
+        isOutsideMonth: false,
         events: events.filter((ev) => {
           const parsed = new Date(ev.startsAt);
           return !Number.isNaN(parsed.getTime()) && sameDayKey(parsed) === key;
@@ -248,14 +286,21 @@ export function MinimalCalendarView({
               type="button"
               className="vh-icon-pill vh-icon-pill-sm vh-magnetic"
               aria-label="Previous range"
-              onClick={() => setDayOffset((d) => d - stepDays)}
+              onClick={() =>
+                effectiveRange === "month"
+                  ? setMonthOffset((m) => m - 1)
+                  : setDayOffset((d) => d - stepDays)
+              }
             >
               <IconChevronLeft size={14} />
             </button>
             <button
               type="button"
               className="vh-ghost-pill vh-magnetic"
-              onClick={() => setDayOffset(0)}
+              onClick={() => {
+                setDayOffset(0);
+                setMonthOffset(0);
+              }}
             >
               Today
             </button>
@@ -263,7 +308,11 @@ export function MinimalCalendarView({
               type="button"
               className="vh-icon-pill vh-icon-pill-sm vh-magnetic"
               aria-label="Next range"
-              onClick={() => setDayOffset((d) => d + stepDays)}
+              onClick={() =>
+                effectiveRange === "month"
+                  ? setMonthOffset((m) => m + 1)
+                  : setDayOffset((d) => d + stepDays)
+              }
             >
               <IconChevronRight size={14} />
             </button>
@@ -308,7 +357,9 @@ export function MinimalCalendarView({
         {dayColumns.map((col) => (
           <div
             key={col.key}
-            className={`vh-cal-cell ${col.isToday ? "is-today" : ""}`}
+            className={`vh-cal-cell ${col.isToday ? "is-today" : ""} ${
+              col.isOutsideMonth ? "is-outside" : ""
+            }`}
           >
             <div className="vh-cal-cell-head">
               <span className="vh-cal-weekday">{col.weekday}</span>
@@ -395,7 +446,7 @@ export function MinimalCalendarView({
                     className="vh-pill-btn vh-pill-btn-primary vh-magnetic"
                     onClick={() => void onPrepareEvent(currentOrNext, true)}
                   >
-                    <IconMic size={14} />
+                    <IconRadio size={14} />
                     <span>Record Meeting</span>
                   </button>
                 </div>

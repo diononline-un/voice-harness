@@ -7,6 +7,7 @@ import type {
   ProjectHubSummary,
 } from "../types";
 import { GlassSelect } from "./GlassSelect";
+import { IconClose } from "./Icons";
 
 export interface HubDetailPanelProps {
   project: ProjectHubSummary | null;
@@ -66,6 +67,7 @@ export function HubDetailPanel({
   const title = project ? project.name : person!.name;
   const captureIds = project ? project.captureIds : person!.captureIds;
   const captureSet = new Set(captureIds);
+  const meetingCount = project ? project.meetingCount : person!.meetingCount;
 
   const relevantCommitments = commitments.filter((c) => {
     if (c.status !== "open") return false;
@@ -114,7 +116,7 @@ export function HubDetailPanel({
       <header className="vh-hub-detail-header">
         <div>
           <span className="vh-micro-label">
-            {isProject ? "Project Cluster" : "Person"}
+            {isProject ? "Project" : "Person"}
           </span>
           <h3 className="vh-hub-detail-title">{title}</h3>
           {person?.roleOrOrg && (
@@ -129,17 +131,18 @@ export function HubDetailPanel({
         </div>
         <button
           type="button"
-          className="vh-ghost-pill"
+          className="vh-icon-pill vh-icon-pill-sm"
           onClick={onClose}
           aria-label="Close hub detail"
+          title="Close"
         >
-          Close
+          <IconClose size={14} />
         </button>
       </header>
 
       <div className="vh-hub-metrics-row">
         <span className="vh-meta-pill num">
-          {project ? project.meetingCount : person!.meetingCount} meetings ·{" "}
+          {meetingCount} {meetingCount === 1 ? "meeting" : "meetings"} ·{" "}
           {formatMinutes(
             project ? project.totalMeetingMs : person!.totalMeetingMs
           )}
@@ -255,7 +258,7 @@ export function HubDetailPanel({
           <input
             type="text"
             className="vh-pill-input vh-due-input"
-            placeholder="Due (e.g. morgen / Friday)"
+            placeholder="Due (e.g. tomorrow / Fri)"
             value={newDue}
             onChange={(e) => setNewDue(e.target.value)}
             aria-label="Commitment due hint"

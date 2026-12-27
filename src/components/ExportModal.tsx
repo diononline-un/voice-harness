@@ -6,6 +6,7 @@ import type {
   WorkspaceExportReport,
   WorkspaceSummary,
 } from "../types";
+import { IconClose } from "./Icons";
 
 export interface ExportModalProps {
   isOpen: boolean;
@@ -92,10 +93,16 @@ export function ExportModal({
         aria-label="Export archive"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="quiet-header-row">
+        <div className="vh-settings-header">
           <h2 className="vh-modal-title">Export archive</h2>
-          <button type="button" className="quiet-tab" onClick={onClose}>
-            Close
+          <button
+            type="button"
+            className="vh-icon-pill"
+            onClick={onClose}
+            aria-label="Close export"
+            title="Close"
+          >
+            <IconClose size={16} />
           </button>
         </div>
 

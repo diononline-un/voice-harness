@@ -213,7 +213,7 @@ describe("Voice Harness v1.2 Minimal Glassy Experience", () => {
     const dialog = await screen.findByRole("dialog", { name: "Settings" });
     expect(dialog.querySelector("select")).toBeNull();
 
-    await user.click(within(dialog).getByRole("button", { name: "Notion & Connectors" }));
+    await user.click(within(dialog).getByRole("button", { name: "Connectors" }));
     await user.type(
       within(dialog).getByLabelText("Notion target ID"),
       "0123456789abcdef0123456789abcdef"
@@ -259,7 +259,7 @@ describe("Voice Harness v1.2 Minimal Glassy Experience", () => {
     expect(dialog.querySelector("select")).toBeNull();
 
     await user.click(
-      within(dialog).getByRole("button", { name: "Audio, Storage & Look" })
+      within(dialog).getByRole("button", { name: "Audio & Look" })
     );
     const micTrigger = await within(dialog).findByRole("button", {
       name: "Microphone input device",
@@ -322,7 +322,7 @@ describe("Voice Harness v1.2 Minimal Glassy Experience", () => {
 
     // Notion Test Connection
     await user.click(
-      within(dialog).getByRole("button", { name: "Notion & Connectors" })
+      within(dialog).getByRole("button", { name: "Connectors" })
     );
     await user.type(
       within(dialog).getByLabelText("Notion target ID"),
@@ -386,9 +386,9 @@ describe("Voice Harness v1.2 Minimal Glassy Experience", () => {
     const recapBody = within(recapDialog).getByLabelText("Recap body") as HTMLTextAreaElement;
     expect(recapBody.value).not.toContain("TOP_SECRET_MARGIN_42PCT");
 
-    // Switch to Pseudonymized Transcript (Claude / MCP) tab
+    // Switch to PII-Safe Transcript (MCP / Claude) tab
     await user.click(
-      within(recapDialog).getByRole("button", { name: /Pseudonymized Transcript/i })
+      within(recapDialog).getByRole("button", { name: /PII-Safe Transcript|Pseudonymized Transcript/i })
     );
     const pseudoBox = (await within(recapDialog).findByLabelText(
       "Pseudonymized transcript"
@@ -416,7 +416,7 @@ describe("Voice Harness v1.2 Minimal Glassy Experience", () => {
     const localLlmSection = within(dialog).getByLabelText("Local polishing LLM engine");
     await user.click(
       within(localLlmSection).getByRole("button", {
-        name: "Install Local AI Engine",
+        name: "Install Engine",
       })
     );
     expect(
@@ -424,7 +424,7 @@ describe("Voice Harness v1.2 Minimal Glassy Experience", () => {
     ).toBeInTheDocument();
 
     await user.click(
-      within(dialog).getByRole("button", { name: "Audio, Storage & Look" })
+      within(dialog).getByRole("button", { name: "Audio & Look" })
     );
     const listenerSection = within(dialog).getByLabelText("Always-on call listener");
     await user.click(
@@ -449,7 +449,7 @@ describe("Voice Harness v1.2 Minimal Glassy Experience", () => {
 
     const profileSection = within(dialog).getByLabelText("Processing mode profile");
     await user.click(
-      within(profileSection).getByRole("button", { name: /Cloud API \(Low-RAM\)/i })
+      within(profileSection).getByRole("button", { name: /Cloud API/i })
     );
     expect(
       await within(dialog).findByLabelText("Cloud speech-to-text configuration")
@@ -474,7 +474,7 @@ describe("Voice Harness v1.2 Minimal Glassy Experience", () => {
 
     // 2. Connectors -> GitHub Repository Context (Link & Sync)
     await user.click(
-      within(dialog).getByRole("button", { name: "Notion & Connectors" })
+      within(dialog).getByRole("button", { name: "Connectors" })
     );
     const ghCard = within(dialog).getByLabelText("GitHub repository context");
     expect(within(ghCard).getByText("diononline-un/heroflow-skills")).toBeInTheDocument();
@@ -487,7 +487,7 @@ describe("Voice Harness v1.2 Minimal Glassy Experience", () => {
 
     // 3. Appearance -> Voicey Companion & App Updates (GitHub Releases)
     await user.click(
-      within(dialog).getByRole("button", { name: "Audio, Storage & Look" })
+      within(dialog).getByRole("button", { name: "Audio & Look" })
     );
     const voiceyCard = within(dialog).getByLabelText("Voicey floating companion");
     expect(within(voiceyCard).getByText(/open-floating true/i)).toBeInTheDocument();
@@ -499,7 +499,7 @@ describe("Voice Harness v1.2 Minimal Glassy Experience", () => {
       within(updatesCard).getByRole("button", { name: "Check for Updates" })
     );
     expect(
-      await within(updatesCard).findByText(/Voice Harness v1\.6\.0/i)
+      await within(updatesCard).findByText(/Voice Harness v1\.6\.1/i)
     ).toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "Close settings" }));
 
@@ -563,7 +563,7 @@ describe("Voice Harness v1.2 Minimal Glassy Experience", () => {
       name: /Voicey context suggestions/i,
     });
     const scanBtn = within(voiceyPanel).queryByRole("button", {
-      name: /Check Context/i,
+      name: /Scan|Check Context/i,
     });
     if (scanBtn) {
       await user.click(scanBtn);

@@ -731,6 +731,25 @@ pub(crate) fn build_loopback_aware_http_client(target_url: &str) -> VhResult<req
         .map_err(|e| VhError::Provider(format!("Failed to initialize HTTP client: {e}")))
 }
 
+/// HTTP client for large streaming downloads (GGUF models, native runtimes, release bundles).
+/// Uses connect + per-read stall timeouts instead of a 60s total-request timeout so multi-GB
+/// downloads complete reliably on any connection speed.
+pub(crate) fn build_streaming_download_http_client(target_url: &str) -> VhResult<reqwest::Client> {
+    let mut builder = reqwest::Client::builder()
+        .connect_timeout(StdDuration::from_secs(30))
+        .read_timeout(StdDuration::from_secs(120));
+    let lower = target_url.to_ascii_lowercase();
+    if lower.starts_with("http://127.0.0.1")
+        || lower.starts_with("http://localhost")
+        || lower.starts_with("http://[::1]")
+    {
+        builder = builder.no_proxy();
+    }
+    builder
+        .build()
+        .map_err(|e| VhError::Provider(format!("Failed to initialize download HTTP client: {e}")))
+}
+
 /// 1-click async GGUF model downloader from Hugging Face (`huggingface.co/handy-computer/*-gguf`)
 /// with HTTP `Range` resume on `.part` files, streaming progress callback, GGUF header validation,
 /// and SHA-256 verification.
@@ -797,7 +816,7 @@ where
         .map(|m| m.len())
         .unwrap_or(0);
 
-    let client = build_loopback_aware_http_client(&url)?;
+    let client = build_streaming_download_http_client(&url)?;
     let mut req = client.get(&url);
     if existing_part_len > 0 {
         req = req.header("Range", format!("bytes={existing_part_len}-"));

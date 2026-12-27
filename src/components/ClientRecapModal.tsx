@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import type { ClientRecapDraft, PseudonymizeResult } from "../types";
-import { IconCopy, IconLock, IconSend, IconShield } from "./Icons";
+import { IconClose, IconCopy, IconLock, IconSend, IconShield } from "./Icons";
 
 export interface ClientRecapModalProps {
   open: boolean;
@@ -70,26 +70,22 @@ export function ClientRecapModal({
         aria-label="Client Recap"
       >
         <header className="vh-settings-header">
-          <div>
-            <h2>Client-Facing Recap &amp; Safe Handoff</h2>
-            <p className="vh-muted-copy">
-              Shareable summary with agreed next steps — strictly separated from private notes.
-            </p>
-          </div>
+          <h2>Client Recap</h2>
           <button
             type="button"
-            className="vh-pill-btn"
+            className="vh-icon-pill"
             onClick={onClose}
             aria-label="Close Client Recap"
+            title="Close"
           >
-            Done
+            <IconClose size={16} />
           </button>
         </header>
 
         <div className="vh-firewall-banner" role="status">
           <IconLock size={14} />
           <span>
-            <strong>Private Notes Excluded</strong> — Internal scratchpad notes and raw transcript are never included in client recaps.
+            <strong>Private Notes Excluded</strong> — Scratchpad notes never leave this workspace.
           </span>
         </div>
 
@@ -113,7 +109,7 @@ export function ClientRecapModal({
             }}
           >
             <IconShield size={13} />
-            <span>Pseudonymized Transcript (Claude / MCP)</span>
+            <span>PII-Safe Transcript (MCP / Claude)</span>
           </button>
         </nav>
 

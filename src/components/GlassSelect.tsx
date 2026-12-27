@@ -27,6 +27,7 @@ export function GlassSelect<T extends string = string>({
   align = "left",
 }: GlassSelectProps<T>): React.ReactElement {
   const [open, setOpen] = useState(false);
+  const [openUp, setOpenUp] = useState(false);
   const wrapRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -49,6 +50,25 @@ export function GlassSelect<T extends string = string>({
 
   const current = options.find((o) => o.value === value);
 
+  const handleToggle = () => {
+    setOpen((prev) => {
+      const next = !prev;
+      if (next && wrapRef.current) {
+        const rect = wrapRef.current.getBoundingClientRect();
+        const scrollParent = wrapRef.current.closest(
+          ".vh-settings-body, .vh-focus-canvas, .vh-split-note-pane"
+        );
+        const containerBottom = scrollParent
+          ? Math.min(window.innerHeight, scrollParent.getBoundingClientRect().bottom)
+          : window.innerHeight;
+        const spaceBelow = containerBottom - rect.bottom;
+        const spaceAbove = rect.top;
+        setOpenUp(spaceBelow < 252 && spaceAbove > spaceBelow);
+      }
+      return next;
+    });
+  };
+
   return (
     <div ref={wrapRef} className={`vh-glass-select ${className}`}>
       <button
@@ -57,7 +77,7 @@ export function GlassSelect<T extends string = string>({
         aria-label={ariaLabel}
         aria-haspopup="listbox"
         aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
+        onClick={handleToggle}
       >
         <span className="vh-glass-select-value">
           {current?.label ?? placeholder}
@@ -67,7 +87,9 @@ export function GlassSelect<T extends string = string>({
 
       {open && (
         <div
-          className={`vh-glass-select-menu ${align === "right" ? "is-right" : ""}`}
+          className={`vh-glass-select-menu ${align === "right" ? "is-right" : ""} ${
+            openUp ? "is-up" : ""
+          }`}
           role="listbox"
           aria-label={ariaLabel}
         >

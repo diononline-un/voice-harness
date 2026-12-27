@@ -1,11 +1,12 @@
 import React, { useEffect, useRef, useState } from "react";
 import type { LiveContextCard, VoiceyCompanionPrefs } from "../types";
-import { IconGitBranch } from "./Icons";
+import { IconClose, IconGitBranch } from "./Icons";
 
 export interface VoiceyOverlayProps {
   prefs: VoiceyCompanionPrefs | null;
   cards: LiveContextCard[];
   isRecording: boolean;
+  suppressAutoExpand?: boolean;
   onOpenCapture: (captureId: string) => void;
   onDismissCard: (cardKey: string) => void;
   onSimulateScan?: () => Promise<void>;
@@ -20,6 +21,7 @@ export function VoiceyOverlay({
   prefs,
   cards,
   isRecording,
+  suppressAutoExpand = false,
   onOpenCapture,
   onDismissCard,
   onSimulateScan,
@@ -27,33 +29,79 @@ export function VoiceyOverlay({
   const [expanded, setExpanded] = useState(false);
   const orbRef = useRef<HTMLButtonElement | null>(null);
   const eyeGroupRef = useRef<SVGGElement | null>(null);
+  const lastAutoExpandedSigRef = useRef<string>("");
 
   useEffect(() => {
     if (!prefs?.enabled || !prefs.reactToCursor) return;
-    const onMove = (e: MouseEvent) => {
+    let cx = 0;
+    let cy = 0;
+    let rafId = 0;
+    let lastX = 0;
+    let lastY = 0;
+
+    const measure = () => {
       const orb = orbRef.current;
-      const eyes = eyeGroupRef.current;
-      if (!orb || !eyes) return;
+      if (!orb) return;
       const rect = orb.getBoundingClientRect();
-      const cx = rect.left + rect.width / 2;
-      const cy = rect.top + rect.height / 2;
-      const dx = e.clientX - cx;
-      const dy = e.clientY - cy;
-      const dist = Math.hypot(dx, dy) || 1;
+      cx = rect.left + rect.width / 2;
+      cy = rect.top + rect.height / 2;
+    };
+    measure();
+
+    const apply = () => {
+      rafId = 0;
+      const eyes = eyeGroupRef.current;
+      if (!eyes) return;
+      const dx = lastX - cx;
+      const dy = lastY - cy;
+      const dist = Math.hypot(dx, dy);
+      if (dist > 340) {
+        eyes.removeAttribute("transform");
+        return;
+      }
+      const safeDist = dist || 1;
       const maxOffset = 2.4;
-      const ox = (dx / dist) * Math.min(maxOffset, dist / 60);
-      const oy = (dy / dist) * Math.min(maxOffset, dist / 60);
+      const ox = (dx / safeDist) * Math.min(maxOffset, safeDist / 60);
+      const oy = (dy / safeDist) * Math.min(maxOffset, safeDist / 60);
       eyes.setAttribute("transform", `translate(${ox.toFixed(2)}, ${oy.toFixed(2)})`);
     };
+
+    const onMove = (e: MouseEvent) => {
+      lastX = e.clientX;
+      lastY = e.clientY;
+      if (!rafId) {
+        rafId = window.requestAnimationFrame(apply);
+      }
+    };
+
     window.addEventListener("mousemove", onMove, { passive: true });
-    return () => window.removeEventListener("mousemove", onMove);
+    window.addEventListener("resize", measure, { passive: true });
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("resize", measure);
+    };
   }, [prefs?.enabled, prefs?.reactToCursor]);
 
   useEffect(() => {
-    if (cards.length > 0 && prefs?.liveContextPopups) {
+    if (suppressAutoExpand) {
+      setExpanded(false);
+    }
+  }, [suppressAutoExpand]);
+
+  const cardSig = cards.map((c) => c.cardKey).join("|");
+  useEffect(() => {
+    if (
+      isRecording &&
+      !suppressAutoExpand &&
+      cards.length > 0 &&
+      prefs?.liveContextPopups &&
+      cardSig !== lastAutoExpandedSigRef.current
+    ) {
+      lastAutoExpandedSigRef.current = cardSig;
       setExpanded(true);
     }
-  }, [cards.length, prefs?.liveContextPopups]);
+  }, [cardSig, cards.length, isRecording, prefs?.liveContextPopups, suppressAutoExpand]);
 
   if (!prefs?.enabled) return null;
 
@@ -65,7 +113,7 @@ export function VoiceyOverlay({
       className="vh-voicey-dock"
       aria-label={`${name} live assistant`}
     >
-      {expanded && (
+      {expanded && !suppressAutoExpand && (
         <div
           className="vh-voicey-popover"
           role="region"
@@ -83,23 +131,24 @@ export function VoiceyOverlay({
                   className="vh-ghost-pill"
                   onClick={() => void onSimulateScan()}
                 >
-                  Check Context
+                  Scan
                 </button>
               )}
               <button
                 type="button"
-                className="vh-ghost-pill"
+                className="vh-icon-pill vh-icon-pill-sm"
                 onClick={() => setExpanded(false)}
                 aria-label={`Minimize ${name}`}
+                title="Close"
               >
-                Hide
+                <IconClose size={14} />
               </button>
             </div>
           </div>
 
           {cards.length === 0 ? (
             <p className="vh-muted-copy">
-              Standing by. When a GitHub issue, PR, or open commitment comes up in your note or call, I will surface the link here.
+              Standing by for GitHub PRs, issues, or open commitments.
             </p>
           ) : (
             <div className="vh-voicey-card-list">

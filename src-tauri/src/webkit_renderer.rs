@@ -37,14 +37,31 @@ pub fn runtime_webkitgtk_version() -> (u32, u32) {
     }
 }
 
-/// Pure policy selector matching Section 3.4 of `docs/research/pipewire-and-tauri-media.md`.
-pub fn select_webkit_dmabuf_policy(
+/// Detects whether the proprietary NVIDIA Linux kernel driver is active.
+/// AMD and Intel Mesa drivers support hardware DMA-BUF compositing in WebKitGTK natively
+/// (enabling smooth 60–240 Hz VRR scrolling and 0 FPS idle), whereas NVIDIA Wayland
+/// sessions historically require the SHM or DMA-BUF fallback depending on WebKitGTK version.
+pub fn is_nvidia_linux_driver_loaded() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        std::path::Path::new("/sys/module/nvidia").exists()
+            || std::path::Path::new("/proc/driver/nvidia/version").exists()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+/// GPU-aware WebKitGTK DMA-BUF policy selector.
+pub fn select_webkit_dmabuf_policy_for_gpu(
     target_os: &str,
     wayland_display: Option<&str>,
     xdg_session_type: Option<&str>,
     existing_webkit_shm: Option<&str>,
     existing_webkit_disable: Option<&str>,
     webkit_version: (u32, u32),
+    is_nvidia: bool,
 ) -> WebkitDmabufPolicy {
     if target_os != "linux" {
         return WebkitDmabufPolicy::NoOverride;
@@ -58,11 +75,38 @@ pub fn select_webkit_dmabuf_policy(
         return WebkitDmabufPolicy::NoOverride;
     }
 
+    // Only force software/SHM fallback on proprietary NVIDIA drivers; keep full GPU DMA-BUF
+    // hardware compositing on AMD/Intel Mesa for high-FPS Wayland scrolling & adaptive sync.
+    if !is_nvidia {
+        return WebkitDmabufPolicy::NoOverride;
+    }
+
     if webkit_version >= (2, 54) {
         WebkitDmabufPolicy::ForceShm
     } else {
         WebkitDmabufPolicy::DisableDmabuf
     }
+}
+
+/// Pure policy selector matching Section 3.4 of `docs/research/pipewire-and-tauri-media.md`
+/// (assumes NVIDIA safeguard path for backwards-compatible callers).
+pub fn select_webkit_dmabuf_policy(
+    target_os: &str,
+    wayland_display: Option<&str>,
+    xdg_session_type: Option<&str>,
+    existing_webkit_shm: Option<&str>,
+    existing_webkit_disable: Option<&str>,
+    webkit_version: (u32, u32),
+) -> WebkitDmabufPolicy {
+    select_webkit_dmabuf_policy_for_gpu(
+        target_os,
+        wayland_display,
+        xdg_session_type,
+        existing_webkit_shm,
+        existing_webkit_disable,
+        webkit_version,
+        true,
+    )
 }
 
 /// Backwards-compatible helper checking whether SHM would be forced on WebKitGTK >= 2.54.
@@ -89,14 +133,16 @@ pub fn apply_linux_wayland_webkit_safeguard() -> WebkitDmabufPolicy {
     let existing_shm = env::var(WEBKIT_SHM_ENV_KEY).ok();
     let existing_disable = env::var(WEBKIT_DISABLE_DMABUF_ENV_KEY).ok();
     let version = runtime_webkitgtk_version();
+    let is_nvidia = is_nvidia_linux_driver_loaded();
 
-    let policy = select_webkit_dmabuf_policy(
+    let policy = select_webkit_dmabuf_policy_for_gpu(
         env::consts::OS,
         wayland_display.as_deref(),
         xdg_session.as_deref(),
         existing_shm.as_deref(),
         existing_disable.as_deref(),
         version,
+        is_nvidia,
     );
 
     match policy {
@@ -137,6 +183,22 @@ mod tests {
         assert_eq!(
             select_webkit_dmabuf_policy("linux", None, Some("wayland"), None, None, (2, 44)),
             WebkitDmabufPolicy::DisableDmabuf
+        );
+    }
+
+    #[test]
+    fn preserves_hardware_dmabuf_on_amd_intel_mesa_under_wayland() {
+        assert_eq!(
+            select_webkit_dmabuf_policy_for_gpu(
+                "linux",
+                Some("wayland-1"),
+                Some("wayland"),
+                None,
+                None,
+                (2, 48),
+                false
+            ),
+            WebkitDmabufPolicy::NoOverride
         );
     }
 

@@ -25,10 +25,13 @@ use std::fs;
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use tokio::io::AsyncWriteExt;
 
 use crate::error::{VhError, VhResult};
 use crate::service::VhService;
-use crate::transcription::catalog::{build_loopback_aware_http_client, verify_gguf_header};
+use crate::transcription::catalog::{
+    build_loopback_aware_http_client, build_streaming_download_http_client, verify_gguf_header,
+};
 use crate::transcription::hardware::{probe_host_hardware, HardwareProfile};
 
 /// Key inside `app_settings.extra_json` storing `LocalLlmConfig`.
@@ -109,13 +112,13 @@ pub fn curated_local_llm_catalog() -> Vec<CuratedLocalLlmModel> {
             tier: LocalLlmTier::Tier1Cpu,
             role: "chat".into(),
             quantization: "Q4_K_M".into(),
-            size_mib: 2_850,
+            size_mib: 2_806,
             recommended_ram_gb: 8,
             context_window: 262_144,
             german_quality_note:
-                "Apache 2.0 · DE+EN verified · Ultra-low KV cache footprint for CPU-only laptops"
+                "Apache 2.0 · DE+EN · Fast CPU laptop preset"
                     .into(),
-            download_url: "https://huggingface.co/Qwen/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf"
+            download_url: "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf"
                 .into(),
             filename: "Qwen3.5-4B-Q4_K_M.gguf".into(),
             installed: false,
@@ -127,13 +130,13 @@ pub fn curated_local_llm_catalog() -> Vec<CuratedLocalLlmModel> {
             tier: LocalLlmTier::Tier1Cpu,
             role: "chat".into(),
             quantization: "Q4_K_M".into(),
-            size_mib: 3_400,
+            size_mib: 5_100,
             recommended_ram_gb: 8,
             context_window: 131_072,
             german_quality_note:
-                "Apache 2.0 · DE+EN verified · Strong compact German prose and low-RAM laptop speed"
+                "Apache 2.0 · DE+EN · Compact German prose & notes"
                     .into(),
-            download_url: "https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF/resolve/main/gemma-4-E4B-it-Q4_K_M.gguf"
+            download_url: "https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/main/gemma-4-E4B-it-Q4_K_M.gguf"
                 .into(),
             filename: "gemma-4-E4B-it-Q4_K_M.gguf".into(),
             installed: false,
@@ -141,19 +144,19 @@ pub fn curated_local_llm_catalog() -> Vec<CuratedLocalLlmModel> {
         },
         CuratedLocalLlmModel {
             id: "qwen3.5-9b-q4km".into(),
-            display_name: "Qwen 3.5 9B Text-Only".into(),
+            display_name: "Qwen 3.5 9B".into(),
             tier: LocalLlmTier::Tier2IgpuMac,
             role: "chat".into(),
             quantization: "Q4_K_M".into(),
-            size_mib: 5_800,
+            size_mib: 5_816,
             recommended_ram_gb: 16,
             context_window: 262_144,
             german_quality_note:
-                "Apache 2.0 · DE+EN verified · Hybrid DeltaNet with 5x smaller KV cache for long meetings"
+                "Apache 2.0 · DE+EN · Hybrid DeltaNet for long meetings"
                     .into(),
-            download_url: "https://huggingface.co/Qwen/Qwen3.5-9B-Text-Only-GGUF/resolve/main/Qwen3.5-9B-Text-Only-Q4_K_M.gguf"
+            download_url: "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q4_K_M.gguf"
                 .into(),
-            filename: "Qwen3.5-9B-Text-Only-Q4_K_M.gguf".into(),
+            filename: "Qwen3.5-9B-Q4_K_M.gguf".into(),
             installed: false,
             local_path: None,
         },
@@ -162,16 +165,16 @@ pub fn curated_local_llm_catalog() -> Vec<CuratedLocalLlmModel> {
             display_name: "Gemma 4 12B Instruct".into(),
             tier: LocalLlmTier::Tier2IgpuMac,
             role: "chat".into(),
-            quantization: "Q4_K_M".into(),
-            size_mib: 7_700,
+            quantization: "Q4_0".into(),
+            size_mib: 7_393,
             recommended_ram_gb: 16,
             context_window: 256_000,
             german_quality_note:
-                "Apache 2.0 · DE+EN verified · Top German prose fidelity and meeting notes under 10 GB"
+                "Apache 2.0 · DE+EN · High German prose fidelity"
                     .into(),
-            download_url: "https://huggingface.co/ggml-org/gemma-4-12b-it-GGUF/resolve/main/gemma-4-12b-it-Q4_K_M.gguf"
+            download_url: "https://huggingface.co/ggml-org/gemma-4-12B-it-GGUF/resolve/main/gemma-4-12B-it-Q4_0.gguf"
                 .into(),
-            filename: "gemma-4-12b-it-Q4_K_M.gguf".into(),
+            filename: "gemma-4-12B-it-Q4_0.gguf".into(),
             installed: false,
             local_path: None,
         },
@@ -180,16 +183,16 @@ pub fn curated_local_llm_catalog() -> Vec<CuratedLocalLlmModel> {
             display_name: "Gemma 4 26B-A4B MoE".into(),
             tier: LocalLlmTier::Tier3Gpu,
             role: "chat".into(),
-            quantization: "Q4_K_M".into(),
-            size_mib: 15_200,
+            quantization: "UD-Q4_K_M".into(),
+            size_mib: 17_306,
             recommended_ram_gb: 24,
             context_window: 256_000,
             german_quality_note:
-                "Apache 2.0 · DE+EN verified · Fast sparse MoE throughput with high structured JSON reliability"
+                "Apache 2.0 · DE+EN · Fast sparse MoE throughput"
                     .into(),
-            download_url: "https://huggingface.co/ggml-org/gemma-4-26b-a4b-it-GGUF/resolve/main/gemma-4-26b-a4b-it-Q4_K_M.gguf"
+            download_url: "https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF/resolve/main/gemma-4-26B-A4B-it-UD-Q4_K_M.gguf"
                 .into(),
-            filename: "gemma-4-26b-a4b-it-Q4_K_M.gguf".into(),
+            filename: "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf".into(),
             installed: false,
             local_path: None,
         },
@@ -203,7 +206,7 @@ pub fn curated_local_llm_catalog() -> Vec<CuratedLocalLlmModel> {
             recommended_ram_gb: 24,
             context_window: 1_048_576,
             german_quality_note:
-                "Apache 2.0 · DE+EN verified · Top open agentic & tool-use model under 40B with 1M sliding-window context"
+                "Apache 2.0 · 1M context · Agentic & long-term memory"
                     .into(),
             download_url: "https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF/resolve/main/Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf"
                 .into(),
@@ -216,16 +219,16 @@ pub fn curated_local_llm_catalog() -> Vec<CuratedLocalLlmModel> {
             display_name: "Qwen 3.8 27B".into(),
             tier: LocalLlmTier::Tier3Gpu,
             role: "chat".into(),
-            quantization: "Q4_K_M".into(),
-            size_mib: 17_600,
+            quantization: "UD-Q4_K_M".into(),
+            size_mib: 17_000,
             recommended_ram_gb: 32,
             context_window: 262_144,
             german_quality_note:
-                "Apache 2.0 · DE+EN verified · Top EuroEval German synthesis and nuanced commitment tracking"
+                "Apache 2.0 · DE+EN · Deep synthesis & commitments"
                     .into(),
-            download_url: "https://huggingface.co/Qwen/Qwen3.8-27B-GGUF/resolve/main/Qwen3.8-27B-Q4_K_M.gguf"
+            download_url: "https://huggingface.co/unsloth/Qwen3.8-27B-GGUF/resolve/main/Qwen3.8-27B-UD-Q4_K_M.gguf"
                 .into(),
-            filename: "Qwen3.8-27B-Q4_K_M.gguf".into(),
+            filename: "Qwen3.8-27B-UD-Q4_K_M.gguf".into(),
             installed: false,
             local_path: None,
         },
@@ -239,7 +242,7 @@ pub fn curated_local_llm_catalog() -> Vec<CuratedLocalLlmModel> {
             recommended_ram_gb: 8,
             context_window: 32_768,
             german_quality_note:
-                "Apache 2.0 · DE+EN verified · Multilingual topic clustering and cross-meeting commitment lookup"
+                "Apache 2.0 · DE+EN · Multilingual clustering & search"
                     .into(),
             download_url: "https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF/resolve/main/Qwen3-Embedding-0.6B-Q8_0.gguf"
                 .into(),
@@ -1942,8 +1945,8 @@ impl VhService {
             .unwrap_or_else(|| self.config_dir().join("runtime"));
         fs::create_dir_all(&runtime_dir)?;
 
-        let dl_client = build_loopback_aware_http_client(&dl_url)?;
-        let dl_resp = dl_client
+        let dl_client = build_streaming_download_http_client(&dl_url)?;
+        let mut dl_resp = dl_client
             .get(&dl_url)
             .header("User-Agent", "voice-harness-local-llm")
             .send()
@@ -1955,16 +1958,21 @@ impl VhService {
                 dl_resp.status()
             )));
         }
-        let bytes = dl_resp
-            .bytes()
-            .await
-            .map_err(|e| VhError::Provider(format!("Failed reading llama-server download: {e}")))?;
 
         let target_bin = runtime_dir.join("llama-server");
         let lower_name = asset_name.to_ascii_lowercase();
         if lower_name.ends_with(".tar.gz") || lower_name.ends_with(".tgz") {
             let archive_path = runtime_dir.join("llama-runtime.tar.gz");
-            fs::write(&archive_path, &bytes)?;
+            let mut f = tokio::fs::File::create(&archive_path).await?;
+            while let Some(chunk) = dl_resp
+                .chunk()
+                .await
+                .map_err(|e| VhError::Provider(format!("Failed reading llama-server archive: {e}")))?
+            {
+                f.write_all(&chunk).await?;
+            }
+            f.flush().await?;
+            drop(f);
             let status = std::process::Command::new("tar")
                 .args([
                     "-xzf",
@@ -1997,7 +2005,16 @@ impl VhService {
             }
         } else {
             let part_path = runtime_dir.join("llama-server.part");
-            fs::write(&part_path, &bytes)?;
+            let mut f = tokio::fs::File::create(&part_path).await?;
+            while let Some(chunk) = dl_resp
+                .chunk()
+                .await
+                .map_err(|e| VhError::Provider(format!("Failed reading llama-server binary: {e}")))?
+            {
+                f.write_all(&chunk).await?;
+            }
+            f.flush().await?;
+            drop(f);
             fs::rename(&part_path, &target_bin)?;
         }
 
@@ -2012,8 +2029,9 @@ impl VhService {
         self.get_local_llm_status()
     }
 
-    /// Zero-setup 1-click GGUF model downloader for curated local polishing models.
-    /// Downloads atomically via `.part` -> rename into `<config_parent>/models/llm/` and verifies GGUF magic header.
+    /// Zero-setup 1-click streaming GGUF model downloader for curated local polishing models.
+    /// Streams directly to `<config_parent>/models/llm/<filename>.part` with HTTP `Range` resume,
+    /// verifies the GGUF magic header, and atomically renames into place.
     pub async fn download_local_llm_model(
         &self,
         model_id: &str,
@@ -2036,30 +2054,79 @@ impl VhService {
             .unwrap_or_else(|| self.config_dir().join("models").join("llm"));
         fs::create_dir_all(&models_dir)?;
 
-        let client = build_loopback_aware_http_client(dl_url)?;
-        let resp = client
+        let part_path = models_dir.join(format!("{}.part", model.filename));
+        let final_path = models_dir.join(&model.filename);
+
+        let existing_len = tokio::fs::metadata(&part_path)
+            .await
+            .map(|m| m.len())
+            .unwrap_or(0);
+
+        let client = build_streaming_download_http_client(dl_url)?;
+        let mut req = client
             .get(dl_url)
-            .header("User-Agent", "voice-harness-local-llm")
+            .header("User-Agent", "voice-harness-local-llm");
+        if existing_len > 0 {
+            req = req.header("Range", format!("bytes={existing_len}-"));
+        }
+
+        let mut resp = req
             .send()
             .await
             .map_err(|e| VhError::Provider(format!("Failed to download {}: {e}", model.display_name)))?;
 
+        if resp.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && existing_len > 0 {
+            // Existing .part is already full length or stale; fall back to clean download if header fails.
+            if verify_gguf_header(&part_path).is_ok() {
+                fs::rename(&part_path, &final_path)?;
+                if model.role == "chat" {
+                    let mut cfg = self.load_local_llm_config()?;
+                    cfg.selected_model_id = model.id;
+                    cfg.enabled = true;
+                    let conn = self.lock_conn()?;
+                    Self::save_local_llm_config_in_conn(&conn, &cfg)?;
+                }
+                return self.get_local_llm_status();
+            }
+            let _ = tokio::fs::remove_file(&part_path).await;
+            resp = client
+                .get(dl_url)
+                .header("User-Agent", "voice-harness-local-llm")
+                .send()
+                .await
+                .map_err(|e| {
+                    VhError::Provider(format!("Failed to download {}: {e}", model.display_name))
+                })?;
+        }
+
         if !resp.status().is_success() {
             return Err(VhError::Provider(format!(
-                "Download for {} returned HTTP {}",
+                "Download for {} returned HTTP {} ({})",
                 model.display_name,
-                resp.status()
+                resp.status(),
+                dl_url
             )));
         }
 
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| VhError::Provider(format!("Failed reading {}: {e}", model.display_name)))?;
+        let append = existing_len > 0 && resp.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+        let mut file = if append {
+            tokio::fs::OpenOptions::new()
+                .append(true)
+                .open(&part_path)
+                .await?
+        } else {
+            tokio::fs::File::create(&part_path).await?
+        };
 
-        let part_path = models_dir.join(format!("{}.part", model.filename));
-        let final_path = models_dir.join(&model.filename);
-        fs::write(&part_path, &bytes)?;
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| VhError::Provider(format!("Failed reading {}: {e}", model.display_name)))?
+        {
+            file.write_all(&chunk).await?;
+        }
+        file.flush().await?;
+        drop(file);
 
         if let Err(err) = verify_gguf_header(&part_path) {
             let _ = fs::remove_file(&part_path);

@@ -13,11 +13,28 @@ export function attachMagneticHover(root: HTMLElement | Document = document): ()
   if (reduced) return () => {};
 
   let activeEl: HTMLElement | null = null;
+  let activeRect: DOMRect | null = null;
+  let pendingX = 0;
+  let pendingY = 0;
+  let rafId = 0;
 
   const reset = (el: HTMLElement | null) => {
     if (!el) return;
     el.style.setProperty("--mag-x", "0px");
     el.style.setProperty("--mag-y", "0px");
+  };
+
+  const flush = () => {
+    rafId = 0;
+    if (!activeEl || !activeRect || activeRect.width <= 0 || activeRect.height <= 0) {
+      return;
+    }
+    const relX = (pendingX - activeRect.left) / activeRect.width - 0.5;
+    const relY = (pendingY - activeRect.top) / activeRect.height - 0.5;
+    const dx = Math.max(-MAX_OFFSET_PX, Math.min(MAX_OFFSET_PX, relX * MAX_OFFSET_PX * 2));
+    const dy = Math.max(-MAX_OFFSET_PX, Math.min(MAX_OFFSET_PX, relY * MAX_OFFSET_PX * 2));
+    activeEl.style.setProperty("--mag-x", `${dx.toFixed(2)}px`);
+    activeEl.style.setProperty("--mag-y", `${dy.toFixed(2)}px`);
   };
 
   const onMove = (e: PointerEvent) => {
@@ -29,33 +46,40 @@ export function attachMagneticHover(root: HTMLElement | Document = document): ()
     if (target !== activeEl) {
       reset(activeEl);
       activeEl = target;
+      activeRect =
+        target && !target.hasAttribute("disabled")
+          ? target.getBoundingClientRect()
+          : null;
     }
-    if (!target || target.hasAttribute("disabled")) return;
+    if (!activeEl || !activeRect) return;
 
-    const rect = target.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    const relX = (e.clientX - rect.left) / rect.width - 0.5;
-    const relY = (e.clientY - rect.top) / rect.height - 0.5;
-    const dx = Math.max(-MAX_OFFSET_PX, Math.min(MAX_OFFSET_PX, relX * MAX_OFFSET_PX * 2));
-    const dy = Math.max(-MAX_OFFSET_PX, Math.min(MAX_OFFSET_PX, relY * MAX_OFFSET_PX * 2));
-
-    target.style.setProperty("--mag-x", `${dx.toFixed(2)}px`);
-    target.style.setProperty("--mag-y", `${dy.toFixed(2)}px`);
+    pendingX = e.clientX;
+    pendingY = e.clientY;
+    if (!rafId) {
+      rafId = window.requestAnimationFrame(flush);
+    }
   };
 
   const onLeave = () => {
+    if (rafId) {
+      window.cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
     reset(activeEl);
     activeEl = null;
+    activeRect = null;
   };
 
   root.addEventListener("pointermove", onMove as EventListener, { passive: true });
   root.addEventListener("pointerleave", onLeave as EventListener, { passive: true });
   window.addEventListener("blur", onLeave);
+  window.addEventListener("scroll", onLeave, { passive: true, capture: true });
 
   return () => {
-    reset(activeEl);
+    onLeave();
     root.removeEventListener("pointermove", onMove as EventListener);
     root.removeEventListener("pointerleave", onLeave as EventListener);
     window.removeEventListener("blur", onLeave);
+    window.removeEventListener("scroll", onLeave, { capture: true });
   };
 }

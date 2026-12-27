@@ -5,7 +5,7 @@ import type {
   RitualEntryRecord,
   RitualKind,
 } from "../types";
-import { IconBrief, IconCalendar, IconMic, IconMoon } from "./Icons";
+import { IconBrief, IconCalendar, IconClose, IconMic, IconMoon } from "./Icons";
 
 export interface RitualModalProps {
   open: boolean;
@@ -72,21 +72,22 @@ export function RitualModal({
         <header className="vh-settings-header">
           <div>
             <h2>
-              {isMorning ? "Morning Braindump" : "Evening Speak-it-down"}
+              {isMorning ? "Morning Braindump" : "Evening Shutdown"}
             </h2>
             <p className="vh-muted-copy">
               {isMorning
-                ? "Externalize today's open loops into concrete plans (Masicampo & Baumeister, 2011)."
-                : "Offload tomorrow's concrete next steps so your mind can let go and sleep faster (Scullin et al., 2018)."}
+                ? "Turn today's open loops into concrete next steps."
+                : "Offload tomorrow's tasks so your mind can switch off."}
             </p>
           </div>
           <button
             type="button"
-            className="vh-pill-btn"
+            className="vh-icon-pill"
             onClick={onClose}
             aria-label="Close Daily Rituals"
+            title="Close"
           >
-            Done
+            <IconClose size={16} />
           </button>
         </header>
 
@@ -105,7 +106,7 @@ export function RitualModal({
             onClick={() => setKind("evening_shutdown")}
           >
             <IconMoon size={13} />
-            <span>Evening Speak-it-down</span>
+            <span>Evening Shutdown</span>
           </button>
         </nav>
 
@@ -114,7 +115,7 @@ export function RitualModal({
             <div className="vh-inline-actions">
               <button
                 type="button"
-                className="vh-pill-btn vh-pill-btn-primary"
+                className="vh-pill-btn vh-pill-btn-primary vh-nowrap-btn"
                 onClick={() => {
                   onClose();
                   onStartVoiceDump(kind);
@@ -122,13 +123,11 @@ export function RitualModal({
               >
                 <IconMic size={14} />
                 <span>
-                  {isMorning
-                    ? "Speak Morning Braindump"
-                    : "Speak Evening Shutdown"}
+                  {isMorning ? "Record Braindump" : "Record Shutdown"}
                 </span>
               </button>
               <span className="vh-muted-copy">
-                or jot down lines below to turn directly into tracked commitments:
+                or type lines below to extract tracked commitments:
               </span>
             </div>
 
@@ -137,8 +136,8 @@ export function RitualModal({
               rows={5}
               placeholder={
                 isMorning
-                  ? "- Send proposal to Bob bis Donnerstag\n- Review Heroflow Skills PR 555 heute\n- Prepare Friday client sync"
-                  : "- Follow up with Lea on DPA morgen\n- Ship release notes Friday\n- Clear head: everything else waits until tomorrow 09:00"
+                  ? "- Send proposal to Bob by Thursday\n- Review Heroflow Skills PR 555 today\n- Prepare Friday client sync"
+                  : "- Follow up with Lea on DPA tomorrow\n- Ship release notes Friday\n- Everything else waits until tomorrow 09:00"
               }
               value={text}
               onChange={(e) => setText(e.target.value)}

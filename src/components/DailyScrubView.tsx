@@ -58,6 +58,8 @@ export function DailyScrubView({
   ).length;
   const dueItems = scrub?.dueTodayOrOverdue ?? [];
   const deferredItems = scrub?.recentlyDeferred ?? [];
+  const dueIds = new Set(dueItems.map((c) => c.id));
+  const uniqueDeferredItems = deferredItems.filter((c) => !dueIds.has(c.id));
   const preCallBriefs = scrub?.preCallBriefs ?? [];
   const recentRecaps = scrub?.yesterdayRecaps ?? [];
 
@@ -116,7 +118,7 @@ export function DailyScrubView({
               type="button"
               className="vh-ghost-pill"
               onClick={() => void onPushCommitmentToCalendar(item.id)}
-              title="Push deadline reminder to Google/Outlook Calendar or .ics"
+              title="Push deadline reminder to Calendar or .ics"
             >
               <IconCalendar size={12} />
               <span>Calendar</span>
@@ -133,7 +135,7 @@ export function DailyScrubView({
             type="button"
             className="vh-ghost-pill"
             onClick={() => void onDeferCommitment(item.id)}
-            title="Defer by 2 days and increment deferral tracker"
+            title="Defer by 2 days"
           >
             Defer
           </button>
@@ -151,7 +153,7 @@ export function DailyScrubView({
             <h2>Daily Scrub</h2>
           </div>
           <p className="vh-muted-copy">
-            Open commitments, deferred follow-ups, and pre-call context compiled locally from your meetings.
+            Open commitments, carry-overs, and pre-call briefs.
           </p>
         </div>
         <div className="vh-inline-actions">
@@ -166,11 +168,11 @@ export function DailyScrubView({
               </button>
               <button
                 type="button"
-                className="vh-ghost-pill"
+                className="vh-pill-btn"
                 onClick={() => onOpenRitual("evening_shutdown")}
               >
                 <IconMoon size={13} />
-                <span>Speak it down</span>
+                <span>Evening Shutdown</span>
               </button>
             </>
           )}
@@ -211,7 +213,7 @@ export function DailyScrubView({
         <div className="vh-scrub-section">
           <h3 className="vh-setting-heading">Pre-Call Briefs</h3>
           <div className="vh-brief-grid">
-            {preCallBriefs.map((brief: PreCallBrief) => (
+            {preCallBriefs.map((brief: PreCallBrief, idx: number) => (
               <article key={brief.calendarEventId} className="vh-brief-card">
                 <div className="vh-brief-card-top">
                   <div>
@@ -220,7 +222,11 @@ export function DailyScrubView({
                   </div>
                   <button
                     type="button"
-                    className="vh-pill-btn vh-pill-btn-primary"
+                    className={
+                      idx === 0
+                        ? "vh-pill-btn vh-pill-btn-primary"
+                        : "vh-pill-btn"
+                    }
                     onClick={() => onStartMeetingForEvent(brief.eventTitle)}
                   >
                     <IconRadio size={13} />
@@ -292,13 +298,13 @@ export function DailyScrubView({
       </div>
 
       {/* Deferred / Slipped Tracker */}
-      {deferredItems.length > 0 && (
+      {uniqueDeferredItems.length > 0 && (
         <div className="vh-scrub-section">
           <h3 className="vh-setting-heading">
-            Deferred Commitments (Carry-over)
+            Deferred Commitments
           </h3>
           <div className="vh-commitment-list">
-            {deferredItems.map(renderCommitmentRow)}
+            {uniqueDeferredItems.map(renderCommitmentRow)}
           </div>
         </div>
       )}

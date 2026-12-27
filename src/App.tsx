@@ -292,6 +292,7 @@ export function App({
   const [noteMenuOpen, setNoteMenuOpen] = useState(false);
   const [confirmDeleteNote, setConfirmDeleteNote] = useState(false);
   const noteMenuRef = useRef<HTMLDivElement | null>(null);
+  const focusCanvasRef = useRef<HTMLElement | null>(null);
 
   // Modals
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -309,6 +310,13 @@ export function App({
 
   // Attach global magnetic hover effect once
   useEffect(() => attachMagneticHover(document), []);
+
+  // Reset main scroll container when switching primary workspace views
+  useEffect(() => {
+    if (focusCanvasRef.current) {
+      focusCanvasRef.current.scrollTop = 0;
+    }
+  }, [mode]);
 
   // Close Note overflow menu on click-outside / Escape
   useEffect(() => {
@@ -348,7 +356,7 @@ export function App({
     const startW = splitCalendarWidth;
     setSplitDragging(true);
     const onMove = (ev: PointerEvent) => {
-      const next = Math.max(320, Math.min(560, Math.round(startW + (ev.clientX - startX))));
+      const next = Math.max(320, Math.min(560, Math.round(startW - (ev.clientX - startX))));
       setSplitCalendarWidth(next);
       try {
         window.localStorage.setItem("vh-split-cal-width", String(next));
@@ -605,13 +613,12 @@ export function App({
               boot.activeWorkspaceId
             );
             if (!cancelled) {
-              setModelWarmStatus(
-                warmed.loadedBackend
-                  ? `${readyAsr.displayName} ready · ${warmed.loadedBackend}${
-                      warmed.lastLoadMs ? ` (${warmed.lastLoadMs}ms)` : ""
-                    }`
-                  : `${readyAsr.displayName} ready`
-              );
+              const accel = warmed.loadedBackend
+                ? warmed.loadedBackend.toLowerCase().includes("vulkan")
+                  ? "Local GPU ready"
+                  : "Local CPU ready"
+                : "Ready locally";
+              setModelWarmStatus(`${readyAsr.displayName} · ${accel}`);
               const refreshed = await client
                 .getTranscriptionEngineSnapshot(
                   boot.activeWorkspaceId,
@@ -1197,20 +1204,23 @@ export function App({
           )}
 
           {!isHome && (
-            <button
-              type="button"
-              className={`vh-hero-pill vh-magnetic ${
-                mode === "scrub" ? "is-active" : ""
-              }`}
-              onClick={() => setMode("scrub")}
-              title="Daily Scrub · Morning Brief & Pre-Call Prep"
-            >
-              <IconBrief size={15} />
-              <span>Daily Scrub</span>
-              {dueTodayCount > 0 && (
-                <span className="vh-pill-badge num">{dueTodayCount}</span>
-              )}
-            </button>
+            <>
+              <span className="vh-dock-divider" aria-hidden="true" />
+              <button
+                type="button"
+                className={`vh-hero-pill vh-magnetic ${
+                  mode === "scrub" ? "is-active" : ""
+                }`}
+                onClick={() => setMode("scrub")}
+                title="Daily Scrub · Morning Brief & Pre-Call Prep"
+              >
+                <IconBrief size={15} />
+                <span>Daily Scrub</span>
+                {dueTodayCount > 0 && (
+                  <span className="vh-pill-badge num">{dueTodayCount}</span>
+                )}
+              </button>
+            </>
           )}
 
           <button
@@ -1495,6 +1505,7 @@ export function App({
           )}
 
           <main
+            ref={focusCanvasRef}
             className={`vh-focus-canvas ${mode === "split" ? "is-split" : ""}`}
             aria-label="Workspace content"
           >
@@ -1545,88 +1556,6 @@ export function App({
                   void openCapture(captureId, jumpMs);
                 }}
                 onOpenRitual={(kind) => setRitualModalKind(kind)}
-              />
-            )}
-
-            {(mode === "calendar" || mode === "split") && (
-              <div
-                className={mode === "split" ? "vh-split-cal-pane" : "vh-cal-full-pane"}
-                style={
-                  mode === "split" ? { width: `${splitCalendarWidth}px` } : undefined
-                }
-              >
-                <MinimalCalendarView
-                  snapshot={calendar}
-                  recentCaptures={recentCaptures}
-                  compact={mode === "split"}
-                  activeCaptureId={activeCapture?.id ?? null}
-                  onPrepareEvent={async (ev: UpcomingCalendarEvent, startRec = false) => {
-                    const created = await client.prepareCaptureFromEvent(
-                      activeWorkspaceId,
-                      ev.id || ev.title,
-                      ev.suggestedSubArea
-                    );
-                    await refreshArchive(activeWorkspaceId);
-                    await refreshHub(activeWorkspaceId);
-                    await openCapture(created.id);
-                    if (mode !== "split") setMode("notes");
-                    if (startRec) {
-                      await startRecordingNow("Capture-Meeting", ev.title);
-                    }
-                  }}
-                  onSelectCapture={(id) => {
-                    if (mode !== "split") setMode("notes");
-                    void openCapture(id);
-                  }}
-                  onRefresh={async (days) => {
-                    const next = await client.listCalendarView(
-                      activeWorkspaceId,
-                      days,
-                      true
-                    );
-                    setCalendar(next);
-                  }}
-                  onOpenCalendarSettings={() => {
-                    setSettingsTab("calendar");
-                    setSettingsOpen(true);
-                  }}
-                  onQuickAddIcsUrl={async (url) => {
-                    await client.upsertCalendarSource({
-                      workspaceId: activeWorkspaceId,
-                      provider: "ics_url",
-                      label: "ICS Calendar",
-                      endpointOrPath: url,
-                      enabled: true,
-                    });
-                    const next = await client.listCalendarView(
-                      activeWorkspaceId,
-                      7,
-                      true
-                    );
-                    setCalendar(next);
-                    showToast("Calendar feed connected.");
-                  }}
-                  onImportIcsFile={async (label, rawIcs) => {
-                    await client.importIcsContent(activeWorkspaceId, label, rawIcs);
-                    const next = await client.listCalendarView(
-                      activeWorkspaceId,
-                      7,
-                      true
-                    );
-                    setCalendar(next);
-                    showToast(`Imported "${label}".`);
-                  }}
-                />
-              </div>
-            )}
-
-            {mode === "split" && (
-              <div
-                className={`vh-split-resizer ${splitDragging ? "is-dragging" : ""}`}
-                role="separator"
-                aria-orientation="vertical"
-                aria-label="Resize calendar and notes split"
-                onPointerDown={handleSplitResizePointerDown}
               />
             )}
 
@@ -1999,7 +1928,10 @@ export function App({
                     {activeCapture.polishOutputs[0] && (
                       <div className="vh-summary-body">
                         <span className="vh-micro-label">
-                          {activeCapture.polishOutputs[0].profileName}
+                          {activeCapture.polishOutputs[0].profileName ===
+                          "Meeting Distill & Tasks"
+                            ? "Summary"
+                            : activeCapture.polishOutputs[0].profileName}
                         </span>
                         <p className="vh-summary-text">
                           {activeCapture.polishOutputs[0].summary ||
@@ -2249,6 +2181,88 @@ export function App({
                 </div>
               </div>
                 )}
+              </div>
+            )}
+
+            {mode === "split" && (
+              <div
+                className={`vh-split-resizer ${splitDragging ? "is-dragging" : ""}`}
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize calendar and notes split"
+                onPointerDown={handleSplitResizePointerDown}
+              />
+            )}
+
+            {(mode === "calendar" || mode === "split") && (
+              <div
+                className={mode === "split" ? "vh-split-cal-pane" : "vh-cal-full-pane"}
+                style={
+                  mode === "split" ? { width: `${splitCalendarWidth}px` } : undefined
+                }
+              >
+                <MinimalCalendarView
+                  snapshot={calendar}
+                  recentCaptures={recentCaptures}
+                  compact={mode === "split"}
+                  activeCaptureId={activeCapture?.id ?? null}
+                  onPrepareEvent={async (ev: UpcomingCalendarEvent, startRec = false) => {
+                    const created = await client.prepareCaptureFromEvent(
+                      activeWorkspaceId,
+                      ev.id || ev.title,
+                      ev.suggestedSubArea
+                    );
+                    await refreshArchive(activeWorkspaceId);
+                    await refreshHub(activeWorkspaceId);
+                    await openCapture(created.id);
+                    if (mode !== "split") setMode("notes");
+                    if (startRec) {
+                      await startRecordingNow("Capture-Meeting", ev.title);
+                    }
+                  }}
+                  onSelectCapture={(id) => {
+                    if (mode !== "split") setMode("notes");
+                    void openCapture(id);
+                  }}
+                  onRefresh={async (days) => {
+                    const next = await client.listCalendarView(
+                      activeWorkspaceId,
+                      days,
+                      true
+                    );
+                    setCalendar(next);
+                  }}
+                  onOpenCalendarSettings={() => {
+                    setSettingsTab("calendar");
+                    setSettingsOpen(true);
+                  }}
+                  onQuickAddIcsUrl={async (url) => {
+                    await client.upsertCalendarSource({
+                      workspaceId: activeWorkspaceId,
+                      provider: "ics_url",
+                      label: "ICS Calendar",
+                      endpointOrPath: url,
+                      enabled: true,
+                    });
+                    const next = await client.listCalendarView(
+                      activeWorkspaceId,
+                      7,
+                      true
+                    );
+                    setCalendar(next);
+                    showToast("Calendar feed connected.");
+                  }}
+                  onImportIcsFile={async (label, rawIcs) => {
+                    await client.importIcsContent(activeWorkspaceId, label, rawIcs);
+                    const next = await client.listCalendarView(
+                      activeWorkspaceId,
+                      7,
+                      true
+                    );
+                    setCalendar(next);
+                    showToast(`Imported "${label}".`);
+                  }}
+                />
               </div>
             )}
           </main>
@@ -2610,6 +2624,14 @@ export function App({
         prefs={voiceyPrefs}
         cards={liveContextCards}
         isRecording={isRecording}
+        suppressAutoExpand={
+          settingsOpen ||
+          searchOpen ||
+          exportOpen ||
+          importOpen ||
+          recapModalOpen ||
+          ritualModalKind !== null
+        }
         onOpenCapture={(captureId) => {
           setMode("notes");
           void openCapture(captureId);

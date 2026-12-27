@@ -75,7 +75,7 @@ export function ReviewView({
             onClick={() => onOpenRitual("evening_shutdown")}
           >
             <IconMoon size={13} />
-            <span>Speak it down</span>
+            <span>Evening Shutdown</span>
           </button>
         </div>
       </header>

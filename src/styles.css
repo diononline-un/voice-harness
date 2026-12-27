@@ -2842,6 +2842,7 @@ textarea {
   flex-direction: column;
   gap: 10px;
   padding-right: 4px;
+  contain: layout style;
 }
 
 .vh-tree-section,
@@ -2946,6 +2947,7 @@ textarea {
   padding: 24px 32px;
   display: flex;
   justify-content: center;
+  contain: layout style;
 }
 
 .vh-note-surface {
@@ -2999,8 +3001,6 @@ textarea {
   border-radius: 20px;
   padding: 16px 20px;
   background: var(--surface-1);
-  backdrop-filter: blur(var(--glass-blur, 20px));
-  -webkit-backdrop-filter: blur(var(--glass-blur, 20px));
   border: 1px solid var(--line);
 }
 
@@ -3080,16 +3080,26 @@ textarea {
   position: absolute;
   top: calc(100% + 6px);
   left: 0;
-  z-index: 40;
-  min-width: 260px;
+  z-index: 95;
+  min-width: 268px;
   padding: 12px;
   border-radius: 16px;
   background: var(--surface-1);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   border: 1px solid var(--line-strong);
   box-shadow: var(--shadow-elevated);
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+[data-theme="smoke-glass"] .vh-speaker-popover {
+  background: rgb(18 22 29 / 0.96);
+}
+
+[data-theme="white-glass"] .vh-speaker-popover {
+  background: rgb(250 251 253 / 0.96);
 }
 
 .vh-speaker-rename-form {
@@ -3160,13 +3170,14 @@ textarea {
 .vh-calendar-shell {
   width: 100%;
   max-width: 920px;
+  margin: 0 auto;
   display: flex;
   flex-direction: column;
   gap: 16px;
 }
 
 .vh-calendar-shell.is-wide {
-  max-width: 1120px;
+  max-width: 1080px;
 }
 
 .vh-calendar-header {
@@ -3377,6 +3388,13 @@ textarea {
   border-color: var(--line-strong);
 }
 
+.vh-pill-btn:disabled,
+.vh-ghost-pill:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
 .vh-pill-btn-primary {
   background: var(--accent-fill);
   color: var(--accent-on-fill);
@@ -3384,6 +3402,10 @@ textarea {
 }
 
 .vh-ghost-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   padding: 6px 12px;
   border-radius: 999px;
   border: 0;
@@ -3397,6 +3419,24 @@ textarea {
 .vh-ghost-pill:hover {
   background: var(--surface-2);
   color: var(--ink-primary);
+}
+
+.vh-nowrap-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.vh-search-modal-input {
+  width: 100%;
+  flex: none;
+}
+
+.vh-dock-divider {
+  width: 1px;
+  height: 20px;
+  background: var(--line-strong);
+  margin: 0 2px;
+  flex-shrink: 0;
 }
 
 .vh-pill-input,
@@ -3467,8 +3507,7 @@ textarea {
   position: fixed;
   inset: 0;
   z-index: 80;
-  background: rgb(0 0 0 / 0.45);
-  backdrop-filter: blur(8px);
+  background: rgb(0 0 0 / 0.52);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -3485,6 +3524,8 @@ textarea {
   padding: 24px;
   border-radius: 24px;
   background: var(--surface-1);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
   border: 1px solid var(--line-strong);
   box-shadow: var(--shadow-elevated);
   overflow: hidden;
@@ -3492,7 +3533,7 @@ textarea {
 
 .vh-settings-header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 16px;
 }
@@ -3519,6 +3560,7 @@ textarea {
   min-height: 0;
   overflow-y: auto;
   padding-right: 4px;
+  contain: layout style;
 }
 
 .vh-settings-stack {
@@ -3528,12 +3570,17 @@ textarea {
 }
 
 .vh-setting-card {
+  position: relative;
   padding: 16px;
   border-radius: 16px;
   background: var(--surface-2);
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.vh-setting-card:focus-within {
+  z-index: 25;
 }
 
 .vh-setting-row {
@@ -3852,6 +3899,7 @@ textarea {
 /* Note Header, Metadata Line & Glass Overflow Menu */
 .vh-note-surface {
   max-width: 880px;
+  margin: 0 auto;
   gap: 20px;
 }
 
@@ -3916,14 +3964,15 @@ textarea {
   position: absolute;
   top: calc(100% + 8px);
   right: 0;
-  z-index: 60;
-  min-width: 240px;
+  z-index: 90;
+  min-width: 276px;
   padding: 6px;
   border-radius: 16px;
   background: var(--surface-1);
-  backdrop-filter: blur(var(--glass-blur, 22px));
-  -webkit-backdrop-filter: blur(var(--glass-blur, 22px));
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   border: 1px solid var(--line-strong);
+  box-shadow: var(--shadow-elevated);
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -3941,6 +3990,7 @@ textarea {
   color: var(--ink-primary);
   font-size: 13px;
   text-align: left;
+  white-space: nowrap;
   cursor: pointer;
   transition: background-color 120ms ease, color 120ms ease;
 }
@@ -3950,12 +4000,12 @@ textarea {
 }
 
 .vh-glass-menu-item.is-danger {
-  color: var(--warn-text);
+  color: var(--danger-text);
 }
 
 .vh-glass-menu-item.is-danger-confirm {
   background: var(--accent-tint);
-  color: var(--accent-text);
+  color: var(--danger-text);
   font-weight: 600;
 }
 
@@ -4009,19 +4059,37 @@ textarea {
   position: absolute;
   top: calc(100% + 6px);
   left: 0;
-  z-index: 70;
+  z-index: 95;
   min-width: 100%;
   max-height: 240px;
   overflow-y: auto;
   padding: 6px;
   border-radius: 16px;
   background: var(--surface-1);
-  backdrop-filter: blur(var(--glass-blur, 22px));
-  -webkit-backdrop-filter: blur(var(--glass-blur, 22px));
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   border: 1px solid var(--line-strong);
+  box-shadow: var(--shadow-elevated);
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.vh-glass-select-menu.is-up {
+  top: auto;
+  bottom: calc(100% + 6px);
+}
+
+[data-theme="smoke-glass"] .vh-glass-select-menu,
+[data-theme="smoke-glass"] .vh-glass-menu,
+[data-theme="smoke-glass"] .vh-glass-popover {
+  background: rgb(18 22 29 / 0.94);
+}
+
+[data-theme="white-glass"] .vh-glass-select-menu,
+[data-theme="white-glass"] .vh-glass-menu,
+[data-theme="white-glass"] .vh-glass-popover {
+  background: rgb(250 251 253 / 0.95);
 }
 
 .vh-glass-select-menu.is-right {
@@ -4380,6 +4448,7 @@ textarea {
   min-height: 0;
   display: flex;
   flex-direction: column;
+  align-items: center;
 }
 
 .vh-focus-canvas.is-split {
@@ -4391,20 +4460,22 @@ textarea {
 
 .vh-split-cal-pane {
   flex: 0 0 auto;
-  min-width: 320px;
+  min-width: 360px;
   max-width: 560px;
   height: 100%;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   padding: 20px 16px 24px;
-  border-right: 1px solid var(--line);
+  border-left: 1px solid var(--line);
   background: var(--surface-1);
-  backdrop-filter: blur(var(--glass-blur, 22px));
-  -webkit-backdrop-filter: blur(var(--glass-blur, 22px));
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  contain: layout style;
 }
 
 .vh-split-resizer {
-  flex: 0 0 8px;
+  flex: 0 0 10px;
   cursor: col-resize;
   display: flex;
   align-items: center;
@@ -4415,10 +4486,10 @@ textarea {
 
 .vh-split-resizer::after {
   content: "";
-  width: 2px;
-  height: 36px;
+  width: 3px;
+  height: 48px;
   border-radius: 999px;
-  background: rgb(var(--ink-rgb) / 0.18);
+  background: rgb(var(--ink-rgb) / 0.28);
   transition: background-color 140ms ease, height 140ms ease;
 }
 
@@ -4429,7 +4500,7 @@ textarea {
 
 .vh-split-resizer:hover::after,
 .vh-split-resizer.is-dragging::after {
-  height: 52px;
+  height: 64px;
   background: var(--accent-text);
 }
 
@@ -4439,6 +4510,10 @@ textarea {
   height: 100%;
   overflow-y: auto;
   padding: 24px 28px 40px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  contain: layout style;
 }
 
 .vh-calendar-shell.is-compact {
@@ -4447,11 +4522,27 @@ textarea {
 }
 
 .vh-calendar-shell.is-compact .vh-calendar-header {
+  flex-wrap: wrap;
   gap: 8px;
 }
 
+.vh-calendar-shell.is-compact .vh-cal-title-group {
+  width: 100%;
+  justify-content: space-between;
+}
+
+.vh-calendar-shell.is-compact .vh-cal-header-actions {
+  width: 100%;
+  justify-content: flex-end;
+}
+
 .vh-calendar-shell.is-compact .vh-cal-month-title {
-  font-size: 16px;
+  font-size: 15px;
+  white-space: nowrap;
+}
+
+.vh-cal-cell.is-outside {
+  opacity: 0.42;
 }
 
 .vh-calendar-shell.is-compact .vh-cal-grid-5d {
@@ -4516,8 +4607,8 @@ textarea {
     width: 100% !important;
     max-width: none;
     height: auto;
-    border-right: 0;
-    border-bottom: 1px solid var(--line);
+    border-left: 0;
+    border-top: 1px solid var(--line);
   }
 
   .vh-split-resizer {
@@ -4578,8 +4669,8 @@ textarea {
   border-radius: 16px;
   border: 1px solid var(--accent-text);
   background: var(--surface-1);
-  backdrop-filter: blur(var(--glass-blur, 22px));
-  -webkit-backdrop-filter: blur(var(--glass-blur, 22px));
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   box-shadow: var(--shadow-elevated);
 }
 
@@ -4631,8 +4722,6 @@ textarea {
   border-radius: 16px;
   border: 1px solid var(--line);
   background: var(--surface-1);
-  backdrop-filter: blur(var(--glass-blur, 22px));
-  -webkit-backdrop-filter: blur(var(--glass-blur, 22px));
 }
 
 .vh-roi-value {
@@ -4661,8 +4750,6 @@ textarea {
   border-radius: 16px;
   border: 1px solid var(--line-strong);
   background: var(--surface-1);
-  backdrop-filter: blur(var(--glass-blur, 22px));
-  -webkit-backdrop-filter: blur(var(--glass-blur, 22px));
 }
 
 .vh-brief-card-top {
@@ -4838,6 +4925,8 @@ textarea {
 }
 
 .vh-hub-detail-card {
+  width: 100%;
+  max-width: 880px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -4846,8 +4935,6 @@ textarea {
   border-radius: 16px;
   border: 1px solid var(--line-strong);
   background: var(--surface-1);
-  backdrop-filter: blur(var(--glass-blur, 22px));
-  -webkit-backdrop-filter: blur(var(--glass-blur, 22px));
 }
 
 .vh-hub-detail-header {
@@ -4914,8 +5001,6 @@ textarea {
   border-radius: 16px;
   border: 1px solid var(--line);
   background: var(--surface-1);
-  backdrop-filter: blur(var(--glass-blur, 22px));
-  -webkit-backdrop-filter: blur(var(--glass-blur, 22px));
 }
 
 .vh-card-head-row {
@@ -5051,7 +5136,7 @@ textarea {
   position: fixed;
   right: 20px;
   bottom: 20px;
-  z-index: 45;
+  z-index: 30;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
@@ -5065,8 +5150,8 @@ textarea {
   border-radius: 999px;
   border: 1px solid var(--line-strong);
   background: var(--surface-1);
-  backdrop-filter: blur(var(--glass-blur, 22px));
-  -webkit-backdrop-filter: blur(var(--glass-blur, 22px));
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   color: var(--ink-primary);
   box-shadow: var(--shadow-elevated);
   display: inline-flex;
@@ -5083,7 +5168,7 @@ textarea {
 
 .vh-voicey-orb.is-alert {
   border-color: var(--accent-text);
-  animation: vh-voicey-wave 2.4s ease-in-out infinite;
+  animation: vh-voicey-wave 0.7s ease-in-out 2;
 }
 
 .vh-voicey-orb.is-listening {
@@ -5124,8 +5209,8 @@ textarea {
   border-radius: 16px;
   border: 1px solid var(--line-strong);
   background: var(--surface-1);
-  backdrop-filter: blur(var(--glass-blur, 22px));
-  -webkit-backdrop-filter: blur(var(--glass-blur, 22px));
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   box-shadow: var(--shadow-elevated);
   display: flex;
   flex-direction: column;

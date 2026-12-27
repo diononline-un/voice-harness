@@ -31,6 +31,7 @@ import type {
 } from "../types";
 import { formatBytesLabel } from "../lib/ipc";
 import { GlassSelect } from "./GlassSelect";
+import { IconClose } from "./Icons";
 
 export type SettingsTab = "models" | "calendar" | "connectors" | "appearance";
 
@@ -403,29 +404,25 @@ export function SettingsModal({
         aria-label="Settings"
       >
         <header className="vh-settings-header">
-          <div>
-            <h2>Settings</h2>
-            <p className="vh-muted-copy">
-              Speech models, Google/Outlook/ICS calendars, Notion &amp; MCP connectors, audio devices, and retention.
-            </p>
-          </div>
+          <h2>Settings</h2>
           <button
             type="button"
-            className="vh-pill-btn vh-magnetic"
+            className="vh-icon-pill"
             onClick={onClose}
             aria-label="Close settings"
+            title="Close"
           >
-            Done
+            <IconClose size={16} />
           </button>
         </header>
 
         <nav className="vh-settings-tabs" aria-label="Settings sections">
           {(
             [
-              ["models", "Models & Language"],
+              ["models", "Models"],
               ["calendar", "Calendars"],
-              ["connectors", "Notion & Connectors"],
-              ["appearance", "Audio, Storage & Look"],
+              ["connectors", "Connectors"],
+              ["appearance", "Audio & Look"],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -455,9 +452,6 @@ export function SettingsModal({
                 >
                   <div className="vh-setting-copy">
                     <h3 className="vh-setting-heading">Setup Mode</h3>
-                    <p className="vh-muted-copy">
-                      Choose how speech transcription and post-processing run on this machine. Switch anytime.
-                    </p>
                   </div>
                   <div
                     className="vh-profile-grid"
@@ -469,17 +463,17 @@ export function SettingsModal({
                         {
                           id: "local_only" as SetupProfileMode,
                           title: "100% Local",
-                          subtitle: "On-device speech + local AI engine. Zero cloud calls.",
+                          subtitle: "On-device speech & AI. Zero cloud.",
                         },
                         {
                           id: "hybrid" as SetupProfileMode,
                           title: "Hybrid",
-                          subtitle: "Audio stays local · Polish via Zero-Retention API.",
+                          subtitle: "Local audio · Zero-Retention API polish.",
                         },
                         {
                           id: "cloud_api" as SetupProfileMode,
-                          title: "Cloud API (Low-RAM)",
-                          subtitle: "Lightweight mode for older PCs · Cloud STT + Zero-Retention API.",
+                          title: "Cloud API",
+                          subtitle: "Low-RAM · Cloud STT + API polish.",
                         },
                       ] as const
                     ).map((opt) => {
@@ -521,10 +515,10 @@ export function SettingsModal({
                     <div className="vh-setting-row">
                       <div className="vh-setting-copy">
                         <h3 className="vh-setting-heading">
-                          Cloud Speech-to-Text (Zero-RAM Fallback)
+                          Cloud Speech-to-Text
                         </h3>
                         <p className="vh-muted-copy">
-                          For low-RAM laptops or company zero-retention API accounts. Audio is sent directly to your configured provider.
+                          Zero-RAM fallback using your own provider key.
                         </p>
                       </div>
                       <GlassSelect
@@ -596,7 +590,7 @@ export function SettingsModal({
                               ? ` · ${transcription.runtime.loadedBackend}`
                               : ""
                           }`
-                        : "Download the ~22 MB native CPU+Vulkan runtime to transcribe locally."}
+                        : "Install the ~22 MB CPU+Vulkan speech runtime."}
                     </p>
                   </div>
                   {runtimeInstalled ? (
@@ -636,15 +630,9 @@ export function SettingsModal({
               <div className="vh-setting-card">
                 <div className="vh-setting-row">
                   <div className="vh-setting-copy">
-                    <h3 className="vh-setting-heading">Primary Speech Language</h3>
+                    <h3 className="vh-setting-heading">Speech Language</h3>
                     <p className="vh-muted-copy">
-                      System locale: <strong>{detectedLocale.toUpperCase()}</strong>.
-                      Recommended:{" "}
-                      <strong>
-                        {detectedLocale === "de"
-                          ? "Parakeet Ultra / Primeline (DE+)"
-                          : "Parakeet Ultra"}
-                      </strong>
+                      Locale: <strong>{detectedLocale.toUpperCase()}</strong>
                     </p>
                   </div>
                   <GlassSelect
@@ -796,17 +784,15 @@ export function SettingsModal({
                 >
                   <div className="vh-setting-row">
                     <div className="vh-setting-copy">
-                      <h3 className="vh-setting-heading">
-                        Local Polishing &amp; Analyzing AI Engine
-                      </h3>
+                      <h3 className="vh-setting-heading">Local AI Engine</h3>
                       <p className="vh-muted-copy">
                         {localLlmStatus.sidecarInstalled
-                          ? `Bundled llama-server ready · ${
+                          ? `llama-server ready · ${
                               localLlmStatus.sidecarRunning
-                                ? "Running on 127.0.0.1"
-                                : "Starts on demand (no Ollama needed)"
+                                ? "Running locally"
+                                : "On-demand"
                             }`
-                          : "Install the bundled CPU+Vulkan llama-server engine in one click — no Ollama or LM Studio required."}
+                          : "Bundled llama-server — no Ollama needed."}
                       </p>
                     </div>
                     <div className="vh-inline-actions">
@@ -826,7 +812,7 @@ export function SettingsModal({
                           >
                             {busyId === "install-local-llm-rt"
                               ? "Installing…"
-                              : "Install Local AI Engine"}
+                              : "Install Engine"}
                           </button>
                         )}
                       <GlassSwitch
@@ -928,7 +914,7 @@ export function SettingsModal({
                     <div className="vh-setting-copy">
                       <h3 className="vh-setting-heading">GPU / Vulkan Offload</h3>
                       <p className="vh-muted-copy">
-                        Offload transformer layers to Vulkan/Metal with quantized Q8_0 KV cache.
+                        Run layers on Vulkan/Metal with Q8_0 KV cache.
                       </p>
                     </div>
                     <GlassSwitch
@@ -953,10 +939,10 @@ export function SettingsModal({
                   <div className="vh-setting-row">
                     <div className="vh-setting-copy">
                       <h3 className="vh-setting-heading">
-                        Pseudonymize External Claude / MCP Handoff
+                        Pseudonymize External Handoff
                       </h3>
                       <p className="vh-muted-copy">
-                        Replace emails, IBANs, phone numbers, and client names with local placeholders before external handoff.
+                        Mask emails, IBANs, phones, and names before external AI handoff.
                       </p>
                     </div>
                     <GlassSwitch
@@ -1319,13 +1305,13 @@ export function SettingsModal({
               <div className="vh-setting-card">
                 <div className="vh-setting-row">
                   <div className="vh-setting-copy">
-                    <h3 className="vh-setting-heading">Notion Export Connector</h3>
+                    <h3 className="vh-setting-heading">Notion</h3>
                     <p className="vh-muted-copy">
-                      Export summaries, action items, speakers, and timestamped transcripts to a Notion Page or Database.
+                      Export summaries, tasks, and transcripts to a Page or Database.
                     </p>
                   </div>
                   {notionConfig?.hasApiKey && (
-                    <span className="vh-ready-pill">Token saved</span>
+                    <span className="vh-ready-pill">Connected</span>
                   )}
                 </div>
                 <form
@@ -1387,7 +1373,7 @@ export function SettingsModal({
                   <div className="vh-setting-row">
                     <div className="vh-setting-copy">
                       <span className="vh-muted-copy">
-                        Include full timestamped transcript below summary &amp; tasks
+                        Include full transcript below summary
                       </span>
                     </div>
                     <GlassSwitch
@@ -1459,11 +1445,11 @@ export function SettingsModal({
               <div className="vh-setting-card">
                 <div className="vh-setting-row">
                   <div className="vh-setting-copy">
-                    <h3 className="vh-setting-heading">Claude Desktop Connector (MCP)</h3>
+                    <h3 className="vh-setting-heading">Claude Desktop (MCP)</h3>
                     <p className="vh-muted-copy">
                       {mcpStatus?.isInstalled
-                        ? `Installed · ${mcpStatus.tools.length} tools exposed`
-                        : "Exposes your local transcript archive & summaries to Claude Desktop."}
+                        ? `Installed · ${mcpStatus.tools.length} tools`
+                        : "Expose local transcripts and summaries via MCP."}
                     </p>
                   </div>
                   <button
@@ -1484,9 +1470,9 @@ export function SettingsModal({
               </div>
 
               <div className="vh-setting-card">
-                <h3 className="vh-setting-heading">Agent Worker LLM APIs</h3>
+                <h3 className="vh-setting-heading">LLM APIs</h3>
                 <p className="vh-muted-copy">
-                  Configure external LLM providers for summaries, action items, and optional project tracking.
+                  Optional external providers for summaries and tracking.
                 </p>
                 <form
                   className="vh-form-grid"
@@ -1555,10 +1541,10 @@ export function SettingsModal({
                   <div className="vh-setting-row">
                     <div className="vh-setting-copy">
                       <h3 className="vh-setting-heading">
-                        Optional Transcript Project Tracking
+                        Project Tracking
                       </h3>
                       <p className="vh-muted-copy">
-                        Extract outcomes, decisions, and project progress automatically when enabled.
+                        Auto-extract outcomes and project progress.
                       </p>
                     </div>
                     <GlassSwitch
@@ -1586,10 +1572,10 @@ export function SettingsModal({
                   <div className="vh-setting-row">
                     <div className="vh-setting-copy">
                       <h3 className="vh-setting-heading">
-                        GitHub Repository Context (Live Issue &amp; PR Lookup)
+                        GitHub Context
                       </h3>
                       <p className="vh-muted-copy">
-                        Link repositories so Voicey surfaces referenced PRs, issues (e.g. Issue 555), and review requests locally in under 5 ms.
+                        Surface mentioned PRs and issues locally.
                       </p>
                     </div>
                     <span className="vh-meta-pill num">
@@ -1805,9 +1791,9 @@ export function SettingsModal({
               <div className="vh-setting-card">
                 <div className="vh-setting-row">
                   <div className="vh-setting-copy">
-                    <h3 className="vh-setting-heading">Microphone Input</h3>
+                    <h3 className="vh-setting-heading">Microphone</h3>
                     <p className="vh-muted-copy">
-                      Choose which PipeWire microphone captures dictation and your side of meetings.
+                      PipeWire input for dictation and calls.
                     </p>
                   </div>
                   <div className="vh-inline-actions">
@@ -1850,7 +1836,7 @@ export function SettingsModal({
                   <div className="vh-setting-copy">
                     <h3 className="vh-setting-heading">Recording Sound Cue</h3>
                     <p className="vh-muted-copy">
-                      Play a soft synthesized elevator chime when starting and stopping dictation.
+                      Soft chime on dictation start and stop.
                     </p>
                   </div>
                   <GlassSwitch
@@ -1862,9 +1848,9 @@ export function SettingsModal({
 
                 <div className="vh-setting-row">
                   <div className="vh-setting-copy">
-                    <h3 className="vh-setting-heading">Copy Dictation to Clipboard</h3>
+                    <h3 className="vh-setting-heading">Copy Dictation</h3>
                     <p className="vh-muted-copy">
-                      Automatically copy fresh dictation text once transcribed.
+                      Auto-copy new dictation text to clipboard.
                     </p>
                   </div>
                   <GlassSwitch
@@ -1883,7 +1869,7 @@ export function SettingsModal({
                   <div className="vh-setting-copy">
                     <h3 className="vh-setting-heading">Auto-detect Meeting Audio</h3>
                     <p className="vh-muted-copy">
-                      Monitor PipeWire call streams for automatic meeting transcription.
+                      Watch PipeWire call streams automatically.
                     </p>
                   </div>
                   <GlassSwitch
@@ -1906,11 +1892,9 @@ export function SettingsModal({
                 >
                   <div className="vh-setting-row">
                     <div className="vh-setting-copy">
-                      <h3 className="vh-setting-heading">
-                        Always-On Call Listener
-                      </h3>
+                      <h3 className="vh-setting-heading">Call Listener</h3>
                       <p className="vh-muted-copy">
-                        Detect active calls via PipeWire duplex audio or camera activity and reverse-match your calendar within 15 minutes.
+                        Detect calls via PipeWire or camera and match your calendar.
                       </p>
                     </div>
                     <div
@@ -1951,11 +1935,9 @@ export function SettingsModal({
 
                   <div className="vh-setting-row">
                     <div className="vh-setting-copy">
-                      <h3 className="vh-setting-heading">
-                        Monitor Camera Activity (Linux V4L2)
-                      </h3>
+                      <h3 className="vh-setting-heading">Camera Activity (V4L2)</h3>
                       <p className="vh-muted-copy">
-                        Detect active webcam calls via <code>/dev/video*</code> alongside microphone usage.
+                        Also detect webcam calls via <code>/dev/video*</code>.
                       </p>
                     </div>
                     <GlassSwitch
@@ -1979,11 +1961,9 @@ export function SettingsModal({
 
                   <div className="vh-setting-row">
                     <div className="vh-setting-copy">
-                      <h3 className="vh-setting-heading">
-                        Desktop Notifications
-                      </h3>
+                      <h3 className="vh-setting-heading">Desktop Notifications</h3>
                       <p className="vh-muted-copy">
-                        Show native desktop notifications for detected calls and overdue commitment reminders.
+                        Alerts for detected calls and overdue commitments.
                       </p>
                     </div>
                     <GlassSwitch
@@ -2010,9 +1990,9 @@ export function SettingsModal({
               <div className="vh-setting-card" aria-label="Audio retention policies">
                 <div className="vh-setting-row">
                   <div className="vh-setting-copy">
-                    <h3 className="vh-setting-heading">Audio Retention Policy</h3>
+                    <h3 className="vh-setting-heading">Audio Retention</h3>
                     <p className="vh-muted-copy">
-                      Automatically clean up managed audio files after a retention window. Transcripts, summaries, pinned notes, and linked files are preserved.
+                      Auto-delete old audio files while keeping notes and transcripts.
                     </p>
                   </div>
                   <button
@@ -2101,11 +2081,9 @@ export function SettingsModal({
                 >
                   <div className="vh-setting-row">
                     <div className="vh-setting-copy">
-                      <h3 className="vh-setting-heading">
-                        Voicey Floating Companion
-                      </h3>
+                      <h3 className="vh-setting-heading">Voicey Companion</h3>
                       <p className="vh-muted-copy">
-                        Subtle glass audio-bubble companion that reacts to pointer proximity and surfaces live GitHub PRs, issues, and open commitments.
+                        Floating bubble for live GitHub PRs, issues, and commitments.
                       </p>
                     </div>
                     <GlassSwitch
@@ -2127,7 +2105,7 @@ export function SettingsModal({
                     <div className="vh-setting-copy">
                       <h3 className="vh-setting-heading">Live Context Popups</h3>
                       <p className="vh-muted-copy">
-                        Automatically expand matching PRs, issues, or prior notes when detected in active transcripts.
+                        Auto-expand matching links during calls.
                       </p>
                     </div>
                     <GlassSwitch
@@ -2153,7 +2131,7 @@ export function SettingsModal({
                     <div className="vh-setting-copy">
                       <h3 className="vh-setting-heading">React to Cursor</h3>
                       <p className="vh-muted-copy">
-                        Let the audio-bubble orb gently track pointer proximity.
+                        Track pointer proximity gently.
                       </p>
                     </div>
                     <GlassSwitch
@@ -2220,14 +2198,12 @@ export function SettingsModal({
                 >
                   <div className="vh-setting-row">
                     <div className="vh-setting-copy">
-                      <h3 className="vh-setting-heading">
-                        App Updates (GitHub Releases)
-                      </h3>
+                      <h3 className="vh-setting-heading">App Updates</h3>
                       <p className="vh-muted-copy">
-                        Installed: <strong className="num">v{localUpdateInfo?.currentVersion ?? "1.6.0"}</strong>
+                        <strong className="num">v{localUpdateInfo?.currentVersion ?? "1.6.1"}</strong>
                         {localUpdateInfo
-                          ? ` · Channel: ${localUpdateInfo.installChannel} · Latest: v${localUpdateInfo.latestVersion}`
-                          : " · Checks diononline-un/voice-harness releases on GitHub."}
+                          ? ` · ${localUpdateInfo.installChannel} · Latest v${localUpdateInfo.latestVersion}`
+                          : " · GitHub Releases"}
                       </p>
                     </div>
                     <button

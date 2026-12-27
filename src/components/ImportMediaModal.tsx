@@ -12,6 +12,9 @@ import {
   type MediaStorageKind,
 } from "../types";
 
+import { GlassSelect } from "./GlassSelect";
+import { IconClose } from "./Icons";
+
 export interface ImportMediaModalProps {
   workspaceId: string;
   onProbeFile: (path: string) => Promise<MediaProbeResult>;
@@ -25,6 +28,20 @@ const TRACK_ROLE_OPTIONS: ReadonlyArray<{ value: AudioTrackRole; label: string }
   { value: "mixed", label: "Single / Mixed" },
   { value: "ignore", label: "Ignore" },
 ];
+
+const AREA_OPTIONS: ReadonlyArray<{ value: Area; label: string }> = [
+  { value: "Unsorted", label: "Unsorted" },
+  ...PRIMARY_AREAS.map((a) => ({ value: a, label: a })),
+];
+
+const KIND_OPTIONS: ReadonlyArray<{ value: "" | CaptureKind; label: string }> = [
+  { value: "", label: "Auto" },
+  { value: "Capture-Single", label: "Dictation" },
+  { value: "Capture-Meeting", label: "Meeting" },
+];
+
+const SUBAREA_OPTIONS: ReadonlyArray<{ value: string; label: string }> =
+  MEETINGS_SUB_AREAS.map((sub) => ({ value: sub, label: sub }));
 
 export function ImportMediaModal({
   workspaceId,
@@ -75,6 +92,14 @@ export function ImportMediaModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filePath]);
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
   async function handleSubmit(e: React.FormEvent): Promise<void> {
     e.preventDefault();
     const trimmed = filePath.trim();
@@ -111,229 +136,200 @@ export function ImportMediaModal({
   const isMultiTrack = (probe?.audioTracks.length ?? 0) > 1;
 
   return (
-    <div className="modal-backdrop" role="presentation">
+    <div
+      className="vh-modal-backdrop"
+      role="presentation"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div
-        className="modal-sheet"
+        className="vh-settings-sheet vh-recap-modal"
         role="dialog"
         aria-modal="true"
         aria-label="Import local media"
       >
-        <div className="quiet-header-row">
-          <h2 className="modal-heading">Import local media</h2>
-          <button type="button" className="quiet-tab" onClick={onClose}>
-            Close
-          </button>
-        </div>
-
-        <form className="modal-form" onSubmit={(e) => void handleSubmit(e)}>
-          <div className="field-stack">
-            <label className="field-label" htmlFor="vh-import-path-input">
-              Media file path (.opus, .wav, .flac, .mp3, .mp4, .mkv)
-            </label>
-            <div className="field-inline">
-              <input
-                id="vh-import-path-input"
-                className="text-input input-grow"
-                type="text"
-                aria-label="Media file path"
-                placeholder="/home/user/Videos/session.mkv"
-                value={filePath}
-                onChange={(e) => setFilePath(e.target.value)}
-              />
-              <button
-                type="button"
-                className="btn"
-                onClick={() => void runProbe(filePath)}
-              >
-                Inspect
-              </button>
-            </div>
-          </div>
-
-          {probeError && <p className="retention-notice">{probeError}</p>}
-
-          {probe && (
-            <div className="probe-summary" aria-label="Detected media details">
-              <div className="capture-meta-row">
-                <span className="kind-badge">{probe.mediaType}</span>
-                <span className="mono">{formatBytesLabel(probe.fileSizeBytes)}</span>
-                <span className="mono">{formatDurationMs(probe.durationMs)}</span>
-                <span className="mono">
-                  {probe.audioTracks.length}{" "}
-                  {probe.audioTracks.length === 1 ? "audio track" : "audio tracks"}
-                </span>
-              </div>
-              {probe.exceedsCopyThreshold && (
-                <p className="field-label">
-                  File exceeds <span className="mono">100 MB</span> · defaulted to Link
-                  in-place to avoid disk duplication
-                </p>
-              )}
-            </div>
-          )}
-
-          <div
-            className="field-stack"
-            role="radiogroup"
-            aria-label="Storage mode"
+        <header className="vh-settings-header">
+          <h2>Import Media</h2>
+          <button
+            type="button"
+            className="vh-icon-pill"
+            onClick={onClose}
+            aria-label="Close import"
+            title="Close"
           >
-            <span className="field-label">Storage mode</span>
-            <div className="chip-list">
-              <button
-                type="button"
-                role="radio"
-                className="pill"
-                aria-checked={storageKind === "linked"}
-                aria-pressed={storageKind === "linked"}
-                onClick={() => setStorageKind("linked")}
-              >
-                Link in-place
-              </button>
-              <button
-                type="button"
-                role="radio"
-                className="pill"
-                aria-checked={storageKind === "managed"}
-                aria-pressed={storageKind === "managed"}
-                onClick={() => setStorageKind("managed")}
-              >
-                Copy to Archive
-              </button>
-            </div>
-            <span className="field-label">
-              {storageKind === "linked"
-                ? "Keeps file at its original path and exempts it from automatic Retention Policies"
-                : "Copies media into the managed Voice Harness archive directory"}
-            </span>
-          </div>
+            <IconClose size={16} />
+          </button>
+        </header>
 
-          {isMultiTrack && probe && (
-            <div
-              className="field-stack"
-              role="group"
-              aria-label="Track role mapping"
-            >
-              <span className="field-label">
-                Multi-track role picker (map streams to Mic vs App / Speakers)
-              </span>
-              {probe.audioTracks.map((track, idx) => (
-                <div key={track.streamIndex} className="quiet-header-row">
-                  <span className="mono field-label">
-                    Track {idx + 1} · {track.codec} · {track.sampleRateHz} Hz
+        <form className="vh-settings-body" onSubmit={(e) => void handleSubmit(e)}>
+          <div className="vh-settings-stack">
+            <div className="vh-field-stack">
+              <label className="vh-micro-label" htmlFor="vh-import-path-input">
+                File path (.opus, .wav, .flac, .mp3, .mp4, .mkv)
+              </label>
+              <div className="vh-inline-add">
+                <input
+                  id="vh-import-path-input"
+                  className="vh-pill-input"
+                  type="text"
+                  aria-label="Media file path"
+                  placeholder="/home/user/Videos/session.mkv"
+                  value={filePath}
+                  onChange={(e) => setFilePath(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="vh-pill-btn"
+                  onClick={() => void runProbe(filePath)}
+                >
+                  Inspect
+                </button>
+              </div>
+            </div>
+
+            {probeError && <p className="vh-muted-copy">{probeError}</p>}
+
+            {probe && (
+              <div className="vh-setting-card" aria-label="Detected media details">
+                <div className="vh-inline-actions">
+                  <span className="vh-meta-pill">{probe.mediaType}</span>
+                  <span className="vh-meta-fact num">{formatBytesLabel(probe.fileSizeBytes)}</span>
+                  <span className="vh-meta-fact num">{formatDurationMs(probe.durationMs)}</span>
+                  <span className="vh-meta-fact num">
+                    {probe.audioTracks.length}{" "}
+                    {probe.audioTracks.length === 1 ? "audio track" : "audio tracks"}
                   </span>
-                  <label
-                    className="sr-only"
-                    htmlFor={`vh-track-role-${track.streamIndex}`}
-                  >
-                    Role for Track {idx + 1}
-                  </label>
-                  <select
-                    id={`vh-track-role-${track.streamIndex}`}
-                    aria-label={`Role for Track ${idx + 1}`}
-                    className="select-control"
-                    value={trackRoles[track.streamIndex] ?? track.suggestedRole}
-                    onChange={(e) =>
-                      setTrackRoles((prev) => ({
-                        ...prev,
-                        [track.streamIndex]: e.target.value as AudioTrackRole,
-                      }))
-                    }
-                  >
-                    {TRACK_ROLE_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
                 </div>
-              ))}
-            </div>
-          )}
+                {probe.exceedsCopyThreshold && (
+                  <p className="vh-muted-copy">
+                    Over 100 MB — defaulted to Link in-place to save disk space.
+                  </p>
+                )}
+              </div>
+            )}
 
-          <div className="quiet-header-row">
-            <div className="field-stack input-grow">
-              <label className="field-label" htmlFor="vh-import-title-input">
-                Capture title
+            <div
+              className="vh-field-stack"
+              role="radiogroup"
+              aria-label="Storage mode"
+            >
+              <span className="vh-micro-label">Storage</span>
+              <div className="vh-inline-actions">
+                <button
+                  type="button"
+                  role="radio"
+                  className={`vh-pill-btn ${storageKind === "linked" ? "vh-pill-btn-primary" : ""}`}
+                  aria-checked={storageKind === "linked"}
+                  aria-pressed={storageKind === "linked"}
+                  onClick={() => setStorageKind("linked")}
+                >
+                  Link in-place
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  className={`vh-pill-btn ${storageKind === "managed" ? "vh-pill-btn-primary" : ""}`}
+                  aria-checked={storageKind === "managed"}
+                  aria-pressed={storageKind === "managed"}
+                  onClick={() => setStorageKind("managed")}
+                >
+                  Copy to Archive
+                </button>
+              </div>
+              <span className="vh-muted-copy">
+                {storageKind === "linked"
+                  ? "Keeps original file path (exempt from auto-cleanup)."
+                  : "Copies media into your local Voice Harness archive."}
+              </span>
+            </div>
+
+            {isMultiTrack && probe && (
+              <div
+                className="vh-setting-card"
+                role="group"
+                aria-label="Track role mapping"
+              >
+                <span className="vh-micro-label">Track roles</span>
+                {probe.audioTracks.map((track, idx) => (
+                  <div key={track.streamIndex} className="vh-setting-row">
+                    <span className="vh-muted-copy num">
+                      Track {idx + 1} · {track.codec} · {track.sampleRateHz} Hz
+                    </span>
+                    <GlassSelect
+                      value={trackRoles[track.streamIndex] ?? track.suggestedRole}
+                      options={TRACK_ROLE_OPTIONS}
+                      ariaLabel={`Role for Track ${idx + 1}`}
+                      align="right"
+                      onChange={(val) =>
+                        setTrackRoles((prev) => ({
+                          ...prev,
+                          [track.streamIndex]: val,
+                        }))
+                      }
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="vh-field-stack">
+              <label className="vh-micro-label" htmlFor="vh-import-title-input">
+                Title
               </label>
               <input
                 id="vh-import-title-input"
-                className="text-input"
+                className="vh-pill-input"
                 type="text"
-                placeholder="Optional title (defaults to file name)"
+                placeholder="Optional title (defaults to filename)"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
               />
             </div>
 
-            <div className="field-stack">
-              <label className="field-label" htmlFor="vh-import-area-select">
-                Destination Area
-              </label>
-              <select
-                id="vh-import-area-select"
-                className="select-control"
-                value={area}
-                onChange={(e) => setArea(e.target.value as Area)}
-              >
-                <option value="Unsorted">Unsorted</option>
-                {PRIMARY_AREAS.map((a) => (
-                  <option key={a} value={a}>
-                    {a}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="field-stack">
-              <label className="field-label" htmlFor="vh-import-kind-select">
-                Capture Kind
-              </label>
-              <select
-                id="vh-import-kind-select"
-                className="select-control"
-                value={captureKindOverride}
-                onChange={(e) =>
-                  setCaptureKindOverride(e.target.value as "" | CaptureKind)
-                }
-              >
-                <option value="">Auto (from Area / tracks)</option>
-                <option value="Capture-Single">Capture-Single</option>
-                <option value="Capture-Meeting">Capture-Meeting</option>
-              </select>
-            </div>
-
-            {area === "Meetings" && (
-              <div className="field-stack">
-                <label className="field-label" htmlFor="vh-import-subarea-select">
-                  Sub-area
-                </label>
-                <select
-                  id="vh-import-subarea-select"
-                  className="select-control"
-                  value={subArea}
-                  onChange={(e) => setSubArea(e.target.value)}
-                >
-                  {MEETINGS_SUB_AREAS.map((sub) => (
-                    <option key={sub} value={sub}>
-                      {sub}
-                    </option>
-                  ))}
-                </select>
+            <div className="vh-inline-actions">
+              <div className="vh-field-stack">
+                <span className="vh-micro-label">Folder</span>
+                <GlassSelect
+                  value={area}
+                  options={AREA_OPTIONS}
+                  ariaLabel="Destination folder"
+                  onChange={setArea}
+                />
               </div>
-            )}
-          </div>
 
-          <div className="quiet-header-row">
-            <button type="button" className="btn" onClick={onClose}>
-              Cancel
-            </button>
-            <button
-              type="submit"
-              className="btn btn-primary"
-              disabled={!filePath.trim() || isImporting}
-            >
-              {isImporting ? "Importing…" : "Import Capture"}
-            </button>
+              <div className="vh-field-stack">
+                <span className="vh-micro-label">Mode</span>
+                <GlassSelect
+                  value={captureKindOverride}
+                  options={KIND_OPTIONS}
+                  ariaLabel="Capture mode"
+                  onChange={setCaptureKindOverride}
+                />
+              </div>
+
+              {area === "Meetings" && (
+                <div className="vh-field-stack">
+                  <span className="vh-micro-label">Sub-folder</span>
+                  <GlassSelect
+                    value={subArea}
+                    options={SUBAREA_OPTIONS}
+                    ariaLabel="Meeting sub-folder"
+                    onChange={setSubArea}
+                  />
+                </div>
+              )}
+            </div>
+
+            <div className="vh-inline-actions">
+              <button
+                type="submit"
+                className="vh-pill-btn vh-pill-btn-primary"
+                disabled={!filePath.trim() || isImporting}
+              >
+                {isImporting ? "Importing…" : "Import"}
+              </button>
+            </div>
           </div>
         </form>
       </div>

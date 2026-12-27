@@ -11,7 +11,9 @@ use tokio::io::AsyncWriteExt;
 
 use crate::error::{VhError, VhResult};
 use crate::service::VhService;
-use crate::transcription::catalog::build_loopback_aware_http_client;
+use crate::transcription::catalog::{
+    build_loopback_aware_http_client, build_streaming_download_http_client,
+};
 
 pub const DEFAULT_GITHUB_REPO: &str = "diononline-un/voice-harness";
 pub const CURRENT_APP_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -595,7 +597,7 @@ impl VhService {
         let final_path = updates_dir.join(&safe_name);
         let part_path = updates_dir.join(format!("{safe_name}.part"));
 
-        let client = build_loopback_aware_http_client(download_url)?;
+        let client = build_streaming_download_http_client(download_url)?;
         let mut resp = client
             .get(download_url)
             .header("User-Agent", UPDATER_USER_AGENT)

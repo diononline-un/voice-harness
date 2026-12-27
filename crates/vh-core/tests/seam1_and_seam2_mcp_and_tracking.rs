@@ -975,6 +975,7 @@ fn capture_workbench_prefs_persist_across_reopen() {
                 auto_start_on_rule_match: false,
                 copy_dictation_to_clipboard: true,
                 preferred_mic_device_id: Some("alsa_input.usb-Shure_MV7-00.mono-fallback".into()),
+                ..Default::default()
             })
             .unwrap();
         assert!(updated.auto_meeting_monitor);

@@ -1,6 +1,7 @@
 pub mod calendar;
 pub mod capture;
 pub mod context;
+pub mod dictation;
 pub mod error;
 pub mod export;
 pub mod github_context;
@@ -22,6 +23,7 @@ pub mod search;
 pub mod secrets;
 pub mod seed;
 pub mod service;
+pub mod skills;
 pub mod source_rules;
 pub mod theme;
 pub mod tracking;

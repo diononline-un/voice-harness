@@ -3,6 +3,7 @@ import type {
   AccentKey,
   AppUpdateInfo,
   AppearanceState,
+  ApplyUpdateOutcome,
   Area,
   AreaRetentionPolicy,
   AudioInputDevice,
@@ -10,30 +11,48 @@ import type {
   CloudSttProvider,
   DownloadedUpdateBundle,
   GitHubContextSnapshot,
+  HarnessSkill,
+  HarnessSkillsSnapshot,
   ListenerConfig,
   ListenerMode,
   LlmSettingsSnapshot,
   LocalLlmConfig,
+  LocalLlmDownloadProgress,
   LocalLlmStatusSnapshot,
+  MatchedSkill,
   McpConnectorStatus,
+  ModelDownloadProgress,
   NotionConnectionTestResult,
   NotionConnectorConfig,
   NotionParentKind,
   RetentionSweepReport,
   SetupProfileMode,
+  SkillCompactionReport,
+  SkillMiningReport,
+  SkillStatus,
+  SkillsPrefs,
   ThemeKey,
   TranscriptionEngineSnapshot,
   UpcomingCalendarSnapshot,
   UpdateAppearanceInput,
+  UpdateDownloadProgress,
+  UpsertHarnessSkillInput,
   VoiceyCompanionPrefs,
+  WaylandKeybindSnippets,
   WorkspaceSummary,
   WorkspaceTrackingSnapshot,
 } from "../types";
 import { formatBytesLabel } from "../lib/ipc";
 import { GlassSelect } from "./GlassSelect";
 import { IconClose } from "./Icons";
+import { SkillsSection } from "./SkillsSection";
 
-export type SettingsTab = "models" | "calendar" | "connectors" | "appearance";
+export type SettingsTab =
+  | "models"
+  | "skills"
+  | "calendar"
+  | "connectors"
+  | "appearance";
 
 export interface SettingsModalProps {
   open: boolean;
@@ -112,7 +131,35 @@ export interface SettingsModalProps {
   appUpdateInfo?: AppUpdateInfo | null;
   onCheckForUpdates?: () => Promise<AppUpdateInfo>;
   onDownloadUpdate?: (info: AppUpdateInfo) => Promise<DownloadedUpdateBundle>;
+  activeCaptureId?: string | null;
+  updateDownloadProgress?: UpdateDownloadProgress | null;
+  localLlmDownloadProgress?: LocalLlmDownloadProgress | null;
+  asrDownloadProgress?: ModelDownloadProgress | null;
+  onApplyAndRelaunchUpdate?: (info: AppUpdateInfo) => Promise<ApplyUpdateOutcome>;
+  waylandKeybindSnippets?: WaylandKeybindSnippets | null;
+  skillsSnapshot?: HarnessSkillsSnapshot | null;
+  onMineSkills?: () => Promise<SkillMiningReport>;
+  onCompactSkills?: () => Promise<SkillCompactionReport>;
+  onUpsertSkill?: (input: UpsertHarnessSkillInput) => Promise<HarnessSkill>;
+  onSetSkillStatus?: (
+    skillId: string,
+    status: SkillStatus,
+    pinned?: boolean | null
+  ) => Promise<HarnessSkill>;
+  onDeleteSkill?: (skillId: string) => Promise<void>;
+  onRollbackSkill?: (skillId: string) => Promise<HarnessSkill>;
+  onRefineSkillLlm?: (skillId: string) => Promise<HarnessSkill>;
+  onUpdateSkillsPrefs?: (prefs: SkillsPrefs) => Promise<SkillsPrefs>;
+  onTestMatchSkills?: (captureId: string) => Promise<MatchedSkill[]>;
+  onExportSkillMarkdown?: (skillId: string) => Promise<string>;
+  onImportSkillMarkdown?: (rawMd: string) => Promise<HarnessSkill>;
 }
+
+const PASTE_SHORTCUT_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
+  { value: "ctrl_v", label: "Ctrl+V" },
+  { value: "ctrl_shift_v", label: "Ctrl+Shift+V (Terminals)" },
+  { value: "shift_insert", label: "Shift+Insert" },
+];
 
 const CLOUD_STT_OPTIONS: ReadonlyArray<{
   value: CloudSttProvider;
@@ -166,6 +213,54 @@ function providerBadgeLabel(provider: string): string {
     default:
       return "ICS Feed";
   }
+}
+
+function formatSpeedLabel(bytesPerSec: number): string {
+  if (!bytesPerSec || bytesPerSec <= 0) return "";
+  return `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`;
+}
+
+function DownloadProgressStrip({
+  label,
+  percent,
+  downloadedBytes,
+  totalBytes,
+  bytesPerSec = 0,
+  phase,
+}: {
+  label?: string;
+  percent: number;
+  downloadedBytes: number;
+  totalBytes: number | null;
+  bytesPerSec?: number;
+  phase?: string;
+}): React.ReactElement {
+  const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+  const speed = formatSpeedLabel(bytesPerSec);
+  const bytesText = totalBytes
+    ? `${formatBytesLabel(downloadedBytes)} / ${formatBytesLabel(totalBytes)}`
+    : formatBytesLabel(downloadedBytes);
+  const parts = [
+    label,
+    `${clamped}%`,
+    bytesText,
+    speed || undefined,
+    phase || undefined,
+  ].filter(Boolean);
+  return (
+    <div className="vh-update-box" role="status" aria-label="Download progress">
+      <div className="vh-muted-copy num">{parts.join(" · ")}</div>
+      <div
+        className="vh-progress-bar"
+        role="progressbar"
+        aria-valuenow={clamped}
+        aria-valuemin={0}
+        aria-valuemax={100}
+      >
+        <div className="vh-progress-fill" style={{ width: `${clamped}%` }} />
+      </div>
+    </div>
+  );
 }
 
 function GlassSwitch({
@@ -254,6 +349,24 @@ export function SettingsModal({
   appUpdateInfo = null,
   onCheckForUpdates,
   onDownloadUpdate,
+  activeCaptureId = null,
+  updateDownloadProgress = null,
+  localLlmDownloadProgress = null,
+  asrDownloadProgress = null,
+  onApplyAndRelaunchUpdate,
+  waylandKeybindSnippets = null,
+  skillsSnapshot = null,
+  onMineSkills,
+  onCompactSkills,
+  onUpsertSkill,
+  onSetSkillStatus,
+  onDeleteSkill,
+  onRollbackSkill,
+  onRefineSkillLlm,
+  onUpdateSkillsPrefs,
+  onTestMatchSkills,
+  onExportSkillMarkdown,
+  onImportSkillMarkdown,
 }: SettingsModalProps): React.ReactElement | null {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -300,6 +413,10 @@ export function SettingsModal({
   );
   const [downloadedBundle, setDownloadedBundle] =
     useState<DownloadedUpdateBundle | null>(null);
+  const [applyOutcome, setApplyOutcome] = useState<ApplyUpdateOutcome | null>(
+    null
+  );
+  const [showKeybindSnippets, setShowKeybindSnippets] = useState(false);
   const [newWsName, setNewWsName] = useState("");
 
   useEffect(() => {
@@ -420,6 +537,7 @@ export function SettingsModal({
           {(
             [
               ["models", "Models"],
+              ["skills", "Skills"],
               ["calendar", "Calendars"],
               ["connectors", "Connectors"],
               ["appearance", "Audio & Look"],
@@ -431,7 +549,12 @@ export function SettingsModal({
               className={`vh-seg-pill ${tab === id ? "is-active" : ""}`}
               onClick={() => setTab(id)}
             >
-              {label}
+              <span>{label}</span>
+              {id === "skills" && (skillsSnapshot?.pendingDraftCount ?? 0) > 0 && (
+                <span className="vh-rec-badge num">
+                  {skillsSnapshot!.pendingDraftCount}
+                </span>
+              )}
             </button>
           ))}
         </nav>
@@ -702,6 +825,14 @@ export function SettingsModal({
 
               <div className="vh-setting-card">
                 <h3 className="vh-setting-heading">Speech &amp; Diarization Models</h3>
+                {asrDownloadProgress && (
+                  <DownloadProgressStrip
+                    label={asrDownloadProgress.modelId}
+                    percent={asrDownloadProgress.percent}
+                    downloadedBytes={asrDownloadProgress.downloadedBytes}
+                    totalBytes={asrDownloadProgress.totalBytes}
+                  />
+                )}
                 <div className="vh-model-table">
                   {(transcription?.models ?? [])
                     .filter((m) => m.role !== "vad")
@@ -835,6 +966,17 @@ export function SettingsModal({
                     </div>
                   </div>
 
+                  {localLlmDownloadProgress && (
+                    <DownloadProgressStrip
+                      label={localLlmDownloadProgress.label}
+                      percent={localLlmDownloadProgress.percent}
+                      downloadedBytes={localLlmDownloadProgress.bytesDownloaded}
+                      totalBytes={localLlmDownloadProgress.totalBytes}
+                      bytesPerSec={localLlmDownloadProgress.bytesPerSec}
+                      phase={localLlmDownloadProgress.phase}
+                    />
+                  )}
+
                   <div className="vh-model-table">
                     {localLlmStatus.models
                       .filter((m) => m.role === "chat")
@@ -966,6 +1108,25 @@ export function SettingsModal({
                 </div>
               )}
             </div>
+          )}
+
+          {tab === "skills" && (
+            <SkillsSection
+              skillsSnapshot={skillsSnapshot}
+              activeWorkspaceId={activeWorkspaceId}
+              activeCaptureId={activeCaptureId}
+              onMineSkills={onMineSkills}
+              onCompactSkills={onCompactSkills}
+              onUpsertSkill={onUpsertSkill}
+              onSetSkillStatus={onSetSkillStatus}
+              onDeleteSkill={onDeleteSkill}
+              onRollbackSkill={onRollbackSkill}
+              onRefineSkillLlm={onRefineSkillLlm}
+              onUpdateSkillsPrefs={onUpdateSkillsPrefs}
+              onTestMatchSkills={onTestMatchSkills}
+              onExportSkillMarkdown={onExportSkillMarkdown}
+              onImportSkillMarkdown={onImportSkillMarkdown}
+            />
           )}
 
           {tab === "calendar" && (
@@ -1867,6 +2028,104 @@ export function SettingsModal({
 
                 <div className="vh-setting-row">
                   <div className="vh-setting-copy">
+                    <h3 className="vh-setting-heading">
+                      Auto-paste dictation into active Wayland window
+                    </h3>
+                    <p className="vh-muted-copy">
+                      Paste via clipboard-preserving Wayland helper after dictation stops.
+                    </p>
+                  </div>
+                  <GlassSwitch
+                    checked={Boolean(capturePrefs.autoPasteDictation)}
+                    label="Auto-paste dictation into active Wayland window"
+                    onChange={(next) =>
+                      void onUpdateCapturePrefs({
+                        ...capturePrefs,
+                        autoPasteDictation: next,
+                      })
+                    }
+                  />
+                </div>
+
+                <div className="vh-setting-row">
+                  <div className="vh-setting-copy">
+                    <h3 className="vh-setting-heading">Paste Shortcut</h3>
+                    <p className="vh-muted-copy">
+                      Key chord emitted when auto-pasting dictation on Wayland.
+                    </p>
+                  </div>
+                  <GlassSelect
+                    value={capturePrefs.pasteShortcutStyle ?? "ctrl_v"}
+                    options={PASTE_SHORTCUT_OPTIONS}
+                    ariaLabel="Dictation paste shortcut"
+                    align="right"
+                    className="vh-setting-select"
+                    onChange={(pasteShortcutStyle) =>
+                      void onUpdateCapturePrefs({
+                        ...capturePrefs,
+                        pasteShortcutStyle,
+                      })
+                    }
+                  />
+                </div>
+
+                {waylandKeybindSnippets && (
+                  <div className="vh-field-stack">
+                    <button
+                      type="button"
+                      className="vh-pill-btn"
+                      aria-expanded={showKeybindSnippets}
+                      onClick={() => setShowKeybindSnippets((v) => !v)}
+                    >
+                      {showKeybindSnippets
+                        ? "Hide Wayland Keybind Snippets (SIGUSR2) ▴"
+                        : "Wayland Keybind Snippets (Hyprland / niri / Sway · SIGUSR2) ▾"}
+                    </button>
+                    {showKeybindSnippets && (
+                      <div
+                        className="vh-update-box"
+                        aria-label="Wayland compositor keybind snippets"
+                      >
+                        <p className="vh-muted-copy">
+                          {waylandKeybindSnippets.signalNote}
+                        </p>
+                        {(
+                          [
+                            ["Hyprland", waylandKeybindSnippets.hyprland],
+                            ["niri", waylandKeybindSnippets.niri],
+                            ["Sway", waylandKeybindSnippets.sway],
+                          ] as const
+                        ).map(([compositor, snippet]) => (
+                          <div key={compositor} className="vh-field-stack">
+                            <div className="vh-setting-row">
+                              <span className="vh-micro-label">{compositor}</span>
+                              <button
+                                type="button"
+                                className="vh-ghost-pill"
+                                onClick={() => {
+                                  void navigator.clipboard
+                                    ?.writeText(snippet)
+                                    .then(() =>
+                                      setNotice(`${compositor} keybind copied.`)
+                                    )
+                                    .catch(() =>
+                                      setNotice(`${compositor} keybind ready.`)
+                                    );
+                                }}
+                              >
+                                Copy
+                              </button>
+                            </div>
+                            <pre className="vh-code-snippet">{snippet}</pre>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="vh-setting-row">
+                  <div className="vh-setting-copy">
                     <h3 className="vh-setting-heading">Auto-detect Meeting Audio</h3>
                     <p className="vh-muted-copy">
                       Watch PipeWire call streams automatically.
@@ -2200,7 +2459,7 @@ export function SettingsModal({
                     <div className="vh-setting-copy">
                       <h3 className="vh-setting-heading">App Updates</h3>
                       <p className="vh-muted-copy">
-                        <strong className="num">v{localUpdateInfo?.currentVersion ?? "1.6.1"}</strong>
+                        <strong className="num">v{localUpdateInfo?.currentVersion ?? "1.7.0"}</strong>
                         {localUpdateInfo
                           ? ` · ${localUpdateInfo.installChannel} · Latest v${localUpdateInfo.latestVersion}`
                           : " · GitHub Releases"}
@@ -2230,6 +2489,17 @@ export function SettingsModal({
                     </button>
                   </div>
 
+                  {updateDownloadProgress && (
+                    <DownloadProgressStrip
+                      label={`v${updateDownloadProgress.version}`}
+                      percent={updateDownloadProgress.percent}
+                      downloadedBytes={updateDownloadProgress.bytesDownloaded}
+                      totalBytes={updateDownloadProgress.totalBytes}
+                      bytesPerSec={updateDownloadProgress.bytesPerSec}
+                      phase={updateDownloadProgress.phase}
+                    />
+                  )}
+
                   {localUpdateInfo && (
                     <div className="vh-update-box">
                       <div className="vh-setting-row">
@@ -2239,32 +2509,93 @@ export function SettingsModal({
                             {localUpdateInfo.releaseNotes}
                           </p>
                         </div>
-                        {onDownloadUpdate && localUpdateInfo.assetDownloadUrl && (
-                          <button
-                            type="button"
-                            className="vh-pill-btn"
-                            disabled={busyId === "dl-upd"}
-                            onClick={() =>
-                              void runAction(
-                                "dl-upd",
-                                async () => {
-                                  const bundle =
-                                    await onDownloadUpdate(localUpdateInfo);
-                                  setDownloadedBundle(bundle);
-                                  return bundle.nextStepMessage;
-                                },
-                                "Update downloaded."
-                              )
-                            }
-                          >
-                            {busyId === "dl-upd"
-                              ? "Downloading…"
-                              : localUpdateInfo.updateAvailable
-                                ? `Download v${localUpdateInfo.latestVersion}`
-                                : "Download Bundle"}
-                          </button>
-                        )}
+                        <div className="vh-inline-actions">
+                          {localUpdateInfo.updateAvailable &&
+                            onApplyAndRelaunchUpdate && (
+                              <button
+                                type="button"
+                                className="vh-pill-btn vh-pill-btn-primary"
+                                disabled={busyId === "apply-upd"}
+                                onClick={() =>
+                                  void runAction(
+                                    "apply-upd",
+                                    async () => {
+                                      const outcome =
+                                        await onApplyAndRelaunchUpdate(
+                                          localUpdateInfo
+                                        );
+                                      setApplyOutcome(outcome);
+                                      return outcome.message;
+                                    },
+                                    "Update applied."
+                                  )
+                                }
+                              >
+                                {busyId === "apply-upd"
+                                  ? "Updating…"
+                                  : "Update & Relaunch"}
+                              </button>
+                            )}
+                          {onDownloadUpdate && localUpdateInfo.assetDownloadUrl && (
+                            <button
+                              type="button"
+                              className="vh-pill-btn"
+                              disabled={busyId === "dl-upd"}
+                              onClick={() =>
+                                void runAction(
+                                  "dl-upd",
+                                  async () => {
+                                    const bundle =
+                                      await onDownloadUpdate(localUpdateInfo);
+                                    setDownloadedBundle(bundle);
+                                    return bundle.nextStepMessage;
+                                  },
+                                  "Update downloaded."
+                                )
+                              }
+                            >
+                              {busyId === "dl-upd"
+                                ? "Downloading…"
+                                : localUpdateInfo.updateAvailable
+                                  ? `Download v${localUpdateInfo.latestVersion}`
+                                  : "Download Bundle"}
+                            </button>
+                          )}
+                        </div>
                       </div>
+                      {applyOutcome && (
+                        <div className="vh-field-stack" role="status">
+                          <p className="vh-muted-copy">{applyOutcome.message}</p>
+                          {applyOutcome.fallbackCommand && (
+                            <div className="vh-field-stack">
+                              <div className="vh-setting-row">
+                                <span className="vh-micro-label">
+                                  Fallback install command
+                                </span>
+                                <button
+                                  type="button"
+                                  className="vh-ghost-pill"
+                                  onClick={() => {
+                                    void navigator.clipboard
+                                      ?.writeText(applyOutcome.fallbackCommand!)
+                                      .then(() =>
+                                        setNotice("Install command copied.")
+                                      )
+                                      .catch(() =>
+                                        setNotice("Install command ready.")
+                                      );
+                                  }}
+                                >
+                                  Copy Command
+                                </button>
+                              </div>
+                              <pre className="vh-code-snippet">
+                                {applyOutcome.fallbackCommand}
+                              </pre>
+                            </div>
+                          )}
+                        </div>
+                      )}
                       {localUpdateInfo.linuxUpdateCommand && (
                         <div className="vh-field-stack">
                           <span className="vh-micro-label">

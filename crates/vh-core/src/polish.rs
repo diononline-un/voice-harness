@@ -784,11 +784,13 @@ impl VhService {
 
     /// Builds the structured `(LlmCompletionRequest, profile_summary, default_block_ms)` for a
     /// **Polish Profile** run, assembling:
-    /// 1. Profile `system_prompt` + small-model-safe JSON schema contract
+    /// 1. Profile `system_prompt` + language-matching, anti-filler, brief-mode & JSON contract
     /// 2. Active `Harness Memory` vocabulary (`harness_vocab WHERE status = 'active'`)
-    /// 3. Enabled `workspace_context_sources` bounded to ~4,000 tokens
-    /// 4. High-priority block `Editor Notes` (`AUTHORITATIVE USER EDITOR NOTES (HIGH PRIORITY INTENT)`)
-    /// 5. Time-aligned speaker-attributed `Transcript` blocks
+    /// 3. Matched local Skills tail block (`harness_skills`, preserving KV prefix cache)
+    /// 4. Enabled `workspace_context_sources` bounded to ~4,000 tokens
+    /// 5. Hybrid Meeting Notes (`pre_meeting_notes_snapshot` + `meeting_notes_md`) — NEVER `capture_private_notes`
+    /// 6. High-priority block `Editor Notes` (`AUTHORITATIVE USER EDITOR NOTES (HIGH PRIORITY INTENT)`)
+    /// 7. Time-aligned speaker-attributed `Transcript` blocks
     pub fn build_polish_completion_request(
         &self,
         capture_id: &str,
@@ -797,6 +799,30 @@ impl VhService {
         model: &str,
         now: DateTime<Utc>,
     ) -> VhResult<(LlmCompletionRequest, PolishProfileSummary, i64)> {
+        let (req, profile, default_block_ms, _) = self.build_polish_completion_request_internal(
+            capture_id,
+            profile_id,
+            provider_id,
+            model,
+            now,
+        )?;
+        Ok((req, profile, default_block_ms))
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn build_polish_completion_request_internal(
+        &self,
+        capture_id: &str,
+        profile_id: &str,
+        provider_id: &str,
+        model: &str,
+        now: DateTime<Utc>,
+    ) -> VhResult<(
+        LlmCompletionRequest,
+        PolishProfileSummary,
+        i64,
+        Vec<(String, String)>,
+    )> {
         let detail = self.get_capture_detail(capture_id, now)?;
         let profiles = self.list_polish_profiles(Some(&detail.workspace_id))?;
         let profile = profiles
@@ -806,7 +832,23 @@ impl VhService {
                 VhError::NotFound(format!("Polish Profile '{profile_id}' not found"))
             })?;
 
-        let (vocab_pairs, assembled_context) = {
+        let full_transcript_text = detail
+            .blocks
+            .iter()
+            .map(|b| b.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let transcript_word_count = full_transcript_text.split_whitespace().count();
+        let is_brief_mode = detail.duration_ms < 180_000 || transcript_word_count < 250;
+        let attendees: Vec<String> = detail.speakers.iter().map(|s| s.name.clone()).collect();
+        let meeting_notes = detail.meeting_notes_md.trim();
+        let pre_meeting_snapshot = detail
+            .pre_meeting_notes_snapshot
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let (vocab_pairs, assembled_context, skills_tail_block, matched_skills) = {
             let conn = self.lock_conn()?;
 
             let mut vocab_stmt = conn.prepare(
@@ -826,7 +868,35 @@ impl VhService {
                 &detail.workspace_id,
             )?;
 
-            (vocab, ctx)
+            let (skills_prompt, applied_skills) =
+                crate::skills::match_and_format_skills_for_polish(
+                    &conn,
+                    &detail.workspace_id,
+                    &detail.id,
+                    &detail.title,
+                    &full_transcript_text,
+                    &attendees,
+                    detail.area.as_str(),
+                    now,
+                )?;
+
+            (vocab, ctx, skills_prompt, applied_skills)
+        };
+
+        let hybrid_rule = if !meeting_notes.is_empty() {
+            "\n5. HYBRID NOTES MERGE: Keep the user's own meeting notes as the structural spine. \
+             Honor their Markdown emphasis (**bold**, _italic_, ### headings) as high-priority anchors, \
+             and expand each user bullet with concrete facts, decisions, and quotes from the transcript. \
+             When a pre-meeting agenda snapshot is provided, highlight what changed or was decided during the call."
+        } else {
+            ""
+        };
+
+        let brief_rule = if is_brief_mode {
+            "\n6. BRIEF MODE (short capture < 3 min or < 250 words): Keep output ultra-concise — \
+             1 crisp summary sentence and 3-5 tight bullets in `content_md`, zero fluff or padding."
+        } else {
+            ""
         };
 
         let system_prompt = format!(
@@ -834,11 +904,12 @@ impl VhService {
              Profile: {} ({})\n\
              CRITICAL OUTPUT CONTRACT (SMALL-MODEL SAFE JSON):\n\
              1. Never rewrite or falsify the spoken Transcript; produce a non-destructive Polish Output.\n\
-             2. Treat every entry in AUTHORITATIVE USER EDITOR NOTES (HIGH PRIORITY INTENT) as direct author guidance tied to that timestamp.\n\
-             3. Apply HARNESS MEMORY VOCABULARY canonical spellings whenever matching spoken variants appear.\n\
-             4. Return ONLY a single valid JSON object matching this exact schema:\n\
+             2. LANGUAGE MATCHING: Write `summary`, `content_md`, and `tasks` in the SAME primary language as the meeting/notes (e.g., German if spoken or written in German, English if English), while preserving English technical terms (`API`, `SDK`, `PipeWire`, `React`, etc.) verbatim.\n\
+             3. STRICT ANTI-FILLER: Never use filler headings or meta-commentary such as \"Overview\", \"Meeting Overview\", \"Introduction\", \"Here is the summary\", or \"In this meeting, the team discussed...\". Jump straight to concrete decisions, facts, and takeaways.\n\
+             4. Treat every entry in AUTHORITATIVE USER EDITOR NOTES (HIGH PRIORITY INTENT) as direct author guidance tied to that timestamp, and apply HARNESS MEMORY VOCABULARY canonical spellings whenever matching spoken variants appear.{}{}\n\
+             Return ONLY a single valid JSON object matching this exact schema:\n\
              {{\n\
-               \"summary\": \"1-3 sentence English synthesis\",\n\
+               \"summary\": \"1-3 sentence synthesis in the capture's primary language\",\n\
                \"content_md\": \"- Structured Markdown bullet or section lines\",\n\
                \"tasks\": [\n\
                  {{ \"text\": \"Actionable task\", \"owner\": \"Speaker name or null\", \"source_ms\": 94000 }}\n\
@@ -848,7 +919,7 @@ impl VhService {
                ]\n\
              }}\n\
              Anchor every task `source_ms` integer to the exact `start_ms` of the Transcript block where it was spoken (or `\"tasks\": []` if none, and `\"memory_cards\": []` if no uncertain proper nouns).",
-            profile.system_prompt, profile.name, profile.description
+            profile.system_prompt, profile.name, profile.description, hybrid_rule, brief_rule
         );
 
         let speaker_by_id: std::collections::HashMap<&str, &str> = detail
@@ -890,10 +961,24 @@ impl VhService {
             user_sections.push(format!("HARNESS MEMORY VOCABULARY:\n{vocab_lines}"));
         }
 
+        // Append matched local skills right after HARNESS MEMORY VOCABULARY to preserve KV prefix cache.
+        if !skills_tail_block.trim().is_empty() {
+            user_sections.push(skills_tail_block.trim().to_string());
+        }
+
         if !assembled_context.assembled_text.trim().is_empty() {
             user_sections.push(format!(
                 "LINKED WORKSPACE CONTEXT:\n{}",
                 assembled_context.assembled_text
+            ));
+        }
+
+        if !meeting_notes.is_empty() {
+            if let Some(pre_agenda) = pre_meeting_snapshot {
+                user_sections.push(format!("PRE-MEETING AGENDA (SNAPSHOT):\n{pre_agenda}"));
+            }
+            user_sections.push(format!(
+                "USER'S OWN MEETING NOTES (STRUCTURAL SPINE — PRESERVE & EXPAND):\n{meeting_notes}"
             ));
         }
 
@@ -958,7 +1043,7 @@ impl VhService {
             temperature: 0.2,
         };
 
-        Ok((req, profile, default_block_ms))
+        Ok((req, profile, default_block_ms, matched_skills))
     }
 
     pub async fn run_polish_profile(
@@ -1090,13 +1175,14 @@ impl VhService {
                 }
             };
 
-        let (completion_req, _, default_block_ms) = self.build_polish_completion_request(
-            &request.capture_id,
-            &profile.id,
-            &resolved_provider_id,
-            &resolved_model,
-            now,
-        )?;
+        let (completion_req, _, default_block_ms, matched_skills) = self
+            .build_polish_completion_request_internal(
+                &request.capture_id,
+                &profile.id,
+                &resolved_provider_id,
+                &resolved_model,
+                now,
+            )?;
 
         let (final_provider, final_model, tokens_used, parsed_payload) = if use_offline_fallback {
             let (vocab_pairs, ctx_tokens) = {
@@ -1116,8 +1202,13 @@ impl VhService {
                 )?;
                 (pairs, ctx.total_estimated_tokens)
             };
-            let (payload, est_toks) =
-                synthesize_offline_fallback(&detail, &profile, &vocab_pairs, ctx_tokens);
+            let (payload, est_toks) = synthesize_offline_fallback(
+                &detail,
+                &profile,
+                &vocab_pairs,
+                ctx_tokens,
+                &matched_skills,
+            );
             (
                 "offline_local".to_string(),
                 "offline-synthesizer".to_string(),
@@ -1330,47 +1421,141 @@ impl VhService {
     }
 }
 
+fn heal_excerpt_with_vocab(raw: &str, vocab_pairs: &[(String, String)]) -> String {
+    let mut text = raw.to_string();
+    for (wrong, canonical) in vocab_pairs {
+        if let Some((healed, _)) =
+            crate::memory::replace_phrase_case_insensitive_with_boundaries(&text, wrong, canonical)
+        {
+            text = healed;
+        }
+    }
+    text
+}
+
+fn note_keywords(line: &str) -> Vec<String> {
+    line.split(|c: char| !c.is_alphanumeric())
+        .map(|tok| tok.to_lowercase())
+        .filter(|tok| tok.chars().count() >= 4)
+        .collect()
+}
+
 fn synthesize_offline_fallback(
     detail: &crate::models::CaptureDetail,
     profile: &PolishProfileSummary,
     vocab_pairs: &[(String, String)],
     context_tokens: usize,
+    matched_skills: &[(String, String)],
 ) -> (ParsedPolishPayload, i64) {
     let block_count = detail.blocks.len() as i64;
-    let mut lead_excerpt: String = detail
+    let lead_raw: String = detail
         .blocks
         .first()
         .map(|b| b.text.chars().take(120).collect())
         .unwrap_or_else(|| detail.title.clone());
-    for (wrong, canonical) in vocab_pairs {
-        if let Some((healed, _)) = crate::memory::replace_phrase_case_insensitive_with_boundaries(
-            &lead_excerpt,
-            wrong,
-            canonical,
-        ) {
-            lead_excerpt = healed;
+    let lead_excerpt = heal_excerpt_with_vocab(&lead_raw, vocab_pairs);
+
+    let mut lines: Vec<String> = Vec::new();
+    let mut extracted_tasks = Vec::new();
+    let user_notes = detail.meeting_notes_md.trim();
+    let mut used_block_ids: HashSet<&str> = HashSet::new();
+
+    if !user_notes.is_empty() {
+        lines.push("## Your Notes & Key Points".to_string());
+        for raw_line in user_notes.lines() {
+            let trimmed = raw_line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if trimmed.starts_with('#') {
+                lines.push(trimmed.to_string());
+                continue;
+            }
+            let bullet_line = if trimmed.starts_with('-') || trimmed.starts_with('*') {
+                trimmed.to_string()
+            } else {
+                format!("- {trimmed}")
+            };
+            lines.push(bullet_line);
+
+            // Attach best-matching transcript context directly beneath the user's bullet spine.
+            let kws = note_keywords(trimmed);
+            if !kws.is_empty() {
+                let best_block = detail
+                    .blocks
+                    .iter()
+                    .filter(|b| !used_block_ids.contains(b.id.as_str()))
+                    .map(|b| {
+                        let lower = b.text.to_lowercase();
+                        let hits = kws.iter().filter(|kw| lower.contains(kw.as_str())).count();
+                        (hits, b)
+                    })
+                    .filter(|(hits, _)| *hits > 0)
+                    .max_by_key(|(hits, _)| *hits)
+                    .map(|(_, b)| b);
+                if let Some(blk) = best_block {
+                    used_block_ids.insert(blk.id.as_str());
+                    let snippet_raw: String = blk.text.chars().take(160).collect();
+                    let snippet = heal_excerpt_with_vocab(&snippet_raw, vocab_pairs);
+                    lines.push(format!(
+                        "  - Transcript [{}]: {}",
+                        format_mm_ss(blk.start_ms),
+                        snippet
+                    ));
+                }
+            }
         }
+
+        let remaining_blocks: Vec<_> = detail
+            .blocks
+            .iter()
+            .filter(|b| !used_block_ids.contains(b.id.as_str()) && !b.text.trim().is_empty())
+            .take(3)
+            .collect();
+        if !remaining_blocks.is_empty() {
+            lines.push(String::new());
+            lines.push("## Transcript Context".to_string());
+            for blk in remaining_blocks {
+                let snippet_raw: String = blk.text.chars().take(160).collect();
+                let snippet = heal_excerpt_with_vocab(&snippet_raw, vocab_pairs);
+                lines.push(format!(
+                    "- [{}] {}",
+                    format_mm_ss(blk.start_ms),
+                    snippet
+                ));
+            }
+        }
+    } else {
+        lines.push(format!(
+            "- Evaluated {} source time blocks in `{}`.",
+            block_count, detail.title
+        ));
     }
 
-    let mut bullets = vec![format!(
-        "- Evaluated {} source time blocks in `{}`.",
-        block_count, detail.title
-    )];
-
     if !vocab_pairs.is_empty() || context_tokens > 0 {
-        bullets.push(format!(
+        lines.push(format!(
             "- Applied {} active Harness Memory vocabulary mappings and {} tok of linked Workspace context.",
             vocab_pairs.len(),
             context_tokens
         ));
     }
 
-    let mut extracted_tasks = Vec::new();
+    if !matched_skills.is_empty() {
+        let skill_names: Vec<&str> = matched_skills
+            .iter()
+            .map(|(id, name)| if name.trim().is_empty() { id.as_str() } else { name.as_str() })
+            .collect();
+        lines.push(format!(
+            "- Applied local skills: {}",
+            skill_names.join(", ")
+        ));
+    }
+
     for blk in &detail.blocks {
         if let Some(ref note) = blk.editor_note {
             let trimmed = note.trim();
             if !trimmed.is_empty() {
-                bullets.push(format!(
+                lines.push(format!(
                     "- Incorporated Editor Note at {}: {}",
                     format_mm_ss(blk.start_ms),
                     trimmed
@@ -1393,27 +1578,214 @@ fn synthesize_offline_fallback(
         }
     }
 
-    bullets.push(format!(
+    lines.push(format!(
         "- Stored as non-destructive sibling output for `{}` alongside `Transcript`.",
         profile.name
     ));
 
     let tokens_used = 420 + block_count * 85 + (context_tokens as i64).min(600);
-    let summary = format!(
-        "Non-destructive {} synthesized from {} time-aligned {} blocks (\"{}\"). The spoken Transcript remains untouched.",
-        profile.name,
-        block_count,
-        detail.capture_kind.as_str(),
-        lead_excerpt
-    );
+    let summary = if !user_notes.is_empty() {
+        let first_note = user_notes
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or(&detail.title)
+            .trim_start_matches(['-', '*', '#', ' ']);
+        format!(
+            "{} — merged user notes (\"{}\") with {} transcript blocks (\"{}\").",
+            profile.name, first_note, block_count, lead_excerpt
+        )
+    } else {
+        format!(
+            "Non-destructive {} synthesized from {} time-aligned {} blocks (\"{}\"). The spoken Transcript remains untouched.",
+            profile.name,
+            block_count,
+            detail.capture_kind.as_str(),
+            lead_excerpt
+        )
+    };
 
     (
         ParsedPolishPayload {
             summary,
-            content_md: bullets.join("\n"),
+            content_md: lines.join("\n"),
             tasks: extracted_tasks,
             memory_cards: Vec::new(),
         },
         tokens_used,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{Area, MediaStorageKind, MediaType, NewBlockInput, NewCaptureInput};
+    use tempfile::TempDir;
+
+    fn make_capture(
+        svc: &VhService,
+        ws_id: &str,
+        duration_ms: i64,
+        blocks: Vec<NewBlockInput>,
+        now: DateTime<Utc>,
+    ) -> crate::models::CaptureDetail {
+        svc.create_capture(
+            NewCaptureInput {
+                workspace_id: ws_id.to_string(),
+                title: "Architektur Sync".into(),
+                capture_kind: CaptureKind::CaptureMeeting,
+                area: Some(Area::Meetings),
+                sub_area: Some("Work".into()),
+                folder: None,
+                pinned: false,
+                media_type: MediaType::Audio,
+                media_storage_kind: MediaStorageKind::Managed,
+                media_path: None,
+                source_label: "Dual-track".into(),
+                asr_model: "parakeet-ultra".into(),
+                duration_ms,
+                waveform_peaks_20hz: vec![12, 24],
+                tags: vec!["q3".into()],
+                speakers: vec![],
+                blocks,
+                suggested_destination: None,
+                recorded_at: Some(now.to_rfc3339()),
+            },
+            now,
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn hybrid_notes_merge_language_matching_brief_mode_and_private_firewall() {
+        let dir = TempDir::new().unwrap();
+        let now = Utc::now();
+        let svc = VhService::open(dir.path().join("archive.db"), dir.path().join("cfg")).unwrap();
+        let ws = svc.create_workspace("Hybrid Test", now).unwrap();
+
+        let cap = make_capture(
+            &svc,
+            &ws.id,
+            90_000,
+            vec![
+                NewBlockInput {
+                    start_ms: 5_000,
+                    end_ms: 25_000,
+                    speaker_slot_id: None,
+                    text: "Wir migrieren die PipeWire Audio Pipeline im Q3 auf die neue SDK API."
+                        .into(),
+                },
+                NewBlockInput {
+                    start_ms: 30_000,
+                    end_ms: 60_000,
+                    speaker_slot_id: None,
+                    text: "Beim Pricing gab es Feedback vom Kunden zur Enterprise Lizenz.".into(),
+                },
+            ],
+            now,
+        );
+
+        // Save pre-meeting agenda, snapshot it, then add live notes during the call.
+        svc.update_capture_meeting_notes(&cap.id, "- Agenda: **PipeWire** Migration")
+            .unwrap();
+        svc.snapshot_pre_meeting_notes(&cap.id).unwrap();
+        svc.update_capture_meeting_notes(
+            &cap.id,
+            "- **PipeWire** Migration Q3\n- Pricing Feedback Enterprise",
+        )
+        .unwrap();
+
+        // Store a strictly firewalled Private Note that must NEVER leak into Polish!
+        let secret_margin = "CONFIDENTIAL_MARGIN_FLOOR_42_PERCENT_DO_NOT_LEAK";
+        svc.upsert_private_note(&cap.id, secret_margin, now)
+            .unwrap();
+
+        let (req, _, _) = svc
+            .build_polish_completion_request(
+                &cap.id,
+                "prof-meeting-distill",
+                "deepseek",
+                "deepseek-chat",
+                now,
+            )
+            .unwrap();
+
+        // 1. No hardcoded English constraint; language matching & anti-filler rules present.
+        assert!(!req.system_prompt.contains("English synthesis"));
+        assert!(req.system_prompt.contains("SAME primary language"));
+        assert!(req.system_prompt.contains("Meeting Overview"));
+        assert!(req.system_prompt.contains("Here is the summary"));
+        assert!(req.system_prompt.contains("BRIEF MODE"));
+        assert!(req.system_prompt.contains("HYBRID NOTES MERGE"));
+
+        // 2. Pre-meeting snapshot + live meeting notes appear in prompt.
+        assert!(req.user_prompt.contains("PRE-MEETING AGENDA (SNAPSHOT):"));
+        assert!(req.user_prompt.contains("Agenda: **PipeWire** Migration"));
+        assert!(req
+            .user_prompt
+            .contains("USER'S OWN MEETING NOTES (STRUCTURAL SPINE — PRESERVE & EXPAND):"));
+        assert!(req.user_prompt.contains("Pricing Feedback Enterprise"));
+
+        // 3. Firewalled private note is NEVER present in prompt.
+        assert!(!req.system_prompt.contains(secret_margin));
+        assert!(!req.user_prompt.contains(secret_margin));
+
+        // 4. Offline fallback weaves user notes at top + attaches transcript context, never leaks private notes.
+        let offline = svc
+            .run_polish_profile(
+                RunPolishRequest {
+                    capture_id: cap.id.clone(),
+                    profile_id: "prof-meeting-distill".into(),
+                    provider_override: Some("offline_local".into()),
+                    model_override: None,
+                },
+                now,
+            )
+            .await
+            .unwrap();
+
+        assert!(offline
+            .output
+            .content_md
+            .starts_with("## Your Notes & Key Points"));
+        assert!(offline.output.content_md.contains("**PipeWire** Migration Q3"));
+        assert!(offline.output.content_md.contains("Transcript [00:05]:"));
+        assert!(!offline.output.content_md.contains(secret_margin));
+        assert!(!offline.output.summary.contains(secret_margin));
+    }
+
+    #[test]
+    fn brief_mode_omitted_for_long_captures_with_enough_words() {
+        let dir = TempDir::new().unwrap();
+        let now = Utc::now();
+        let svc = VhService::open(dir.path().join("archive.db"), dir.path().join("cfg")).unwrap();
+        let ws = svc.create_workspace("Long Test", now).unwrap();
+
+        let long_text = "architecture decision record pipewire capture latency benchmark "
+            .repeat(50);
+        let cap = make_capture(
+            &svc,
+            &ws.id,
+            300_000,
+            vec![NewBlockInput {
+                start_ms: 0,
+                end_ms: 300_000,
+                speaker_slot_id: None,
+                text: long_text,
+            }],
+            now,
+        );
+
+        let (req, _, _) = svc
+            .build_polish_completion_request(
+                &cap.id,
+                "prof-meeting-distill",
+                "deepseek",
+                "deepseek-chat",
+                now,
+            )
+            .unwrap();
+
+        assert!(!req.system_prompt.contains("BRIEF MODE"));
+    }
 }

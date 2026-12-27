@@ -589,6 +589,7 @@ mod tests {
             auto_start_on_rule_match: false,
             copy_dictation_to_clipboard: true,
             preferred_mic_device_id: Some("mic-usb-1".to_string()),
+            ..Default::default()
         })
         .unwrap();
 

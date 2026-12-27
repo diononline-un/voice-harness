@@ -274,6 +274,13 @@ export interface TaskItem {
   done: boolean;
 }
 
+export interface AppliedSkillSummary {
+  skillId: string;
+  skillName: string;
+  stage: string;
+  feedback: number | null;
+}
+
 export interface CaptureDetail {
   id: string;
   workspaceId: string;
@@ -301,6 +308,9 @@ export interface CaptureDetail {
   blocks: TranscriptBlock[];
   polishOutputs: PolishOutputSummary[];
   tasks: TaskItem[];
+  meetingNotesMd?: string;
+  preMeetingNotesSnapshot?: string | null;
+  appliedSkills?: AppliedSkillSummary[];
 }
 
 export interface FolderGroup {
@@ -999,6 +1009,8 @@ export interface CaptureWorkbenchPrefs {
   autoStartOnRuleMatch: boolean;
   copyDictationToClipboard: boolean;
   preferredMicDeviceId?: string | null;
+  autoPasteDictation?: boolean;
+  pasteShortcutStyle?: "ctrl_v" | "ctrl_shift_v" | "shift_insert" | (string & {});
 }
 
 export type NotionParentKind = "page" | "database";
@@ -1182,6 +1194,8 @@ export interface ClientRecapDraft {
   bodyMd: string;
   excludedPrivateNotes: boolean;
   includedCommitmentsCount: number;
+  appliedSkillId?: string | null;
+  appliedSkillName?: string | null;
 }
 
 export interface WorkspaceHubSnapshot {
@@ -1439,7 +1453,13 @@ export interface GitHubContextSnapshot {
 
 export interface LiveContextCard {
   cardKey: string;
-  kind: "github_pr" | "github_issue" | "commitment" | "past_note" | (string & {});
+  kind:
+    | "github_pr"
+    | "github_issue"
+    | "commitment"
+    | "past_note"
+    | "skill_match"
+    | (string & {});
   title: string;
   subtitle: string;
   reason: string;
@@ -1454,6 +1474,175 @@ export interface VoiceyCompanionPrefs {
   reactToCursor: boolean;
   companionName: string;
   niriWindowRuleSnippet: string;
+}
+
+// ============================================================================
+// v1.7 — Auto-Update Progress & Relaunch, Wayland Dictation Paste &
+// Local Self-Improving Skill Engine
+// ============================================================================
+
+export interface UpdateDownloadProgress {
+  version: string;
+  bytesDownloaded: number;
+  totalBytes: number | null;
+  percent: number;
+  bytesPerSec: number;
+  phase: string;
+}
+
+export interface ApplyUpdateOutcome {
+  version: string;
+  installChannel: LinuxInstallChannel;
+  filePath: string;
+  appliedInPlace: boolean;
+  willRelaunch: boolean;
+  relaunchBinary: string | null;
+  message: string;
+  fallbackCommand: string | null;
+}
+
+export interface LocalLlmDownloadProgress {
+  targetId: string;
+  label: string;
+  bytesDownloaded: number;
+  totalBytes: number | null;
+  percent: number;
+  bytesPerSec: number;
+  phase: string;
+}
+
+export interface DictationPasteResult {
+  pasted: boolean;
+  method: string;
+  clipboardRestored: boolean;
+  message: string;
+}
+
+export interface WaylandKeybindSnippets {
+  hyprland: string;
+  niri: string;
+  sway: string;
+  signalNote: string;
+}
+
+export type SkillKind =
+  | "glossary_pack"
+  | "meeting_format"
+  | "polish_playbook"
+  | "client_recap";
+
+export type SkillStatus = "draft" | "active" | "stale" | "archived";
+
+export type SkillOrigin = "user" | "mined_local" | "llm_refined";
+
+export interface SkillGlossaryRule {
+  wrong: string;
+  canonical: string;
+}
+
+export interface SkillRecapTemplate {
+  subjectPrefix: string;
+  greeting: string;
+  summaryHeading: string;
+  decisionsHeading: string;
+  actionsHeading: string;
+  signoff: string;
+  locale: string;
+}
+
+export interface HarnessSkill {
+  id: string;
+  workspaceId: string;
+  slug: string;
+  name: string;
+  description: string;
+  skillKind: SkillKind;
+  status: SkillStatus;
+  pinned: boolean;
+  origin: SkillOrigin;
+  projectId: string | null;
+  areaFilter: string | null;
+  triggerKeywords: string[];
+  triggerPeople: string[];
+  triggerTitleGlobs: string[];
+  glossaryRules: SkillGlossaryRule[];
+  polishInstructions: string;
+  summaryTemplateMd: string;
+  recapTemplate: SkillRecapTemplate;
+  preferredProfileId: string | null;
+  evidenceCaptureIds: string[];
+  confidence: number;
+  usageCount: number;
+  thumbsUp: number;
+  thumbsDown: number;
+  postEditCount: number;
+  lastAppliedAt: string | null;
+  markdownPath: string | null;
+  hasRollback: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SkillsPrefs {
+  autoDraftEnabled: boolean;
+  autoApplyTranscriptGlossary: boolean;
+  staleAfterDays: number;
+  syncMarkdownFiles: boolean;
+}
+
+export interface HarnessSkillsSnapshot {
+  workspaceId: string;
+  skills: HarnessSkill[];
+  pendingDraftCount: number;
+  activeCount: number;
+  prefs: SkillsPrefs;
+}
+
+export interface UpsertHarnessSkillInput {
+  id?: string | null;
+  workspaceId: string;
+  name: string;
+  description?: string;
+  skillKind: SkillKind;
+  status?: SkillStatus | null;
+  pinned?: boolean | null;
+  projectId?: string | null;
+  areaFilter?: string | null;
+  triggerKeywords?: string[];
+  triggerPeople?: string[];
+  triggerTitleGlobs?: string[];
+  glossaryRules?: SkillGlossaryRule[];
+  polishInstructions?: string;
+  summaryTemplateMd?: string;
+  recapTemplate?: SkillRecapTemplate | null;
+  preferredProfileId?: string | null;
+}
+
+export interface MatchedSkill {
+  skill: HarnessSkill;
+  score: number;
+  matchReasons: string[];
+}
+
+export interface SkillMiningReport {
+  createdDrafts: HarnessSkill[];
+  skippedDuplicates: number;
+  scannedCaptures: number;
+  scannedVocab: number;
+}
+
+export interface SkillCompactionReport {
+  markedStale: number;
+  autoArchived: number;
+  syncedVocabRules: number;
+  prunedApplications: number;
+}
+
+export interface SkillGlossaryApplyReport {
+  captureId: string;
+  appliedSkillIds: string[];
+  blocksHealed: number;
+  totalReplacements: number;
 }
 
 

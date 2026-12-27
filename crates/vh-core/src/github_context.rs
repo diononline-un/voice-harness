@@ -497,7 +497,7 @@ fn is_live_context_stopword(tok: &str) -> bool {
     STOPWORDS.contains(&tok)
 }
 
-fn extract_distinctive_tokens(text: &str) -> HashSet<String> {
+pub(crate) fn extract_distinctive_tokens(text: &str) -> HashSet<String> {
     text.split(|c: char| !c.is_alphanumeric())
         .map(|tok| tok.to_lowercase())
         .filter(|tok| {
@@ -508,7 +508,7 @@ fn extract_distinctive_tokens(text: &str) -> HashSet<String> {
         .collect()
 }
 
-fn person_matches_identifier(person: &str, candidate: &str) -> bool {
+pub(crate) fn person_matches_identifier(person: &str, candidate: &str) -> bool {
     let a = person.trim().trim_start_matches('@').to_lowercase();
     let b = candidate.trim().trim_start_matches('@').to_lowercase();
     if a.is_empty() || b.is_empty() {
@@ -804,8 +804,9 @@ fn kind_priority(kind: &str) -> u8 {
         "github_pr" => 0,
         "github_issue" => 1,
         "commitment" => 2,
-        "past_note" => 3,
-        _ => 4,
+        "skill_match" => 3,
+        "past_note" => 4,
+        _ => 5,
     }
 }
 
@@ -1683,6 +1684,38 @@ impl VhService {
             });
             for (card, _) in note_cards.into_iter().take(2) {
                 candidates.push(card);
+            }
+        }
+
+        // 4. Scan active local skills matching live transcript text / attendees (cap at top 2)
+        if let Ok(matched_skills) = crate::skills::match_live_skills_for_text_in_conn(
+            &conn,
+            workspace_id,
+            trimmed_text,
+            active_attendees,
+        ) {
+            for m in matched_skills.into_iter().take(2) {
+                let confidence = m.score.clamp(55, 94) as u8;
+                let reason = if m.match_reasons.is_empty() {
+                    format!("Active {} skill", m.skill.skill_kind.as_str())
+                } else {
+                    format!("Active skill · {}", m.match_reasons.join(" · "))
+                };
+                let subtitle = if m.skill.description.trim().is_empty() {
+                    format!("Local {} playbook", m.skill.skill_kind.as_str())
+                } else {
+                    truncate_chars(&m.skill.description, 110)
+                };
+                candidates.push(LiveContextCard {
+                    card_key: format!("skill:{}", m.skill.id),
+                    kind: "skill_match".to_string(),
+                    title: truncate_chars(&m.skill.name, 96),
+                    subtitle,
+                    reason,
+                    url: None,
+                    capture_id: None,
+                    confidence,
+                });
             }
         }
 

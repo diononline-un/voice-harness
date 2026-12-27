@@ -52,6 +52,7 @@ async fn lists_audio_input_devices_and_persists_preferred_mic() {
             auto_start_on_rule_match: false,
             copy_dictation_to_clipboard: true,
             preferred_mic_device_id: Some("alsa_input.usb-Shure_MV7-00.mono-fallback".into()),
+            ..Default::default()
         })
         .unwrap();
     assert_eq!(

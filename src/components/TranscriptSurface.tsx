@@ -1,11 +1,14 @@
 import React, { useEffect, useRef, useState } from "react";
 import { formatDurationMs } from "../lib/ipc";
 import type { CaptureDetail, TranscriptBlock } from "../types";
+import { GlassSelect } from "./GlassSelect";
 
 export interface TranscriptSurfaceProps {
   capture: CaptureDetail;
   currentTimeMs: number;
   speakerFilterId: string | null;
+  findQuery?: string;
+  activeMatchBlockId?: string | null;
   onSeekMs: (targetMs: number) => void;
   onUpdateBlockText: (blockId: string, nextText: string) => void;
   onSplitBlock: (blockId: string, charOffset: number) => Promise<string | null> | void;
@@ -30,6 +33,8 @@ export function TranscriptSurface({
   capture,
   currentTimeMs,
   speakerFilterId,
+  findQuery = "",
+  activeMatchBlockId = null,
   onSeekMs,
   onUpdateBlockText,
   onSplitBlock,
@@ -55,12 +60,30 @@ export function TranscriptSurface({
   >(null);
 
   const textareaRefs = useRef<Record<string, HTMLTextAreaElement | null>>({});
+  const blockRefs = useRef<Record<string, HTMLElement | null>>({});
 
   useEffect(() => {
     setManagingSpeakerBlockId(null);
     setEditingNoteBlockId(null);
     setInspectingHealBlockId(null);
   }, [capture.id]);
+
+  useEffect(() => {
+    if (!activeMatchBlockId) return;
+    const el = blockRefs.current[activeMatchBlockId];
+    if (el && typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ block: "center", behavior: "smooth" });
+    }
+  }, [activeMatchBlockId]);
+
+  const normalizedFindQuery = findQuery.trim().toLowerCase();
+  const isBlockFindMatch = (blk: TranscriptBlock): boolean => {
+    if (!normalizedFindQuery) return false;
+    return (
+      blk.text.toLowerCase().includes(normalizedFindQuery) ||
+      (blk.editorNote ?? "").toLowerCase().includes(normalizedFindQuery)
+    );
+  };
 
   let activeBlockId = capture.blocks[0]?.id ?? null;
   for (const blk of capture.blocks) {
@@ -333,12 +356,21 @@ export function TranscriptSurface({
         ) : null}
         {visibleBlocks.map((blk) => {
           const ts = formatDurationMs(blk.startMs);
+          const findMatch = isBlockFindMatch(blk);
+          const findActive = findMatch && activeMatchBlockId === blk.id;
           return (
             <article
               key={blk.id}
-              className={`single-paragraph${
+              ref={(el) => {
+                blockRefs.current[blk.id] = el;
+              }}
+              className={`single-paragraph vh-transcript-block${
                 activeBlockId === blk.id ? " is-current" : ""
+              }${findMatch ? " is-find-match" : ""}${
+                findActive ? " is-find-active" : ""
               }`}
+              data-find-match={findMatch ? "true" : undefined}
+              data-find-active={findActive ? "true" : undefined}
             >
               <div className="field-stack">
                 <button
@@ -405,13 +437,22 @@ export function TranscriptSurface({
         );
         const isManagingSpeaker =
           Boolean(blk.speakerId) && managingSpeakerBlockId === blk.id;
+        const findMatch = isBlockFindMatch(blk);
+        const findActive = findMatch && activeMatchBlockId === blk.id;
 
         return (
           <article
             key={blk.id}
-            className={`transcript-block${
+            ref={(el) => {
+              blockRefs.current[blk.id] = el;
+            }}
+            className={`transcript-block vh-transcript-block${
               activeBlockId === blk.id ? " is-current" : ""
+            }${findMatch ? " is-find-match" : ""}${
+              findActive ? " is-find-active" : ""
             }`}
+            data-find-match={findMatch ? "true" : undefined}
+            data-find-active={findActive ? "true" : undefined}
           >
             <div className="block-header">
               <div className="field-inline">
@@ -486,22 +527,15 @@ export function TranscriptSurface({
 
                 {otherSpeakers.length > 0 && (
                   <div className="field-inline">
-                    <label className="sr-only" htmlFor={`spk-merge-${blk.id}`}>
-                      Merge into speaker
-                    </label>
-                    <select
-                      id={`spk-merge-${blk.id}`}
-                      className="select-control"
-                      aria-label="Merge into speaker"
+                    <GlassSelect
+                      ariaLabel="Merge into speaker"
                       value={mergeTargetId}
-                      onChange={(e) => setMergeTargetId(e.target.value)}
-                    >
-                      {otherSpeakers.map((other) => (
-                        <option key={other.id} value={other.id}>
-                          {other.name}
-                        </option>
-                      ))}
-                    </select>
+                      options={otherSpeakers.map((other) => ({
+                        value: other.id,
+                        label: other.name,
+                      }))}
+                      onChange={(nextId) => setMergeTargetId(nextId)}
+                    />
                     <button
                       type="button"
                       className="btn"

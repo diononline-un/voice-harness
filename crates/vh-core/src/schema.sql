@@ -28,6 +28,8 @@ CREATE TABLE IF NOT EXISTS captures (
     suggested_area TEXT,
     suggested_sub_area TEXT,
     suggested_rule TEXT,
+    meeting_notes_md TEXT NOT NULL DEFAULT '',
+    pre_meeting_notes_snapshot TEXT,
     recorded_at TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
@@ -427,4 +429,60 @@ CREATE TABLE IF NOT EXISTS github_items_cache (
 
 CREATE INDEX IF NOT EXISTS idx_github_items_workspace_state
     ON github_items_cache(workspace_id, state, number DESC);
+
+CREATE TABLE IF NOT EXISTS harness_skills (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    slug TEXT NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    skill_kind TEXT NOT NULL CHECK (skill_kind IN (
+        'glossary_pack', 'meeting_format', 'polish_playbook', 'client_recap'
+    )),
+    status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN (
+        'draft', 'active', 'stale', 'archived'
+    )),
+    pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
+    origin TEXT NOT NULL DEFAULT 'mined_local' CHECK (origin IN (
+        'user', 'mined_local', 'llm_refined'
+    )),
+    project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+    area_filter TEXT,
+    trigger_keywords_json TEXT NOT NULL DEFAULT '[]',
+    trigger_people_json TEXT NOT NULL DEFAULT '[]',
+    trigger_title_globs_json TEXT NOT NULL DEFAULT '[]',
+    glossary_rules_json TEXT NOT NULL DEFAULT '[]',
+    polish_instructions TEXT NOT NULL DEFAULT '',
+    summary_template_md TEXT NOT NULL DEFAULT '',
+    recap_template_json TEXT NOT NULL DEFAULT '{}',
+    preferred_profile_id TEXT REFERENCES polish_profiles(id) ON DELETE SET NULL,
+    evidence_capture_ids_json TEXT NOT NULL DEFAULT '[]',
+    confidence REAL NOT NULL DEFAULT 0.6,
+    usage_count INTEGER NOT NULL DEFAULT 0,
+    thumbs_up INTEGER NOT NULL DEFAULT 0,
+    thumbs_down INTEGER NOT NULL DEFAULT 0,
+    post_edit_count INTEGER NOT NULL DEFAULT 0,
+    last_applied_at TEXT,
+    previous_revision_json TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(workspace_id, slug)
+);
+
+CREATE INDEX IF NOT EXISTS idx_harness_skills_ws_status
+    ON harness_skills(workspace_id, status, pinned DESC, usage_count DESC);
+
+CREATE TABLE IF NOT EXISTS skill_applications (
+    id TEXT PRIMARY KEY,
+    skill_id TEXT NOT NULL REFERENCES harness_skills(id) ON DELETE CASCADE,
+    capture_id TEXT NOT NULL REFERENCES captures(id) ON DELETE CASCADE,
+    stage TEXT NOT NULL CHECK (stage IN ('transcript_heal', 'polish', 'client_recap', 'voicey_hint')),
+    match_score INTEGER NOT NULL DEFAULT 0,
+    feedback INTEGER CHECK (feedback IN (-1, 0, 1)),
+    applied_at TEXT NOT NULL,
+    UNIQUE(skill_id, capture_id, stage)
+);
+
+CREATE INDEX IF NOT EXISTS idx_skill_apps_capture
+    ON skill_applications(capture_id, applied_at DESC);
 

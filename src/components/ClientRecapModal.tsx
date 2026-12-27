@@ -10,6 +10,12 @@ export interface ClientRecapModalProps {
   onClose: () => void;
   onRequestPseudonymize: () => Promise<void>;
   onCopySuccess: (msg: string) => void;
+  onSkillFeedback?: (
+    skillId: string,
+    captureId: string,
+    stage: string,
+    feedback: number
+  ) => Promise<void>;
 }
 
 export function ClientRecapModal({
@@ -20,16 +26,20 @@ export function ClientRecapModal({
   onClose,
   onRequestPseudonymize,
   onCopySuccess,
+  onSkillFeedback,
 }: ClientRecapModalProps): React.ReactElement | null {
   const [activeTab, setActiveTab] = useState<"recap" | "pseudonymized">("recap");
   const [subject, setSubject] = useState("");
   const [bodyMd, setBodyMd] = useState("");
+  const [ratedFeedback, setRatedFeedback] = useState<number | null>(null);
+  const [ratingBusy, setRatingBusy] = useState(false);
 
   useEffect(() => {
     if (draft) {
       setSubject(draft.subject);
       setBodyMd(draft.bodyMd);
       setActiveTab("recap");
+      setRatedFeedback(null);
     }
   }, [draft]);
 
@@ -118,6 +128,54 @@ export function ClientRecapModal({
             <p className="vh-muted-copy">Preparing draft…</p>
           ) : activeTab === "recap" ? (
             <div className="vh-settings-stack">
+              {draft?.appliedSkillId && draft?.appliedSkillName && (
+                <div className="vh-skill-pill" role="status">
+                  <span>Skill applied: {draft.appliedSkillName}</span>
+                  {onSkillFeedback && (
+                    <div className="vh-inline-actions">
+                      <button
+                        type="button"
+                        className="vh-ghost-pill"
+                        aria-label={`Mark skill ${draft.appliedSkillName} helpful`}
+                        disabled={ratedFeedback !== null || ratingBusy}
+                        onClick={() => {
+                          setRatingBusy(true);
+                          void onSkillFeedback(
+                            draft.appliedSkillId!,
+                            draft.captureId,
+                            "client_recap",
+                            1
+                          )
+                            .then(() => setRatedFeedback(1))
+                            .finally(() => setRatingBusy(false));
+                        }}
+                      >
+                        {ratedFeedback === 1 ? "Helpful ✓" : "Helpful"}
+                      </button>
+                      <button
+                        type="button"
+                        className="vh-ghost-pill"
+                        aria-label={`Mark skill ${draft.appliedSkillName} needs tweak`}
+                        disabled={ratedFeedback !== null || ratingBusy}
+                        onClick={() => {
+                          setRatingBusy(true);
+                          void onSkillFeedback(
+                            draft.appliedSkillId!,
+                            draft.captureId,
+                            "client_recap",
+                            -1
+                          )
+                            .then(() => setRatedFeedback(-1))
+                            .finally(() => setRatingBusy(false));
+                        }}
+                      >
+                        {ratedFeedback === -1 ? "Noted" : "Needs tweak"}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <label className="vh-field-stack">
                 <span className="vh-micro-label">Subject</span>
                 <input

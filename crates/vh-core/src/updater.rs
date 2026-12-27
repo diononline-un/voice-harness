@@ -7,12 +7,15 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Instant;
 use tokio::io::AsyncWriteExt;
 
 use crate::error::{VhError, VhResult};
 use crate::service::VhService;
 use crate::transcription::catalog::{
     build_loopback_aware_http_client, build_streaming_download_http_client,
+    compute_download_percent_and_speed, DOWNLOAD_PROGRESS_THROTTLE,
 };
 
 pub const DEFAULT_GITHUB_REPO: &str = "diononline-un/voice-harness";
@@ -57,6 +60,30 @@ pub struct DownloadedUpdateBundle {
     pub install_channel: LinuxInstallChannel,
     pub next_step_message: String,
     pub applied_in_place: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateDownloadProgress {
+    pub version: String,
+    pub bytes_downloaded: u64,
+    pub total_bytes: Option<u64>,
+    pub percent: f32,
+    pub bytes_per_sec: u64,
+    pub phase: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplyUpdateOutcome {
+    pub version: String,
+    pub install_channel: LinuxInstallChannel,
+    pub file_path: String,
+    pub applied_in_place: bool,
+    pub will_relaunch: bool,
+    pub relaunch_binary: Option<String>,
+    pub message: String,
+    pub fallback_command: Option<String>,
 }
 
 /// Parses a SemVer string into `(major, minor, patch)`, stripping an optional leading
@@ -509,6 +536,357 @@ async fn finalize_downloaded_bundle(
     }
 }
 
+fn build_relaunch_spec_with_system_bin(
+    bundle: &DownloadedUpdateBundle,
+    appimage_env: Option<&str>,
+    current_exe: Option<&Path>,
+    system_bin: &Path,
+) -> Option<(PathBuf, Vec<String>)> {
+    let clean_appimage = appimage_env
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let clean_bundle_path = bundle.file_path.trim();
+
+    match bundle.install_channel {
+        LinuxInstallChannel::AppImage => {
+            if bundle.applied_in_place {
+                if let Some(target) = clean_appimage {
+                    return Some((target, Vec::new()));
+                }
+            }
+            if !clean_bundle_path.is_empty() && asset_has_extension(clean_bundle_path, ".appimage")
+            {
+                return Some((PathBuf::from(clean_bundle_path), Vec::new()));
+            }
+            if let Some(target) = clean_appimage {
+                return Some((target, Vec::new()));
+            }
+            current_exe.map(|p| (p.to_path_buf(), Vec::new()))
+        }
+        LinuxInstallChannel::Deb | LinuxInstallChannel::Rpm => {
+            if system_bin.is_file() {
+                Some((system_bin.to_path_buf(), Vec::new()))
+            } else {
+                current_exe.map(|p| (p.to_path_buf(), Vec::new()))
+            }
+        }
+        LinuxInstallChannel::ArchOrSource => {
+            if !clean_bundle_path.is_empty() && asset_has_extension(clean_bundle_path, ".appimage")
+            {
+                Some((PathBuf::from(clean_bundle_path), Vec::new()))
+            } else {
+                current_exe.map(|p| (p.to_path_buf(), Vec::new()))
+            }
+        }
+    }
+}
+
+/// Computes the executable path and arguments to relaunch Voice Harness after applying `bundle`.
+pub fn build_relaunch_spec(
+    bundle: &DownloadedUpdateBundle,
+    appimage_env: Option<&str>,
+    current_exe: Option<&Path>,
+) -> Option<(PathBuf, Vec<String>)> {
+    build_relaunch_spec_with_system_bin(
+        bundle,
+        appimage_env,
+        current_exe,
+        Path::new("/usr/bin/voice-harness"),
+    )
+}
+
+/// Spawns `binary` as a detached process with null stdio and stale AppImage mount environment
+/// variables cleared so a relaunched `.AppImage` mounts cleanly into a fresh runtime directory.
+pub fn spawn_detached_relaunch(binary: &Path, args: &[String]) -> VhResult<()> {
+    if binary.as_os_str().is_empty() {
+        return Err(VhError::Validation(
+            "Relaunch binary path cannot be empty".into(),
+        ));
+    }
+
+    let mut cmd = std::process::Command::new(binary);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    for key in [
+        "APPDIR",
+        "APPIMAGE",
+        "ARGV0",
+        "OWD",
+        "APPIMAGE_EXTRACT_AND_RUN",
+    ] {
+        cmd.env_remove(key);
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+
+    cmd.spawn().map_err(|e| {
+        VhError::Provider(format!(
+            "Failed to spawn relaunch binary '{}': {e}",
+            binary.display()
+        ))
+    })?;
+
+    Ok(())
+}
+
+/// Spawns the relaunch binary described by an [`ApplyUpdateOutcome`] right before exiting the app.
+pub fn execute_relaunch_for_outcome(outcome: &ApplyUpdateOutcome) -> VhResult<()> {
+    if !outcome.will_relaunch {
+        return Err(VhError::Validation(
+            "Update outcome does not permit automatic relaunch".into(),
+        ));
+    }
+    let binary = outcome
+        .relaunch_binary
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            VhError::Validation("Update outcome is missing a relaunch binary path".into())
+        })?;
+    spawn_detached_relaunch(Path::new(binary), &[])
+}
+
+fn find_executable_in_path(binary_name: &str) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(binary_name);
+        let Ok(meta) = std::fs::metadata(&candidate) else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if (meta.permissions().mode() & 0o111) == 0 {
+                continue;
+            }
+        }
+        return Some(candidate);
+    }
+    None
+}
+
+async fn apply_downloaded_update_with_env(
+    bundle: &DownloadedUpdateBundle,
+    appimage_env: Option<&str>,
+    current_exe: Option<&Path>,
+    pkexec_path: Option<&Path>,
+    system_bin: &Path,
+) -> VhResult<ApplyUpdateOutcome> {
+    let fallback_cmd =
+        build_linux_update_command(bundle.install_channel, None, Some(&bundle.file_path));
+
+    if bundle.applied_in_place {
+        let relaunch_binary =
+            build_relaunch_spec_with_system_bin(bundle, appimage_env, current_exe, system_bin)
+                .map(|(p, _)| p.to_string_lossy().into_owned());
+        let will_relaunch = relaunch_binary.is_some();
+        return Ok(ApplyUpdateOutcome {
+            version: bundle.version.clone(),
+            install_channel: bundle.install_channel,
+            file_path: bundle.file_path.clone(),
+            applied_in_place: true,
+            will_relaunch,
+            relaunch_binary,
+            message: if will_relaunch {
+                format!(
+                    "Updated to v{} in place. Ready to relaunch Voice Harness.",
+                    bundle.version
+                )
+            } else {
+                bundle.next_step_message.clone()
+            },
+            fallback_command: if will_relaunch {
+                None
+            } else {
+                Some(fallback_cmd)
+            },
+        });
+    }
+
+    match bundle.install_channel {
+        LinuxInstallChannel::AppImage => {
+            let bundle_path = Path::new(&bundle.file_path);
+            if asset_has_extension(&bundle.file_path, ".appimage") && bundle_path.is_file() {
+                if let Some(target) = appimage_env
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(Path::new)
+                {
+                    if try_apply_appimage_in_place(bundle_path, target).await {
+                        let target_str = target.to_string_lossy().into_owned();
+                        return Ok(ApplyUpdateOutcome {
+                            version: bundle.version.clone(),
+                            install_channel: bundle.install_channel,
+                            file_path: target_str.clone(),
+                            applied_in_place: true,
+                            will_relaunch: true,
+                            relaunch_binary: Some(target_str),
+                            message: format!(
+                                "Updated AppImage in place to v{}. Ready to relaunch.",
+                                bundle.version
+                            ),
+                            fallback_command: None,
+                        });
+                    }
+                }
+                set_executable_permissions(bundle_path).await?;
+                return Ok(ApplyUpdateOutcome {
+                    version: bundle.version.clone(),
+                    install_channel: bundle.install_channel,
+                    file_path: bundle.file_path.clone(),
+                    applied_in_place: false,
+                    will_relaunch: true,
+                    relaunch_binary: Some(bundle.file_path.clone()),
+                    message: format!(
+                        "Downloaded v{} AppImage is executable and ready to relaunch.",
+                        bundle.version
+                    ),
+                    fallback_command: Some(fallback_cmd),
+                });
+            }
+
+            Ok(ApplyUpdateOutcome {
+                version: bundle.version.clone(),
+                install_channel: bundle.install_channel,
+                file_path: bundle.file_path.clone(),
+                applied_in_place: false,
+                will_relaunch: false,
+                relaunch_binary: None,
+                message: bundle.next_step_message.clone(),
+                fallback_command: Some(fallback_cmd),
+            })
+        }
+        LinuxInstallChannel::Deb | LinuxInstallChannel::Rpm => {
+            let Some(pkexec) = pkexec_path else {
+                return Ok(ApplyUpdateOutcome {
+                    version: bundle.version.clone(),
+                    install_channel: bundle.install_channel,
+                    file_path: bundle.file_path.clone(),
+                    applied_in_place: false,
+                    will_relaunch: false,
+                    relaunch_binary: None,
+                    message: format!(
+                        "pkexec is not available for automatic package installation. Install v{} manually with: {fallback_cmd}",
+                        bundle.version
+                    ),
+                    fallback_command: Some(fallback_cmd),
+                });
+            };
+
+            let pkg_mgr = match bundle.install_channel {
+                LinuxInstallChannel::Deb => "apt",
+                LinuxInstallChannel::Rpm => "dnf",
+                _ => unreachable!(),
+            };
+
+            let output = tokio::process::Command::new(pkexec)
+                .args([pkg_mgr, "install", "-y", &bundle.file_path])
+                .output()
+                .await;
+
+            match output {
+                Ok(out) if out.status.success() => {
+                    let relaunch_binary = build_relaunch_spec_with_system_bin(
+                        bundle,
+                        appimage_env,
+                        current_exe,
+                        system_bin,
+                    )
+                    .map(|(p, _)| p.to_string_lossy().into_owned());
+                    let will_relaunch = relaunch_binary.is_some();
+                    Ok(ApplyUpdateOutcome {
+                        version: bundle.version.clone(),
+                        install_channel: bundle.install_channel,
+                        file_path: bundle.file_path.clone(),
+                        applied_in_place: true,
+                        will_relaunch,
+                        relaunch_binary,
+                        message: format!(
+                            "Installed v{} via {pkg_mgr}. Ready to relaunch Voice Harness.",
+                            bundle.version
+                        ),
+                        fallback_command: None,
+                    })
+                }
+                Ok(out) => {
+                    let stderr = String::from_utf8_lossy(&out.stderr);
+                    let detail = stderr.trim();
+                    let reason = if detail.is_empty() {
+                        format!("exit status {}", out.status)
+                    } else {
+                        detail.chars().take(180).collect::<String>()
+                    };
+                    Ok(ApplyUpdateOutcome {
+                        version: bundle.version.clone(),
+                        install_channel: bundle.install_channel,
+                        file_path: bundle.file_path.clone(),
+                        applied_in_place: false,
+                        will_relaunch: false,
+                        relaunch_binary: None,
+                        message: format!(
+                            "Automatic package installation did not complete ({reason}). Run manually: {fallback_cmd}"
+                        ),
+                        fallback_command: Some(fallback_cmd),
+                    })
+                }
+                Err(err) => Ok(ApplyUpdateOutcome {
+                    version: bundle.version.clone(),
+                    install_channel: bundle.install_channel,
+                    file_path: bundle.file_path.clone(),
+                    applied_in_place: false,
+                    will_relaunch: false,
+                    relaunch_binary: None,
+                    message: format!(
+                        "Could not invoke pkexec ({err}). Run manually: {fallback_cmd}"
+                    ),
+                    fallback_command: Some(fallback_cmd),
+                }),
+            }
+        }
+        LinuxInstallChannel::ArchOrSource => {
+            if asset_has_extension(&bundle.file_path, ".appimage") {
+                set_executable_permissions(Path::new(&bundle.file_path)).await?;
+                Ok(ApplyUpdateOutcome {
+                    version: bundle.version.clone(),
+                    install_channel: bundle.install_channel,
+                    file_path: bundle.file_path.clone(),
+                    applied_in_place: false,
+                    will_relaunch: true,
+                    relaunch_binary: Some(bundle.file_path.clone()),
+                    message: format!(
+                        "Marked v{} AppImage executable and ready to relaunch.",
+                        bundle.version
+                    ),
+                    fallback_command: Some(fallback_cmd),
+                })
+            } else {
+                Ok(ApplyUpdateOutcome {
+                    version: bundle.version.clone(),
+                    install_channel: bundle.install_channel,
+                    file_path: bundle.file_path.clone(),
+                    applied_in_place: false,
+                    will_relaunch: false,
+                    relaunch_binary: None,
+                    message: bundle.next_step_message.clone(),
+                    fallback_command: Some(fallback_cmd),
+                })
+            }
+        }
+    }
+}
+
 impl VhService {
     /// Checks GitHub Releases (`{base}/repos/diononline-un/voice-harness/releases/latest`)
     /// for a newer Voice Harness version.
@@ -579,6 +957,21 @@ impl VhService {
         &self,
         info: &AppUpdateInfo,
     ) -> VhResult<DownloadedUpdateBundle> {
+        self.download_app_update_asset_with_progress(info, |_| {})
+            .await
+    }
+
+    /// Streams the release asset described by `info` into `<config_dir>/updates/<asset_name>`,
+    /// emitting throttled (`>= 100ms`) [`UpdateDownloadProgress`] updates (`downloading` ->
+    /// `applying` -> `ready`, or `error` on failure).
+    pub async fn download_app_update_asset_with_progress<F>(
+        &self,
+        info: &AppUpdateInfo,
+        mut on_progress: F,
+    ) -> VhResult<DownloadedUpdateBundle>
+    where
+        F: FnMut(UpdateDownloadProgress) + Send,
+    {
         let download_url = info
             .asset_download_url
             .as_deref()
@@ -598,27 +991,58 @@ impl VhService {
         let part_path = updates_dir.join(format!("{safe_name}.part"));
 
         let client = build_streaming_download_http_client(download_url)?;
-        let mut resp = client
+        let mut resp = match client
             .get(download_url)
             .header("User-Agent", UPDATER_USER_AGENT)
             .header("Accept", "application/octet-stream")
             .send()
             .await
-            .map_err(|e| {
-                VhError::Provider(format!(
+        {
+            Ok(r) => r,
+            Err(e) => {
+                on_progress(UpdateDownloadProgress {
+                    version: info.latest_version.clone(),
+                    bytes_downloaded: 0,
+                    total_bytes: info.asset_size_bytes,
+                    percent: 0.0,
+                    bytes_per_sec: 0,
+                    phase: "error".into(),
+                });
+                return Err(VhError::Provider(format!(
                     "Update bundle download request failed for '{download_url}': {e}"
-                ))
-            })?;
+                )));
+            }
+        };
 
         let status = resp.status();
         if !status.is_success() {
+            on_progress(UpdateDownloadProgress {
+                version: info.latest_version.clone(),
+                bytes_downloaded: 0,
+                total_bytes: info.asset_size_bytes,
+                percent: 0.0,
+                bytes_per_sec: 0,
+                phase: "error".into(),
+            });
             return Err(VhError::Provider(format!(
                 "Update bundle download returned HTTP {status} for '{download_url}'"
             )));
         }
 
+        let total_bytes = resp.content_length().or(info.asset_size_bytes);
         let mut file = tokio::fs::File::create(&part_path).await?;
         let mut bytes_downloaded: u64 = 0;
+
+        let started_at = Instant::now();
+        let mut last_emit = started_at;
+        on_progress(UpdateDownloadProgress {
+            version: info.latest_version.clone(),
+            bytes_downloaded: 0,
+            total_bytes,
+            percent: 0.0,
+            bytes_per_sec: 0,
+            phase: "downloading".into(),
+        });
 
         loop {
             match resp.chunk().await {
@@ -626,14 +1050,59 @@ impl VhService {
                     if let Err(err) = file.write_all(&chunk).await {
                         drop(file);
                         let _ = tokio::fs::remove_file(&part_path).await;
+                        let (percent, bytes_per_sec) = compute_download_percent_and_speed(
+                            bytes_downloaded,
+                            total_bytes,
+                            bytes_downloaded,
+                            started_at.elapsed(),
+                        );
+                        on_progress(UpdateDownloadProgress {
+                            version: info.latest_version.clone(),
+                            bytes_downloaded,
+                            total_bytes,
+                            percent,
+                            bytes_per_sec,
+                            phase: "error".into(),
+                        });
                         return Err(err.into());
                     }
                     bytes_downloaded = bytes_downloaded.saturating_add(chunk.len() as u64);
+                    if last_emit.elapsed() >= DOWNLOAD_PROGRESS_THROTTLE {
+                        let (percent, bytes_per_sec) = compute_download_percent_and_speed(
+                            bytes_downloaded,
+                            total_bytes,
+                            bytes_downloaded,
+                            started_at.elapsed(),
+                        );
+                        on_progress(UpdateDownloadProgress {
+                            version: info.latest_version.clone(),
+                            bytes_downloaded,
+                            total_bytes,
+                            percent,
+                            bytes_per_sec,
+                            phase: "downloading".into(),
+                        });
+                        last_emit = Instant::now();
+                    }
                 }
                 Ok(None) => break,
                 Err(err) => {
                     drop(file);
                     let _ = tokio::fs::remove_file(&part_path).await;
+                    let (percent, bytes_per_sec) = compute_download_percent_and_speed(
+                        bytes_downloaded,
+                        total_bytes,
+                        bytes_downloaded,
+                        started_at.elapsed(),
+                    );
+                    on_progress(UpdateDownloadProgress {
+                        version: info.latest_version.clone(),
+                        bytes_downloaded,
+                        total_bytes,
+                        percent,
+                        bytes_per_sec,
+                        phase: "error".into(),
+                    });
                     return Err(VhError::Provider(format!(
                         "Update bundle download stream interrupted: {err}"
                     )));
@@ -646,10 +1115,33 @@ impl VhService {
 
         if bytes_downloaded == 0 {
             let _ = tokio::fs::remove_file(&part_path).await;
+            on_progress(UpdateDownloadProgress {
+                version: info.latest_version.clone(),
+                bytes_downloaded: 0,
+                total_bytes,
+                percent: 0.0,
+                bytes_per_sec: 0,
+                phase: "error".into(),
+            });
             return Err(VhError::Provider(
                 "Downloaded update bundle was empty (0 bytes)".into(),
             ));
         }
+
+        let (_, final_speed) = compute_download_percent_and_speed(
+            bytes_downloaded,
+            Some(bytes_downloaded),
+            bytes_downloaded,
+            started_at.elapsed(),
+        );
+        on_progress(UpdateDownloadProgress {
+            version: info.latest_version.clone(),
+            bytes_downloaded,
+            total_bytes: Some(bytes_downloaded),
+            percent: 100.0,
+            bytes_per_sec: final_speed,
+            phase: "applying".into(),
+        });
 
         tokio::fs::rename(&part_path, &final_path).await?;
 
@@ -663,14 +1155,48 @@ impl VhService {
             .filter(|s| !s.is_empty())
             .map(PathBuf::from);
 
-        Ok(finalize_downloaded_bundle(
+        let bundle = finalize_downloaded_bundle(
             info,
             &final_path,
             &safe_name,
             bytes_downloaded,
             appimage_target.as_deref(),
         )
-        .await)
+        .await;
+
+        on_progress(UpdateDownloadProgress {
+            version: info.latest_version.clone(),
+            bytes_downloaded,
+            total_bytes: Some(bytes_downloaded),
+            percent: 100.0,
+            bytes_per_sec: final_speed,
+            phase: "ready".into(),
+        });
+
+        Ok(bundle)
+    }
+
+    /// Applies a downloaded update bundle for the active Linux channel (in-place AppImage swap,
+    /// `pkexec apt/dnf install -y` for Deb/Rpm with clean fallback, or executable `.AppImage`
+    /// launch for Arch/source) and returns the relaunch outcome without terminating the process.
+    pub async fn apply_downloaded_update_for_relaunch(
+        &self,
+        bundle: &DownloadedUpdateBundle,
+    ) -> VhResult<ApplyUpdateOutcome> {
+        let appimage_env = std::env::var("APPIMAGE")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let current_exe = std::env::current_exe().ok();
+        let pkexec_path = find_executable_in_path("pkexec");
+        apply_downloaded_update_with_env(
+            bundle,
+            appimage_env.as_deref(),
+            current_exe.as_deref(),
+            pkexec_path.as_deref(),
+            Path::new("/usr/bin/voice-harness"),
+        )
+        .await
     }
 }
 
@@ -1087,5 +1613,269 @@ mod tests {
         assert!(swapped.applied_in_place);
         assert_eq!(swapped.file_path, installed_appimage.to_string_lossy());
         assert_eq!(std::fs::read(&installed_appimage).unwrap(), payload);
+
+        let outcome = apply_downloaded_update_with_env(
+            &swapped,
+            installed_appimage.to_str(),
+            None,
+            None,
+            Path::new("/nonexistent/voice-harness"),
+        )
+        .await
+        .expect("in-place AppImage apply should succeed");
+        assert!(outcome.applied_in_place);
+        assert!(outcome.will_relaunch);
+        assert_eq!(
+            outcome.relaunch_binary.as_deref(),
+            installed_appimage.to_str()
+        );
+        assert!(outcome.fallback_command.is_none());
+    }
+
+    #[tokio::test]
+    async fn download_app_update_asset_with_progress_throttles_and_emits_lifecycle_phases() {
+        let dir = TempDir::new().unwrap();
+        let cfg_dir = dir.path().join("cfg");
+        let svc = VhService::open(dir.path().join("vh.sqlite"), &cfg_dir).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://{addr}");
+        let chunk_a = vec![b'A'; 4096];
+        let chunk_b = vec![b'B'; 4096];
+        let total_len = chunk_a.len() + chunk_b.len();
+
+        let server_handle = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut req_buf = [0_u8; 1024];
+            let _ = socket.read(&mut req_buf).await;
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {total_len}\r\nConnection: close\r\n\r\n"
+            );
+            socket.write_all(header.as_bytes()).await.unwrap();
+            // Send first half rapidly in small bursts (should be coalesced within 100ms window).
+            for part in chunk_a.chunks(512) {
+                socket.write_all(part).await.unwrap();
+            }
+            socket.flush().await.unwrap();
+            // Wait past the 100ms throttle window before sending the second half.
+            tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+            socket.write_all(&chunk_b).await.unwrap();
+            let _ = socket.shutdown().await;
+        });
+
+        let asset_name = "voice-harness_1.7.0_amd64.AppImage".to_string();
+        let info = AppUpdateInfo {
+            current_version: CURRENT_APP_VERSION.to_string(),
+            latest_version: "1.7.0".to_string(),
+            update_available: true,
+            release_name: "Voice Harness v1.7.0".to_string(),
+            release_url: format!("https://github.com/{DEFAULT_GITHUB_REPO}/releases/tag/v1.7.0"),
+            release_notes: "Progress test".to_string(),
+            published_at: None,
+            install_channel: LinuxInstallChannel::AppImage,
+            asset_name: Some(asset_name.clone()),
+            asset_download_url: Some(format!("{base_url}/{asset_name}")),
+            asset_size_bytes: Some(total_len as u64),
+            linux_update_command: build_linux_update_command(
+                LinuxInstallChannel::AppImage,
+                Some(&asset_name),
+                None,
+            ),
+            checked_at: Utc::now().to_rfc3339(),
+        };
+
+        let mut events: Vec<UpdateDownloadProgress> = Vec::new();
+        let bundle = svc
+            .download_app_update_asset_with_progress(&info, |prog| events.push(prog))
+            .await
+            .expect("progress download should succeed");
+        server_handle.await.unwrap();
+
+        assert_eq!(bundle.bytes_downloaded, total_len as u64);
+        assert!(
+            events.len() >= 4,
+            "Expected initial + throttled mid + applying + ready events, got: {events:?}"
+        );
+        assert!(
+            events.len() <= 8,
+            "Expected rapid small chunks to be throttled, got {} events",
+            events.len()
+        );
+        assert_eq!(events.first().unwrap().phase, "downloading");
+        assert_eq!(events.first().unwrap().bytes_downloaded, 0);
+        assert_eq!(events.first().unwrap().percent, 0.0);
+
+        let phases: Vec<&str> = events.iter().map(|e| e.phase.as_str()).collect();
+        assert_eq!(phases[phases.len() - 2], "applying");
+        assert_eq!(phases[phases.len() - 1], "ready");
+        assert_eq!(events.last().unwrap().percent, 100.0);
+        assert_eq!(events.last().unwrap().bytes_downloaded, total_len as u64);
+
+        let serialized = serde_json::to_string(events.last().unwrap()).unwrap();
+        assert!(serialized.contains("\"bytesDownloaded\""));
+        assert!(serialized.contains("\"bytesPerSec\""));
+        assert!(serialized.contains("\"phase\":\"ready\""));
+    }
+
+    #[test]
+    fn build_relaunch_spec_covers_all_four_linux_channels() {
+        let dir = TempDir::new().unwrap();
+        let fake_sys_bin = dir.path().join("voice-harness");
+        std::fs::write(&fake_sys_bin, b"#!/bin/sh\n").unwrap();
+        let missing_sys_bin = dir.path().join("missing-voice-harness");
+        let cur_exe = Path::new("/home/user/bin/voice-harness");
+
+        // 1. AppImage applied in place prefers APPIMAGE env path.
+        let appimage_in_place = DownloadedUpdateBundle {
+            version: "1.7.0".into(),
+            file_path: "/tmp/updates/vh.AppImage".into(),
+            bytes_downloaded: 100,
+            install_channel: LinuxInstallChannel::AppImage,
+            next_step_message: String::new(),
+            applied_in_place: true,
+        };
+        assert_eq!(
+            build_relaunch_spec(&appimage_in_place, Some("/opt/VoiceHarness.AppImage"), Some(cur_exe)),
+            Some((PathBuf::from("/opt/VoiceHarness.AppImage"), vec![]))
+        );
+
+        // 2. AppImage not applied in place launches downloaded .AppImage.
+        let appimage_dl = DownloadedUpdateBundle {
+            applied_in_place: false,
+            ..appimage_in_place
+        };
+        assert_eq!(
+            build_relaunch_spec(&appimage_dl, Some("/opt/VoiceHarness.AppImage"), Some(cur_exe)),
+            Some((PathBuf::from("/tmp/updates/vh.AppImage"), vec![]))
+        );
+
+        // 3. Deb & Rpm prefer system binary if present, else current_exe.
+        for channel in [LinuxInstallChannel::Deb, LinuxInstallChannel::Rpm] {
+            let pkg_bundle = DownloadedUpdateBundle {
+                version: "1.7.0".into(),
+                file_path: "/tmp/updates/vh.deb".into(),
+                bytes_downloaded: 100,
+                install_channel: channel,
+                next_step_message: String::new(),
+                applied_in_place: true,
+            };
+            assert_eq!(
+                build_relaunch_spec_with_system_bin(&pkg_bundle, None, Some(cur_exe), &fake_sys_bin),
+                Some((fake_sys_bin.clone(), vec![]))
+            );
+            assert_eq!(
+                build_relaunch_spec_with_system_bin(&pkg_bundle, None, Some(cur_exe), &missing_sys_bin),
+                Some((cur_exe.to_path_buf(), vec![]))
+            );
+        }
+
+        // 4. ArchOrSource launches downloaded .AppImage if present, else current_exe.
+        let arch_appimage = DownloadedUpdateBundle {
+            version: "1.7.0".into(),
+            file_path: "/tmp/updates/voice-harness_1.7.0.AppImage".into(),
+            bytes_downloaded: 100,
+            install_channel: LinuxInstallChannel::ArchOrSource,
+            next_step_message: String::new(),
+            applied_in_place: false,
+        };
+        assert_eq!(
+            build_relaunch_spec(&arch_appimage, None, Some(cur_exe)),
+            Some((PathBuf::from("/tmp/updates/voice-harness_1.7.0.AppImage"), vec![]))
+        );
+        let arch_other = DownloadedUpdateBundle {
+            file_path: "/tmp/updates/voice-harness.tar.gz".into(),
+            ..arch_appimage
+        };
+        assert_eq!(
+            build_relaunch_spec(&arch_other, None, Some(cur_exe)),
+            Some((cur_exe.to_path_buf(), vec![]))
+        );
+    }
+
+    #[tokio::test]
+    async fn apply_downloaded_update_falls_back_cleanly_for_deb_rpm_without_pkexec_and_handles_arch_appimage() {
+        let dir = TempDir::new().unwrap();
+        let deb_bundle = DownloadedUpdateBundle {
+            version: "1.7.0".into(),
+            file_path: "/tmp/voice-harness_1.7.0_amd64.deb".into(),
+            bytes_downloaded: 1024,
+            install_channel: LinuxInstallChannel::Deb,
+            next_step_message: String::new(),
+            applied_in_place: false,
+        };
+
+        let deb_fallback = apply_downloaded_update_with_env(
+            &deb_bundle,
+            None,
+            Some(Path::new("/usr/bin/voice-harness")),
+            None,
+            Path::new("/nonexistent/voice-harness"),
+        )
+        .await
+        .expect("missing pkexec should return clean fallback outcome");
+        assert!(!deb_fallback.applied_in_place);
+        assert!(!deb_fallback.will_relaunch);
+        assert!(deb_fallback.relaunch_binary.is_none());
+        assert_eq!(
+            deb_fallback.fallback_command.as_deref(),
+            Some("sudo apt install -y /tmp/voice-harness_1.7.0_amd64.deb")
+        );
+
+        let rpm_bundle = DownloadedUpdateBundle {
+            file_path: "/tmp/voice-harness-1.7.0.rpm".into(),
+            install_channel: LinuxInstallChannel::Rpm,
+            ..deb_bundle.clone()
+        };
+        let rpm_fallback = apply_downloaded_update_with_env(
+            &rpm_bundle,
+            None,
+            Some(Path::new("/usr/bin/voice-harness")),
+            None,
+            Path::new("/nonexistent/voice-harness"),
+        )
+        .await
+        .expect("missing pkexec on rpm should return clean fallback outcome");
+        assert!(!rpm_fallback.applied_in_place);
+        assert!(!rpm_fallback.will_relaunch);
+        assert_eq!(
+            rpm_fallback.fallback_command.as_deref(),
+            Some("sudo dnf install -y /tmp/voice-harness-1.7.0.rpm")
+        );
+
+        // ArchOrSource with downloaded .AppImage marks executable and enables relaunch.
+        let arch_appimage_path = dir.path().join("voice-harness_1.7.0.AppImage");
+        std::fs::write(&arch_appimage_path, b"#!/bin/sh\nexit 0\n").unwrap();
+        let arch_bundle = DownloadedUpdateBundle {
+            version: "1.7.0".into(),
+            file_path: arch_appimage_path.to_string_lossy().into_owned(),
+            bytes_downloaded: 16,
+            install_channel: LinuxInstallChannel::ArchOrSource,
+            next_step_message: String::new(),
+            applied_in_place: false,
+        };
+        let arch_outcome = apply_downloaded_update_with_env(
+            &arch_bundle,
+            None,
+            None,
+            None,
+            Path::new("/nonexistent/voice-harness"),
+        )
+        .await
+        .expect("arch AppImage should be prepared for relaunch");
+        assert!(arch_outcome.will_relaunch);
+        assert_eq!(
+            arch_outcome.relaunch_binary.as_deref(),
+            arch_appimage_path.to_str()
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&arch_appimage_path)
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o755);
+        }
     }
 }

@@ -24,13 +24,15 @@ use std::fmt;
 use std::fs;
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 
 use crate::error::{VhError, VhResult};
 use crate::service::VhService;
 use crate::transcription::catalog::{
-    build_loopback_aware_http_client, build_streaming_download_http_client, verify_gguf_header,
+    build_loopback_aware_http_client, build_streaming_download_http_client,
+    compute_download_percent_and_speed, validate_content_range_for_resume, verify_gguf_header,
+    DOWNLOAD_PROGRESS_THROTTLE,
 };
 use crate::transcription::hardware::{probe_host_hardware, HardwareProfile};
 
@@ -376,6 +378,18 @@ pub struct LocalLlmStatusSnapshot {
     pub detected_external_servers: Vec<String>,
     pub recommended_model_id: String,
     pub models: Vec<CuratedLocalLlmModel>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalLlmDownloadProgress {
+    pub target_id: String,
+    pub label: String,
+    pub bytes_downloaded: u64,
+    pub total_bytes: Option<u64>,
+    pub percent: f32,
+    pub bytes_per_sec: u64,
+    pub phase: String,
 }
 
 // ============================================================================
@@ -1877,26 +1891,77 @@ impl VhService {
 
     /// Zero-setup 1-click installer for the bundled `llama-server` binary (no Ollama or LM Studio).
     /// Downloads the official `ggml-org/llama.cpp` Linux CPU/Vulkan tarball from GitHub Releases
-    /// into `<config_parent>/llm-runtime/`, extracts `llama-server` + shared libs, and marks it executable.
+    /// into `<config_parent>/runtime/`, extracts `llama-server` + shared libs, and marks it executable.
     pub async fn install_local_llm_runtime(
         &self,
         release_api_override: Option<&str>,
     ) -> VhResult<LocalLlmStatusSnapshot> {
+        self.install_local_llm_runtime_inner(release_api_override, |_| {})
+            .await
+    }
+
+    /// Zero-setup 1-click installer for the bundled `llama-server` binary emitting throttled
+    /// (`>= 100ms`) [`LocalLlmDownloadProgress`] updates (`downloading` -> `extracting` -> `ready`).
+    pub async fn install_local_llm_runtime_with_progress<F>(
+        &self,
+        on_progress: F,
+    ) -> VhResult<LocalLlmStatusSnapshot>
+    where
+        F: FnMut(LocalLlmDownloadProgress) + Send,
+    {
+        self.install_local_llm_runtime_inner(None, on_progress).await
+    }
+
+    async fn install_local_llm_runtime_inner<F>(
+        &self,
+        release_api_override: Option<&str>,
+        mut on_progress: F,
+    ) -> VhResult<LocalLlmStatusSnapshot>
+    where
+        F: FnMut(LocalLlmDownloadProgress) + Send,
+    {
+        let target_id = "llama-server".to_string();
+        let label = "llama-server runtime".to_string();
         let api_url = release_api_override
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or("https://api.github.com/repos/ggml-org/llama.cpp/releases/latest");
         let client = build_loopback_aware_http_client(api_url)?;
 
-        let resp = client
+        let resp = match client
             .get(api_url)
             .header("User-Agent", "voice-harness-local-llm")
             .header("Accept", "application/vnd.github+json")
             .send()
             .await
-            .map_err(|e| VhError::Provider(format!("Could not reach llama.cpp releases: {e}")))?;
+        {
+            Ok(r) => r,
+            Err(e) => {
+                on_progress(LocalLlmDownloadProgress {
+                    target_id,
+                    label,
+                    bytes_downloaded: 0,
+                    total_bytes: None,
+                    percent: 0.0,
+                    bytes_per_sec: 0,
+                    phase: "error".into(),
+                });
+                return Err(VhError::Provider(format!(
+                    "Could not reach llama.cpp releases: {e}"
+                )));
+            }
+        };
 
         if !resp.status().is_success() {
+            on_progress(LocalLlmDownloadProgress {
+                target_id,
+                label,
+                bytes_downloaded: 0,
+                total_bytes: None,
+                percent: 0.0,
+                bytes_per_sec: 0,
+                phase: "error".into(),
+            });
             return Err(VhError::Provider(format!(
                 "llama.cpp release lookup returned HTTP {}",
                 resp.status()
@@ -1915,6 +1980,7 @@ impl VhService {
         // Prefer Linux x64 Vulkan tarball, fallback to Linux x64 CPU tarball
         let mut chosen_url: Option<String> = None;
         let mut chosen_name: Option<String> = None;
+        let mut chosen_size: Option<u64> = None;
         for preferred in ["ubuntu-vulkan-x64", "ubuntu-x64", "linux-x64", "llama-server"] {
             for asset in assets {
                 let name = asset.get("name").and_then(|v| v.as_str()).unwrap_or("");
@@ -1926,6 +1992,7 @@ impl VhService {
                 if lower.contains(preferred) && !dl.is_empty() {
                     chosen_url = Some(dl.to_string());
                     chosen_name = Some(name.to_string());
+                    chosen_size = asset.get("size").and_then(|v| v.as_u64());
                     break;
                 }
             }
@@ -1946,45 +2013,198 @@ impl VhService {
         fs::create_dir_all(&runtime_dir)?;
 
         let dl_client = build_streaming_download_http_client(&dl_url)?;
-        let mut dl_resp = dl_client
+        let mut dl_resp = match dl_client
             .get(&dl_url)
             .header("User-Agent", "voice-harness-local-llm")
             .send()
             .await
-            .map_err(|e| VhError::Provider(format!("Failed to download llama-server runtime: {e}")))?;
+        {
+            Ok(r) => r,
+            Err(e) => {
+                on_progress(LocalLlmDownloadProgress {
+                    target_id,
+                    label,
+                    bytes_downloaded: 0,
+                    total_bytes: chosen_size,
+                    percent: 0.0,
+                    bytes_per_sec: 0,
+                    phase: "error".into(),
+                });
+                return Err(VhError::Provider(format!(
+                    "Failed to download llama-server runtime: {e}"
+                )));
+            }
+        };
         if !dl_resp.status().is_success() {
+            on_progress(LocalLlmDownloadProgress {
+                target_id,
+                label,
+                bytes_downloaded: 0,
+                total_bytes: chosen_size,
+                percent: 0.0,
+                bytes_per_sec: 0,
+                phase: "error".into(),
+            });
             return Err(VhError::Provider(format!(
                 "llama-server download returned HTTP {}",
                 dl_resp.status()
             )));
         }
 
+        let total_bytes = dl_resp.content_length().or(chosen_size);
+        let started_at = Instant::now();
+        let mut last_emit = started_at;
+        let mut downloaded: u64 = 0;
+
+        on_progress(LocalLlmDownloadProgress {
+            target_id: target_id.clone(),
+            label: label.clone(),
+            bytes_downloaded: 0,
+            total_bytes,
+            percent: 0.0,
+            bytes_per_sec: 0,
+            phase: "downloading".into(),
+        });
+
         let target_bin = runtime_dir.join("llama-server");
         let lower_name = asset_name.to_ascii_lowercase();
-        if lower_name.ends_with(".tar.gz") || lower_name.ends_with(".tgz") {
-            let archive_path = runtime_dir.join("llama-runtime.tar.gz");
-            let mut f = tokio::fs::File::create(&archive_path).await?;
-            while let Some(chunk) = dl_resp
-                .chunk()
-                .await
-                .map_err(|e| VhError::Provider(format!("Failed reading llama-server archive: {e}")))?
-            {
-                f.write_all(&chunk).await?;
+        let is_archive = lower_name.ends_with(".tar.gz") || lower_name.ends_with(".tgz");
+        let staging_path = if is_archive {
+            runtime_dir.join("llama-runtime.tar.gz")
+        } else {
+            runtime_dir.join("llama-server.part")
+        };
+
+        let mut f = tokio::fs::File::create(&staging_path).await?;
+        loop {
+            match dl_resp.chunk().await {
+                Ok(Some(chunk)) => {
+                    if let Err(err) = f.write_all(&chunk).await {
+                        drop(f);
+                        let _ = tokio::fs::remove_file(&staging_path).await;
+                        let (percent, bytes_per_sec) = compute_download_percent_and_speed(
+                            downloaded,
+                            total_bytes,
+                            downloaded,
+                            started_at.elapsed(),
+                        );
+                        on_progress(LocalLlmDownloadProgress {
+                            target_id,
+                            label,
+                            bytes_downloaded: downloaded,
+                            total_bytes,
+                            percent,
+                            bytes_per_sec,
+                            phase: "error".into(),
+                        });
+                        return Err(err.into());
+                    }
+                    downloaded = downloaded.saturating_add(chunk.len() as u64);
+                    if last_emit.elapsed() >= DOWNLOAD_PROGRESS_THROTTLE {
+                        let (percent, bytes_per_sec) = compute_download_percent_and_speed(
+                            downloaded,
+                            total_bytes,
+                            downloaded,
+                            started_at.elapsed(),
+                        );
+                        on_progress(LocalLlmDownloadProgress {
+                            target_id: target_id.clone(),
+                            label: label.clone(),
+                            bytes_downloaded: downloaded,
+                            total_bytes,
+                            percent,
+                            bytes_per_sec,
+                            phase: "downloading".into(),
+                        });
+                        last_emit = Instant::now();
+                    }
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    drop(f);
+                    let _ = tokio::fs::remove_file(&staging_path).await;
+                    let (percent, bytes_per_sec) = compute_download_percent_and_speed(
+                        downloaded,
+                        total_bytes,
+                        downloaded,
+                        started_at.elapsed(),
+                    );
+                    on_progress(LocalLlmDownloadProgress {
+                        target_id,
+                        label,
+                        bytes_downloaded: downloaded,
+                        total_bytes,
+                        percent,
+                        bytes_per_sec,
+                        phase: "error".into(),
+                    });
+                    return Err(VhError::Provider(format!(
+                        "Failed reading llama-server runtime stream: {e}"
+                    )));
+                }
             }
-            f.flush().await?;
-            drop(f);
-            let status = std::process::Command::new("tar")
+        }
+        f.flush().await?;
+        drop(f);
+
+        let (_, final_speed) = compute_download_percent_and_speed(
+            downloaded,
+            Some(downloaded),
+            downloaded,
+            started_at.elapsed(),
+        );
+        on_progress(LocalLlmDownloadProgress {
+            target_id: target_id.clone(),
+            label: label.clone(),
+            bytes_downloaded: downloaded,
+            total_bytes: Some(downloaded),
+            percent: 100.0,
+            bytes_per_sec: final_speed,
+            phase: "extracting".into(),
+        });
+
+        if is_archive {
+            let status = tokio::process::Command::new("tar")
                 .args([
                     "-xzf",
-                    &archive_path.to_string_lossy(),
+                    &staging_path.to_string_lossy(),
                     "-C",
                     &runtime_dir.to_string_lossy(),
                 ])
                 .status()
-                .map_err(|e| VhError::Provider(format!("Failed to extract llama-server archive: {e}")))?;
-            let _ = fs::remove_file(&archive_path);
-            if !status.success() {
-                return Err(VhError::Provider("Failed to extract llama-server tar.gz archive".into()));
+                .await
+                .map_err(|e| {
+                    VhError::Provider(format!("Failed to extract llama-server archive: {e}"))
+                });
+            let _ = tokio::fs::remove_file(&staging_path).await;
+            match status {
+                Ok(st) if st.success() => {}
+                Ok(_) => {
+                    on_progress(LocalLlmDownloadProgress {
+                        target_id,
+                        label,
+                        bytes_downloaded: downloaded,
+                        total_bytes: Some(downloaded),
+                        percent: 100.0,
+                        bytes_per_sec: final_speed,
+                        phase: "error".into(),
+                    });
+                    return Err(VhError::Provider(
+                        "Failed to extract llama-server tar.gz archive".into(),
+                    ));
+                }
+                Err(err) => {
+                    on_progress(LocalLlmDownloadProgress {
+                        target_id,
+                        label,
+                        bytes_downloaded: downloaded,
+                        total_bytes: Some(downloaded),
+                        percent: 100.0,
+                        bytes_per_sec: final_speed,
+                        phase: "error".into(),
+                    });
+                    return Err(err);
+                }
             }
             // Locate extracted `llama-server` inside nested subdir if needed
             if !target_bin.is_file() {
@@ -1995,7 +2215,8 @@ impl VhService {
                             let _ = fs::copy(&nested, &target_bin);
                             break;
                         }
-                        let nested_bin = entry.path().join("build").join("bin").join("llama-server");
+                        let nested_bin =
+                            entry.path().join("build").join("bin").join("llama-server");
                         if nested_bin.is_file() {
                             let _ = fs::copy(&nested_bin, &target_bin);
                             break;
@@ -2004,18 +2225,7 @@ impl VhService {
                 }
             }
         } else {
-            let part_path = runtime_dir.join("llama-server.part");
-            let mut f = tokio::fs::File::create(&part_path).await?;
-            while let Some(chunk) = dl_resp
-                .chunk()
-                .await
-                .map_err(|e| VhError::Provider(format!("Failed reading llama-server binary: {e}")))?
-            {
-                f.write_all(&chunk).await?;
-            }
-            f.flush().await?;
-            drop(f);
-            fs::rename(&part_path, &target_bin)?;
+            tokio::fs::rename(&staging_path, &target_bin).await?;
         }
 
         #[cfg(unix)]
@@ -2025,6 +2235,16 @@ impl VhService {
             perms.set_mode(0o755);
             fs::set_permissions(&target_bin, perms)?;
         }
+
+        on_progress(LocalLlmDownloadProgress {
+            target_id,
+            label,
+            bytes_downloaded: downloaded,
+            total_bytes: Some(downloaded),
+            percent: 100.0,
+            bytes_per_sec: final_speed,
+            phase: "ready".into(),
+        });
 
         self.get_local_llm_status()
     }
@@ -2037,6 +2257,33 @@ impl VhService {
         model_id: &str,
         url_override: Option<&str>,
     ) -> VhResult<LocalLlmStatusSnapshot> {
+        self.download_local_llm_model_inner(model_id, url_override, |_| {})
+            .await
+    }
+
+    /// Streaming GGUF model downloader with `Content-Range` resume integrity checking and
+    /// throttled (`>= 100ms`) [`LocalLlmDownloadProgress`] updates.
+    pub async fn download_local_llm_model_with_progress<F>(
+        &self,
+        model_id: &str,
+        on_progress: F,
+    ) -> VhResult<LocalLlmStatusSnapshot>
+    where
+        F: FnMut(LocalLlmDownloadProgress) + Send,
+    {
+        self.download_local_llm_model_inner(model_id, None, on_progress)
+            .await
+    }
+
+    async fn download_local_llm_model_inner<F>(
+        &self,
+        model_id: &str,
+        url_override: Option<&str>,
+        mut on_progress: F,
+    ) -> VhResult<LocalLlmStatusSnapshot>
+    where
+        F: FnMut(LocalLlmDownloadProgress) + Send,
+    {
         let model = curated_local_llm_catalog()
             .into_iter()
             .find(|m| m.id == model_id)
@@ -2057,7 +2304,7 @@ impl VhService {
         let part_path = models_dir.join(format!("{}.part", model.filename));
         let final_path = models_dir.join(&model.filename);
 
-        let existing_len = tokio::fs::metadata(&part_path)
+        let mut existing_len = tokio::fs::metadata(&part_path)
             .await
             .map(|m| m.len())
             .unwrap_or(0);
@@ -2070,10 +2317,24 @@ impl VhService {
             req = req.header("Range", format!("bytes={existing_len}-"));
         }
 
-        let mut resp = req
-            .send()
-            .await
-            .map_err(|e| VhError::Provider(format!("Failed to download {}: {e}", model.display_name)))?;
+        let mut resp = match req.send().await {
+            Ok(r) => r,
+            Err(e) => {
+                on_progress(LocalLlmDownloadProgress {
+                    target_id: model.id.clone(),
+                    label: model.display_name.clone(),
+                    bytes_downloaded: existing_len,
+                    total_bytes: None,
+                    percent: 0.0,
+                    bytes_per_sec: 0,
+                    phase: "error".into(),
+                });
+                return Err(VhError::Provider(format!(
+                    "Failed to download {}: {e}",
+                    model.display_name
+                )));
+            }
+        };
 
         if resp.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && existing_len > 0 {
             // Existing .part is already full length or stale; fall back to clean download if header fails.
@@ -2081,14 +2342,24 @@ impl VhService {
                 fs::rename(&part_path, &final_path)?;
                 if model.role == "chat" {
                     let mut cfg = self.load_local_llm_config()?;
-                    cfg.selected_model_id = model.id;
+                    cfg.selected_model_id = model.id.clone();
                     cfg.enabled = true;
                     let conn = self.lock_conn()?;
                     Self::save_local_llm_config_in_conn(&conn, &cfg)?;
                 }
+                on_progress(LocalLlmDownloadProgress {
+                    target_id: model.id,
+                    label: model.display_name,
+                    bytes_downloaded: existing_len,
+                    total_bytes: Some(existing_len),
+                    percent: 100.0,
+                    bytes_per_sec: 0,
+                    phase: "ready".into(),
+                });
                 return self.get_local_llm_status();
             }
             let _ = tokio::fs::remove_file(&part_path).await;
+            existing_len = 0;
             resp = client
                 .get(dl_url)
                 .header("User-Agent", "voice-harness-local-llm")
@@ -2099,7 +2370,48 @@ impl VhService {
                 })?;
         }
 
+        let mut append = false;
+        let mut content_range_total: Option<u64> = None;
+        if existing_len > 0 && resp.status() == reqwest::StatusCode::PARTIAL_CONTENT {
+            let cr_header = resp
+                .headers()
+                .get(reqwest::header::CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok());
+            match validate_content_range_for_resume(cr_header, existing_len) {
+                Ok(total_opt) => {
+                    append = true;
+                    content_range_total = total_opt;
+                }
+                Err(_) => {
+                    // Mismatched or missing Content-Range on 206: discard stale `.part` and restart from 0.
+                    drop(resp);
+                    let _ = tokio::fs::remove_file(&part_path).await;
+                    existing_len = 0;
+                    resp = client
+                        .get(dl_url)
+                        .header("User-Agent", "voice-harness-local-llm")
+                        .send()
+                        .await
+                        .map_err(|e| {
+                            VhError::Provider(format!(
+                                "Failed to download {}: {e}",
+                                model.display_name
+                            ))
+                        })?;
+                }
+            }
+        }
+
         if !resp.status().is_success() {
+            on_progress(LocalLlmDownloadProgress {
+                target_id: model.id.clone(),
+                label: model.display_name.clone(),
+                bytes_downloaded: existing_len,
+                total_bytes: None,
+                percent: 0.0,
+                bytes_per_sec: 0,
+                phase: "error".into(),
+            });
             return Err(VhError::Provider(format!(
                 "Download for {} returned HTTP {} ({})",
                 model.display_name,
@@ -2108,7 +2420,10 @@ impl VhService {
             )));
         }
 
-        let append = existing_len > 0 && resp.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+        let start_offset = if append { existing_len } else { 0 };
+        let total_bytes = content_range_total
+            .or_else(|| resp.content_length().map(|rem| start_offset.saturating_add(rem)));
+
         let mut file = if append {
             tokio::fs::OpenOptions::new()
                 .append(true)
@@ -2118,18 +2433,109 @@ impl VhService {
             tokio::fs::File::create(&part_path).await?
         };
 
-        while let Some(chunk) = resp
-            .chunk()
-            .await
-            .map_err(|e| VhError::Provider(format!("Failed reading {}: {e}", model.display_name)))?
-        {
-            file.write_all(&chunk).await?;
+        let started_at = Instant::now();
+        let mut last_emit = started_at;
+        let mut downloaded = start_offset;
+        let (initial_pct, _) =
+            compute_download_percent_and_speed(downloaded, total_bytes, 0, Duration::ZERO);
+        on_progress(LocalLlmDownloadProgress {
+            target_id: model.id.clone(),
+            label: model.display_name.clone(),
+            bytes_downloaded: downloaded,
+            total_bytes,
+            percent: initial_pct,
+            bytes_per_sec: 0,
+            phase: "downloading".into(),
+        });
+
+        loop {
+            match resp.chunk().await {
+                Ok(Some(chunk)) => {
+                    if let Err(err) = file.write_all(&chunk).await {
+                        drop(file);
+                        let (percent, bytes_per_sec) = compute_download_percent_and_speed(
+                            downloaded,
+                            total_bytes,
+                            downloaded.saturating_sub(start_offset),
+                            started_at.elapsed(),
+                        );
+                        on_progress(LocalLlmDownloadProgress {
+                            target_id: model.id.clone(),
+                            label: model.display_name.clone(),
+                            bytes_downloaded: downloaded,
+                            total_bytes,
+                            percent,
+                            bytes_per_sec,
+                            phase: "error".into(),
+                        });
+                        return Err(err.into());
+                    }
+                    downloaded = downloaded.saturating_add(chunk.len() as u64);
+                    if last_emit.elapsed() >= DOWNLOAD_PROGRESS_THROTTLE {
+                        let (percent, bytes_per_sec) = compute_download_percent_and_speed(
+                            downloaded,
+                            total_bytes,
+                            downloaded.saturating_sub(start_offset),
+                            started_at.elapsed(),
+                        );
+                        on_progress(LocalLlmDownloadProgress {
+                            target_id: model.id.clone(),
+                            label: model.display_name.clone(),
+                            bytes_downloaded: downloaded,
+                            total_bytes,
+                            percent,
+                            bytes_per_sec,
+                            phase: "downloading".into(),
+                        });
+                        last_emit = Instant::now();
+                    }
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    drop(file);
+                    let (percent, bytes_per_sec) = compute_download_percent_and_speed(
+                        downloaded,
+                        total_bytes,
+                        downloaded.saturating_sub(start_offset),
+                        started_at.elapsed(),
+                    );
+                    on_progress(LocalLlmDownloadProgress {
+                        target_id: model.id.clone(),
+                        label: model.display_name.clone(),
+                        bytes_downloaded: downloaded,
+                        total_bytes,
+                        percent,
+                        bytes_per_sec,
+                        phase: "error".into(),
+                    });
+                    return Err(VhError::Provider(format!(
+                        "Failed reading {}: {e}",
+                        model.display_name
+                    )));
+                }
+            }
         }
         file.flush().await?;
         drop(file);
 
+        let (_, final_speed) = compute_download_percent_and_speed(
+            downloaded,
+            Some(downloaded),
+            downloaded.saturating_sub(start_offset),
+            started_at.elapsed(),
+        );
+
         if let Err(err) = verify_gguf_header(&part_path) {
             let _ = fs::remove_file(&part_path);
+            on_progress(LocalLlmDownloadProgress {
+                target_id: model.id.clone(),
+                label: model.display_name.clone(),
+                bytes_downloaded: downloaded,
+                total_bytes,
+                percent: 0.0,
+                bytes_per_sec: final_speed,
+                phase: "error".into(),
+            });
             return Err(err);
         }
         fs::rename(&part_path, &final_path)?;
@@ -2137,11 +2543,21 @@ impl VhService {
         // Automatically select the freshly downloaded chat model
         if model.role == "chat" {
             let mut cfg = self.load_local_llm_config()?;
-            cfg.selected_model_id = model.id;
+            cfg.selected_model_id = model.id.clone();
             cfg.enabled = true;
             let conn = self.lock_conn()?;
             Self::save_local_llm_config_in_conn(&conn, &cfg)?;
         }
+
+        on_progress(LocalLlmDownloadProgress {
+            target_id: model.id,
+            label: model.display_name,
+            bytes_downloaded: downloaded,
+            total_bytes: Some(downloaded),
+            percent: 100.0,
+            bytes_per_sec: final_speed,
+            phase: "ready".into(),
+        });
 
         self.get_local_llm_status()
     }
@@ -2736,5 +3152,177 @@ mod tests {
         assert!(handoff.sanitized_text.contains("[PERSON_1]"));
         assert!(handoff.sanitized_text.contains("[EMAIL_1]"));
         assert!(handoff.sanitized_text.contains("[PROJECT_1]"));
+    }
+
+    fn make_valid_test_gguf(extra_bytes: usize) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(24 + extra_bytes);
+        bytes.extend_from_slice(crate::transcription::catalog::GGUF_MAGIC);
+        bytes.extend_from_slice(&3_u32.to_le_bytes());
+        bytes.extend_from_slice(&1_u64.to_le_bytes());
+        bytes.extend_from_slice(&1_u64.to_le_bytes());
+        bytes.resize(24 + extra_bytes, 0x42);
+        bytes
+    }
+
+    #[tokio::test]
+    async fn download_local_llm_model_emits_throttled_progress_and_recovers_from_bad_content_range()
+    {
+        use tokio::io::AsyncReadExt;
+        use tokio::net::TcpListener;
+
+        let tmp = TempDir::new().unwrap();
+        let db_path = tmp.path().join("archive.db");
+        let cfg_dir = tmp.path().join("config");
+        let svc = VhService::open(&db_path, &cfg_dir).unwrap();
+
+        let models_dir = tmp.path().join("models").join("llm");
+        fs::create_dir_all(&models_dir).unwrap();
+
+        let payload = make_valid_test_gguf(2048);
+        // Seed a stale `.part` file so the first request sends Range: bytes=64-.
+        let part_path = models_dir.join("Qwen3.5-4B-Q4_K_M.gguf.part");
+        fs::write(&part_path, vec![0x99_u8; 64]).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let payload_srv = payload.clone();
+
+        let server = tokio::spawn(async move {
+            for attempt in 0..2 {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut req = Vec::new();
+                let mut buf = [0_u8; 1024];
+                loop {
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    req.extend_from_slice(&buf[..n]);
+                    if req.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                if attempt == 0 {
+                    // Mismatched Content-Range start (0 instead of 64) triggers clean restart.
+                    let header = format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        payload_srv.len() - 1,
+                        payload_srv.len(),
+                        payload_srv.len()
+                    );
+                    let _ = sock.write_all(header.as_bytes()).await;
+                    let _ = sock.write_all(&payload_srv).await;
+                } else {
+                    let mid = payload_srv.len() / 2;
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        payload_srv.len()
+                    );
+                    let _ = sock.write_all(header.as_bytes()).await;
+                    let _ = sock.write_all(&payload_srv[..mid]).await;
+                    let _ = sock.flush().await;
+                    tokio::time::sleep(Duration::from_millis(120)).await;
+                    let _ = sock.write_all(&payload_srv[mid..]).await;
+                }
+                let _ = sock.shutdown().await;
+            }
+        });
+
+        let mut events: Vec<LocalLlmDownloadProgress> = Vec::new();
+        let url = format!("http://{addr}/Qwen3.5-4B-Q4_K_M.gguf");
+        let status = svc
+            .download_local_llm_model_inner("qwen3.5-4b-q4km", Some(&url), |prog| {
+                events.push(prog)
+            })
+            .await
+            .expect("model download should recover and complete");
+
+        server.await.unwrap();
+        assert_eq!(status.config.selected_model_id, "qwen3.5-4b-q4km");
+        assert_eq!(
+            fs::read(models_dir.join("Qwen3.5-4B-Q4_K_M.gguf")).unwrap(),
+            payload
+        );
+        assert!(
+            events.len() >= 3,
+            "Expected initial + throttled + ready progress events, got: {events:?}"
+        );
+        assert_eq!(events.first().unwrap().phase, "downloading");
+        assert_eq!(events.first().unwrap().target_id, "qwen3.5-4b-q4km");
+        assert_eq!(events.last().unwrap().phase, "ready");
+        assert_eq!(events.last().unwrap().percent, 100.0);
+        assert_eq!(events.last().unwrap().bytes_downloaded, payload.len() as u64);
+
+        let json_str = serde_json::to_string(events.last().unwrap()).unwrap();
+        assert!(json_str.contains("\"targetId\":\"qwen3.5-4b-q4km\""));
+        assert!(json_str.contains("\"bytesPerSec\""));
+    }
+
+    #[tokio::test]
+    async fn install_local_llm_runtime_emits_downloading_extracting_ready_phases() {
+        use tokio::io::AsyncReadExt;
+        use tokio::net::TcpListener;
+
+        let tmp = TempDir::new().unwrap();
+        let db_path = tmp.path().join("archive.db");
+        let cfg_dir = tmp.path().join("config");
+        let svc = VhService::open(&db_path, &cfg_dir).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let bin_payload = b"#!/bin/sh\necho llama-server-test\n".to_vec();
+        let bin_payload_srv = bin_payload.clone();
+
+        let server = tokio::spawn(async move {
+            for idx in 0..2 {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut req = [0_u8; 1024];
+                let _ = sock.read(&mut req).await;
+                if idx == 0 {
+                    let release_json = json!({
+                        "assets": [{
+                            "name": "llama-server-linux-x64",
+                            "browser_download_url": format!("http://{addr}/bin/llama-server"),
+                            "size": bin_payload_srv.len()
+                        }]
+                    })
+                    .to_string()
+                    .into_bytes();
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        release_json.len()
+                    );
+                    let _ = sock.write_all(header.as_bytes()).await;
+                    let _ = sock.write_all(&release_json).await;
+                } else {
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        bin_payload_srv.len()
+                    );
+                    let _ = sock.write_all(header.as_bytes()).await;
+                    let _ = sock.write_all(&bin_payload_srv).await;
+                }
+                let _ = sock.shutdown().await;
+            }
+        });
+
+        let mut events: Vec<LocalLlmDownloadProgress> = Vec::new();
+        let api_url = format!("http://{addr}/releases/latest");
+        let status = svc
+            .install_local_llm_runtime_inner(Some(&api_url), |prog| events.push(prog))
+            .await
+            .expect("runtime install should succeed");
+
+        server.await.unwrap();
+        assert!(status.sidecar_installed);
+        let phases: Vec<&str> = events.iter().map(|e| e.phase.as_str()).collect();
+        assert_eq!(phases.first().copied(), Some("downloading"));
+        assert!(phases.contains(&"extracting"));
+        assert_eq!(phases.last().copied(), Some("ready"));
+        assert_eq!(events.last().unwrap().target_id, "llama-server");
+        assert_eq!(
+            events.last().unwrap().bytes_downloaded,
+            bin_payload.len() as u64
+        );
     }
 }

@@ -9,7 +9,7 @@ use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::Duration as StdDuration;
+use std::time::{Duration as StdDuration, Instant};
 use tokio::io::AsyncWriteExt;
 
 use crate::error::{VhError, VhResult};
@@ -750,6 +750,98 @@ pub(crate) fn build_streaming_download_http_client(target_url: &str) -> VhResult
         .map_err(|e| VhError::Provider(format!("Failed to initialize download HTTP client: {e}")))
 }
 
+/// Minimum interval between intermediate streaming download progress callbacks.
+pub(crate) const DOWNLOAD_PROGRESS_THROTTLE: StdDuration = StdDuration::from_millis(100);
+
+/// Computes clamped download percentage (`0.0..=100.0`) and throughput (`bytes_per_sec`)
+/// based only on bytes transferred in the current session (`session_bytes`) so resumed
+/// downloads do not report inflated speed spikes.
+pub(crate) fn compute_download_percent_and_speed(
+    downloaded: u64,
+    total_bytes: Option<u64>,
+    session_bytes: u64,
+    elapsed: StdDuration,
+) -> (f32, u64) {
+    let percent = total_bytes
+        .filter(|&t| t > 0)
+        .map(|t| ((downloaded as f64 / t as f64) * 100.0).clamp(0.0, 100.0) as f32)
+        .unwrap_or(0.0);
+    let bytes_per_sec = if session_bytes == 0 || elapsed.is_zero() {
+        0
+    } else {
+        let secs = elapsed.as_secs_f64().max(0.001);
+        ((session_bytes as f64) / secs).min(u64::MAX as f64) as u64
+    };
+    (percent, bytes_per_sec)
+}
+
+/// Validates an HTTP `206 Partial Content` `Content-Range` header (`bytes <start>-<end>/<total|*>`)
+/// against the requested resume offset `expected_start`.
+///
+/// Returns `Ok(Some(total))` or `Ok(None)` (when total is `*`) if the server's range starts
+/// cleanly at `expected_start`; returns `Err` otherwise so callers can safely discard the
+/// stale `.part` file and restart from byte 0.
+pub fn validate_content_range_for_resume(
+    header_value: Option<&str>,
+    expected_start: u64,
+) -> VhResult<Option<u64>> {
+    let raw = header_value
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            VhError::Validation("HTTP 206 response is missing a Content-Range header".into())
+        })?;
+
+    let (unit, rest) = raw.split_once(char::is_whitespace).ok_or_else(|| {
+        VhError::Validation(format!("Malformed Content-Range header '{raw}'"))
+    })?;
+    if !unit.eq_ignore_ascii_case("bytes") {
+        return Err(VhError::Validation(format!(
+            "Unsupported Content-Range unit '{unit}'"
+        )));
+    }
+
+    let (range_part, total_part) = rest.trim().split_once('/').ok_or_else(|| {
+        VhError::Validation(format!("Malformed Content-Range header '{raw}'"))
+    })?;
+    let (start_str, end_str) = range_part.trim().split_once('-').ok_or_else(|| {
+        VhError::Validation(format!("Malformed Content-Range span '{range_part}'"))
+    })?;
+
+    let start = start_str.trim().parse::<u64>().map_err(|_| {
+        VhError::Validation(format!("Invalid Content-Range start in '{raw}'"))
+    })?;
+    let end = end_str.trim().parse::<u64>().map_err(|_| {
+        VhError::Validation(format!("Invalid Content-Range end in '{raw}'"))
+    })?;
+
+    if start != expected_start {
+        return Err(VhError::Validation(format!(
+            "Content-Range start {start} does not match expected resume offset {expected_start}"
+        )));
+    }
+    if end < start {
+        return Err(VhError::Validation(format!(
+            "Content-Range end {end} precedes start {start}"
+        )));
+    }
+
+    let total_trimmed = total_part.trim();
+    if total_trimmed == "*" {
+        return Ok(None);
+    }
+    let total = total_trimmed.parse::<u64>().map_err(|_| {
+        VhError::Validation(format!("Invalid Content-Range total in '{raw}'"))
+    })?;
+    if end >= total {
+        return Err(VhError::Validation(format!(
+            "Content-Range end {end} is out of bounds for total {total}"
+        )));
+    }
+
+    Ok(Some(total))
+}
+
 /// 1-click async GGUF model downloader from Hugging Face (`huggingface.co/handy-computer/*-gguf`)
 /// with HTTP `Range` resume on `.part` files, streaming progress callback, GGUF header validation,
 /// and SHA-256 verification.
@@ -811,7 +903,7 @@ where
     let final_path = app_models_dir.join(&entry.filename);
     let part_path = app_models_dir.join(format!("{}.part", entry.filename));
 
-    let existing_part_len = tokio::fs::metadata(&part_path)
+    let mut existing_part_len = tokio::fs::metadata(&part_path)
         .await
         .map(|m| m.len())
         .unwrap_or(0);
@@ -827,6 +919,39 @@ where
         .await
         .map_err(|e| VhError::Provider(format!("Model download request failed for '{url}': {e}")))?;
 
+    if resp.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && existing_part_len > 0 {
+        // Stale or oversized `.part` file: discard and restart cleanly from byte 0.
+        let _ = tokio::fs::remove_file(&part_path).await;
+        existing_part_len = 0;
+        resp = client.get(&url).send().await.map_err(|e| {
+            VhError::Provider(format!("Model download request failed for '{url}': {e}"))
+        })?;
+    }
+
+    let mut is_partial = false;
+    let mut content_range_total: Option<u64> = None;
+    if resp.status() == reqwest::StatusCode::PARTIAL_CONTENT && existing_part_len > 0 {
+        let cr_header = resp
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok());
+        match validate_content_range_for_resume(cr_header, existing_part_len) {
+            Ok(total_opt) => {
+                is_partial = true;
+                content_range_total = total_opt;
+            }
+            Err(_) => {
+                // Mismatched or missing Content-Range on 206: restart from byte 0 to avoid corrupting `.part`.
+                drop(resp);
+                let _ = tokio::fs::remove_file(&part_path).await;
+                existing_part_len = 0;
+                resp = client.get(&url).send().await.map_err(|e| {
+                    VhError::Provider(format!("Model download request failed for '{url}': {e}"))
+                })?;
+            }
+        }
+    }
+
     let status = resp.status();
     if !status.is_success() {
         return Err(VhError::Provider(format!(
@@ -835,11 +960,9 @@ where
         )));
     }
 
-    let is_partial = status.as_u16() == 206 && existing_part_len > 0;
     let start_offset = if is_partial { existing_part_len } else { 0 };
-    let total_bytes = resp
-        .content_length()
-        .map(|rem| start_offset.saturating_add(rem));
+    let total_bytes = content_range_total
+        .or_else(|| resp.content_length().map(|rem| start_offset.saturating_add(rem)));
 
     let std_file = if is_partial {
         OpenOptions::new().create(true).append(true).open(&part_path)?
@@ -862,6 +985,7 @@ where
             .map(|t| ((downloaded.saturating_mul(100)) / t).min(100) as u8)
             .unwrap_or(0),
     });
+    let mut last_emit = Instant::now();
 
     while let Some(chunk) = resp
         .chunk()
@@ -870,16 +994,19 @@ where
     {
         async_file.write_all(&chunk).await?;
         downloaded = downloaded.saturating_add(chunk.len() as u64);
-        let pct = total_bytes
-            .filter(|&t| t > 0)
-            .map(|t| ((downloaded.saturating_mul(100)) / t).min(100) as u8)
-            .unwrap_or(50);
-        on_progress(ModelDownloadProgress {
-            model_id: entry.id.clone(),
-            downloaded_bytes: downloaded,
-            total_bytes,
-            percent: pct,
-        });
+        if last_emit.elapsed() >= DOWNLOAD_PROGRESS_THROTTLE {
+            let pct = total_bytes
+                .filter(|&t| t > 0)
+                .map(|t| ((downloaded.saturating_mul(100)) / t).min(100) as u8)
+                .unwrap_or(50);
+            on_progress(ModelDownloadProgress {
+                model_id: entry.id.clone(),
+                downloaded_bytes: downloaded,
+                total_bytes,
+                percent: pct,
+            });
+            last_emit = Instant::now();
+        }
     }
     async_file.flush().await?;
     drop(async_file);
@@ -940,4 +1067,125 @@ where
         local_path: Some(final_path.to_string_lossy().into_owned()),
         gguf_version: Some(hdr.version),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+    use tokio::io::AsyncReadExt;
+    use tokio::net::TcpListener;
+
+    fn make_valid_gguf_payload(extra_bytes: usize) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(24 + extra_bytes);
+        bytes.extend_from_slice(GGUF_MAGIC);
+        bytes.extend_from_slice(&3_u32.to_le_bytes());
+        bytes.extend_from_slice(&1_u64.to_le_bytes());
+        bytes.extend_from_slice(&1_u64.to_le_bytes());
+        bytes.resize(24 + extra_bytes, 0xAB);
+        bytes
+    }
+
+    #[test]
+    fn validate_content_range_for_resume_accepts_exact_start_and_rejects_mismatches() {
+        assert_eq!(
+            validate_content_range_for_resume(Some("bytes 128-511/512"), 128).unwrap(),
+            Some(512)
+        );
+        assert_eq!(
+            validate_content_range_for_resume(Some("BYTES 128-511/*"), 128).unwrap(),
+            None
+        );
+        assert_eq!(
+            validate_content_range_for_resume(Some("bytes 511-511/512"), 511).unwrap(),
+            Some(512)
+        );
+
+        assert!(validate_content_range_for_resume(None, 128).is_err());
+        assert!(validate_content_range_for_resume(Some(""), 128).is_err());
+        assert!(validate_content_range_for_resume(Some("bytes 0-511/512"), 128).is_err());
+        assert!(validate_content_range_for_resume(Some("bytes 256-511/512"), 128).is_err());
+        assert!(validate_content_range_for_resume(Some("bytes 128-100/512"), 128).is_err());
+        assert!(validate_content_range_for_resume(Some("bytes 128-512/512"), 128).is_err());
+        assert!(validate_content_range_for_resume(Some("bytes */512"), 128).is_err());
+        assert!(validate_content_range_for_resume(Some("items 128-511/512"), 128).is_err());
+    }
+
+    #[tokio::test]
+    async fn download_speech_model_restarts_cleanly_on_mismatched_206_content_range() {
+        let tmp = TempDir::new().unwrap();
+        let models_dir = tmp.path().join("models");
+        fs::create_dir_all(&models_dir).unwrap();
+
+        let payload = make_valid_gguf_payload(256);
+        let expected_sha = compute_sha256_hex(&payload);
+
+        // Seed a stale `.part` file so the downloader sends a Range request first.
+        let part_path = models_dir.join("Nemotron-3-Diarization-Q8_0.gguf.part");
+        fs::write(&part_path, vec![0xFF_u8; 64]).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let payload_srv = payload.clone();
+
+        let server = tokio::spawn(async move {
+            for attempt in 0..2 {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut req = Vec::new();
+                let mut buf = [0_u8; 1024];
+                loop {
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    req.extend_from_slice(&buf[..n]);
+                    if req.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                if attempt == 0 {
+                    // Return a mismatched Content-Range start (0 instead of 64).
+                    let header = format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        payload_srv.len() - 1,
+                        payload_srv.len(),
+                        payload_srv.len()
+                    );
+                    let _ = sock.write_all(header.as_bytes()).await;
+                    let _ = sock.write_all(&payload_srv).await;
+                } else {
+                    let req_text = String::from_utf8_lossy(&req).to_ascii_lowercase();
+                    assert!(
+                        !req_text.contains("range:"),
+                        "Second request after Content-Range mismatch should not send Range"
+                    );
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        payload_srv.len()
+                    );
+                    let _ = sock.write_all(header.as_bytes()).await;
+                    let _ = sock.write_all(&payload_srv).await;
+                }
+                let _ = sock.shutdown().await;
+            }
+        });
+
+        let opts = ModelDownloadOptions {
+            base_url: format!("http://{addr}"),
+            expected_sha256: Some(expected_sha),
+        };
+        let mut events = Vec::new();
+        let res = download_speech_model("Nemotron-3-Diarization", &models_dir, &opts, |p| {
+            events.push(p);
+        })
+        .await
+        .expect("should recover from mismatched 206 by restarting from byte 0");
+
+        server.await.unwrap();
+        assert_eq!(res.availability, ModelAvailability::ReadyDownloaded);
+        assert_eq!(events.first().map(|p| p.downloaded_bytes), Some(0));
+        assert_eq!(events.last().map(|p| p.percent), Some(100));
+        let final_bytes = fs::read(models_dir.join("Nemotron-3-Diarization-Q8_0.gguf")).unwrap();
+        assert_eq!(final_bytes, payload);
+    }
 }

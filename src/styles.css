@@ -3502,6 +3502,14 @@ textarea {
   color: var(--ink-primary);
 }
 
+[data-theme="smoke-glass"] .vh-toast {
+  background: rgb(18 22 29 / 0.96);
+}
+
+[data-theme="white-glass"] .vh-toast {
+  background: rgb(250 251 253 / 0.96);
+}
+
 /* Settings Modal Sheet */
 .vh-modal-backdrop {
   position: fixed;
@@ -5247,5 +5255,514 @@ textarea {
   font-weight: 600;
   color: var(--ink-primary);
 }
+
+/* ============================================================================
+ * v1.7 — Calm Note Lens Bar, Hybrid Notes, In-Note Find, Pause/Resume,
+ * Smart Copy Menu, Progress Bars, Dock Update Badge & Self-Improving Skills
+ * ============================================================================ */
+
+/* Calm Underline Lens Bar (DESIGN.md §5 / §11) */
+.vh-note-lens-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.vh-note-lens-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 20px;
+}
+
+.vh-note-lens-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 8px 4px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 0.875rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 140ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.vh-note-lens-tab:hover {
+  color: var(--ink-primary);
+}
+
+.vh-note-lens-tab.is-active {
+  color: var(--ink-primary);
+  border-bottom-color: var(--accent-fill);
+  font-weight: 600;
+}
+
+.vh-lens-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--accent-fill);
+  flex-shrink: 0;
+}
+
+.vh-lens-count {
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+}
+
+/* Hybrid Notes Panel (Granola / Hyprnote style) */
+.vh-hybrid-notes-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.vh-hybrid-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.vh-hybrid-toolbar-left,
+.vh-hybrid-toolbar-right {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.vh-hybrid-scratchpad {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.vh-hybrid-scratchpad-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.vh-hybrid-textarea {
+  width: 100%;
+  min-height: 92px;
+  padding: 12px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface-1);
+  color: var(--ink-primary);
+  font-size: 0.9375rem;
+  line-height: 1.6;
+  resize: vertical;
+  transition: border-color 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.vh-hybrid-textarea::placeholder {
+  color: var(--ink-muted);
+  opacity: 1;
+}
+
+.vh-hybrid-textarea:focus {
+  outline: none;
+  border-color: var(--accent-text);
+}
+
+.vh-enhanced-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 20px;
+  border-radius: 16px;
+  border: 1px solid var(--line);
+  background: var(--surface-1);
+}
+
+.vh-enhanced-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.vh-enhanced-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.vh-enhanced-heading {
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: var(--ink-primary);
+  margin-top: 8px;
+}
+
+.vh-enhanced-heading:first-child {
+  margin-top: 0;
+}
+
+.vh-enhanced-line-user {
+  font-size: 0.9375rem;
+  line-height: 1.65;
+  color: var(--ink-primary);
+  font-weight: 500;
+}
+
+.vh-enhanced-line-ai {
+  font-size: 0.9375rem;
+  line-height: 1.65;
+  color: var(--ink-secondary);
+}
+
+.vh-enhanced-bullet {
+  padding-left: 16px;
+  position: relative;
+}
+
+.vh-enhanced-bullet::before {
+  content: "•";
+  position: absolute;
+  left: 4px;
+  color: var(--ink-muted);
+}
+
+.vh-hybrid-empty-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: 12px;
+  border: 1px dashed var(--line-strong);
+  background: var(--surface-1);
+  font-size: 0.875rem;
+  color: var(--ink-secondary);
+}
+
+/* In-Note Ctrl+F Transcript Find Pill */
+.vh-transcript-lens-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.vh-in-note-find {
+  position: sticky;
+  top: 8px;
+  z-index: 25;
+  align-self: flex-end;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-1);
+  box-shadow: var(--shadow-elevated);
+}
+
+.vh-in-note-find-input {
+  width: 180px;
+  min-width: 120px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-primary);
+  font-size: 0.8125rem;
+  padding: 2px 6px;
+}
+
+.vh-in-note-find-input:focus {
+  outline: none;
+}
+
+.vh-in-note-find-input::placeholder {
+  color: var(--ink-muted);
+  opacity: 1;
+}
+
+.vh-in-note-find-count {
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+  padding: 0 4px;
+  white-space: nowrap;
+}
+
+.vh-transcript-block.is-find-match {
+  background: var(--surface-2);
+  border-left-color: var(--line-strong);
+}
+
+.vh-transcript-block.is-find-active {
+  background: var(--accent-tint);
+  border-left-color: var(--accent-fill);
+}
+
+/* Smart Copy Popover */
+.vh-copy-menu-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.vh-copy-split-group {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-1);
+  overflow: hidden;
+}
+
+.vh-copy-split-group:hover {
+  border-color: var(--line-strong);
+}
+
+.vh-copy-split-main,
+.vh-copy-split-caret {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-primary);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  cursor: pointer;
+  min-height: 32px;
+  transition: background-color 120ms ease;
+}
+
+.vh-copy-split-main {
+  padding: 4px 10px 4px 12px;
+}
+
+.vh-copy-split-caret {
+  padding: 4px 8px;
+  border-left: 1px solid var(--line);
+  color: var(--ink-secondary);
+}
+
+.vh-copy-split-main:hover,
+.vh-copy-split-caret:hover {
+  background: var(--surface-2);
+  color: var(--ink-primary);
+}
+
+.vh-copy-menu-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  right: auto;
+  z-index: 90;
+  min-width: 220px;
+  padding: 6px;
+  border-radius: 16px;
+  background: var(--surface-1);
+  border: 1px solid var(--line-strong);
+  box-shadow: var(--shadow-elevated);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+[data-theme="smoke-glass"] .vh-copy-menu-popover {
+  background: rgb(18 22 29 / 0.94);
+}
+
+[data-theme="white-glass"] .vh-copy-menu-popover {
+  background: rgb(250 251 253 / 0.95);
+}
+
+/* Live Recording Pause / Resume Control */
+.vh-live-pause-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
+  color: var(--ink-primary);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.vh-live-pause-btn:hover {
+  border-color: var(--accent-text);
+  background: var(--accent-tint);
+}
+
+.vh-live-pause-btn.is-paused {
+  border-color: var(--accent-text);
+  background: var(--accent-tint);
+  color: var(--ink-primary);
+}
+
+.vh-live-dot.is-paused {
+  background: var(--warn-text);
+  animation: none;
+}
+
+/* Calm Dock Auto-Update Badge & Unified Download Progress */
+.vh-update-dock-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-text);
+  background: var(--accent-tint);
+  color: var(--ink-primary);
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.vh-update-dock-badge:hover {
+  background: var(--accent-fill);
+  color: var(--accent-on-fill);
+  border-color: var(--accent-fill);
+}
+
+.vh-progress-track,
+.vh-progress-bar[role="progressbar"] {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+
+.vh-progress-bar,
+.vh-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent-fill);
+  transition: width 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.vh-progress-bar[role="progressbar"] {
+  background: var(--surface-2);
+}
+
+.vh-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+}
+
+/* Self-Improving Skill Engine Cards, Draft Banner & Inline Feedback Pills */
+.vh-skill-draft-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--accent-text);
+  background: var(--accent-tint);
+  color: var(--ink-primary);
+  font-size: 0.8125rem;
+}
+
+.vh-skill-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+}
+
+.vh-skill-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.vh-skill-kind-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-1);
+  color: var(--ink-secondary);
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+
+.vh-skill-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
+  color: var(--ink-secondary);
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+
+.vh-skill-feedback-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 0.75rem;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.vh-skill-feedback-btn:hover {
+  background: var(--surface-1);
+  border-color: var(--line-strong);
+  color: var(--ink-primary);
+}
+
+.vh-skill-feedback-btn.is-active {
+  background: var(--accent-tint);
+  border-color: var(--accent-text);
+  color: var(--ink-primary);
+}
+
 
 

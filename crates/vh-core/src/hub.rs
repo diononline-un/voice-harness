@@ -172,6 +172,10 @@ pub struct ClientRecapDraft {
     pub body_md: String,
     pub excluded_private_notes: bool,
     pub included_commitments_count: usize,
+    #[serde(default)]
+    pub applied_skill_id: Option<String>,
+    #[serde(default)]
+    pub applied_skill_name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1102,21 +1106,98 @@ impl VhService {
             .filter(|n| !n.is_empty() && !n.to_lowercase().starts_with("speaker "))
             .collect();
 
+        let matched_recap_skill = {
+            let conn = self.lock_conn()?;
+            let project_id: Option<String> = conn
+                .query_row(
+                    "SELECT project_id FROM capture_projects WHERE capture_id = ?1 LIMIT 1",
+                    params![capture_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            crate::skills::match_client_recap_skill_in_conn(
+                &conn,
+                &detail.workspace_id,
+                capture_id,
+                &detail.title,
+                &attendees,
+                project_id.as_deref(),
+                now,
+            )?
+        };
+        let tpl = matched_recap_skill
+            .as_ref()
+            .map(|s| &s.recap_template);
+        let is_de = tpl
+            .map(|t| t.locale.trim().eq_ignore_ascii_case("de"))
+            .unwrap_or(false);
+
         let date_short = detail
             .recorded_at
             .get(0..10)
             .unwrap_or(detail.recorded_at.as_str());
-        let subject = format!("Recap: {} ({date_short})", detail.title);
+        let subject_prefix = tpl
+            .map(|t| t.subject_prefix.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(if is_de { "Zusammenfassung" } else { "Recap" });
+        let subject = format!("{subject_prefix}: {} ({date_short})", detail.title);
+
+        let normalize_heading = |raw: &str| -> String {
+            let t = raw.trim();
+            if t.starts_with('#') {
+                t.to_string()
+            } else {
+                format!("## {t}")
+            }
+        };
+        let summary_heading = tpl
+            .map(|t| t.summary_heading.trim())
+            .filter(|s| !s.is_empty())
+            .map(normalize_heading)
+            .unwrap_or_else(|| {
+                if is_de {
+                    "## Zusammenfassung".to_string()
+                } else {
+                    "## Summary".to_string()
+                }
+            });
+        let decisions_heading = tpl
+            .map(|t| t.decisions_heading.trim())
+            .filter(|s| !s.is_empty())
+            .map(normalize_heading);
+        let actions_heading = tpl
+            .map(|t| t.actions_heading.trim())
+            .filter(|s| !s.is_empty())
+            .map(normalize_heading)
+            .unwrap_or_else(|| {
+                if is_de {
+                    "## Nächste Schritte".to_string()
+                } else {
+                    "## Agreed Next Steps".to_string()
+                }
+            });
 
         let mut lines = Vec::new();
         lines.push(format!("# {}", detail.title));
-        lines.push(format!("Date: {date_short}"));
+        lines.push(format!(
+            "{}: {date_short}",
+            if is_de { "Datum" } else { "Date" }
+        ));
         if !attendees.is_empty() {
-            lines.push(format!("Participants: {}", attendees.join(", ")));
+            lines.push(format!(
+                "{}: {}",
+                if is_de { "Teilnehmende" } else { "Participants" },
+                attendees.join(", ")
+            ));
         }
         lines.push(String::new());
 
-        lines.push("## Summary".to_string());
+        if let Some(greeting) = tpl.map(|t| t.greeting.trim()).filter(|s| !s.is_empty()) {
+            lines.push(greeting.to_string());
+            lines.push(String::new());
+        }
+
+        lines.push(summary_heading);
         if let Some(polish) = detail.polish_outputs.first() {
             let body = if !polish.summary.trim().is_empty() {
                 polish.summary.trim()
@@ -1134,22 +1215,53 @@ impl VhService {
                 .collect::<Vec<_>>()
                 .join(" ");
             if snippet.is_empty() {
-                lines.push("Thank you for the conversation today.".to_string());
+                lines.push(if is_de {
+                    "Vielen Dank für das Gespräch heute.".to_string()
+                } else {
+                    "Thank you for the conversation today.".to_string()
+                });
             } else {
                 lines.push(snippet);
             }
         }
         lines.push(String::new());
 
-        lines.push("## Agreed Next Steps".to_string());
+        if let Some(dec_heading) = decisions_heading {
+            if let Some(polish) = detail.polish_outputs.first() {
+                let mut in_decisions = false;
+                let mut decision_lines = Vec::new();
+                for line in polish.content_md.lines() {
+                    let lt = line.trim();
+                    if lt.starts_with("## ") {
+                        let low = lt.to_lowercase();
+                        in_decisions = low.contains("decision") || low.contains("entscheidung");
+                        continue;
+                    }
+                    if in_decisions && !lt.is_empty() {
+                        decision_lines.push(lt.to_string());
+                    }
+                }
+                if !decision_lines.is_empty() {
+                    lines.push(dec_heading);
+                    lines.extend(decision_lines);
+                    lines.push(String::new());
+                }
+            }
+        }
+
+        lines.push(actions_heading);
         if commitments.is_empty() && detail.tasks.is_empty() {
-            lines.push("- No open follow-up items recorded.".to_string());
+            lines.push(if is_de {
+                "- Keine offenen Punkte vermerkt.".to_string()
+            } else {
+                "- No open follow-up items recorded.".to_string()
+            });
         } else if !commitments.is_empty() {
             for c in &commitments {
                 let owner = if !c.owner_name.is_empty() {
                     c.owner_name.clone()
                 } else if c.direction == "i_owe" {
-                    "Us".to_string()
+                    if is_de { "Wir".to_string() } else { "Us".to_string() }
                 } else {
                     "Team".to_string()
                 };
@@ -1157,7 +1269,13 @@ impl VhService {
                     .deadline_at
                     .as_deref()
                     .and_then(|d| d.get(0..10))
-                    .map(|d| format!(" (by {d})"))
+                    .map(|d| {
+                        if is_de {
+                            format!(" (bis {d})")
+                        } else {
+                            format!(" (by {d})")
+                        }
+                    })
                     .unwrap_or_default();
                 lines.push(format!("- [{owner}] {}{due}", c.text));
             }
@@ -1166,6 +1284,11 @@ impl VhService {
                 let owner = t.owner.as_deref().unwrap_or("Owner");
                 lines.push(format!("- [{owner}] {}", t.text));
             }
+        }
+
+        if let Some(signoff) = tpl.map(|t| t.signoff.trim()).filter(|s| !s.is_empty()) {
+            lines.push(String::new());
+            lines.push(signoff.to_string());
         }
 
         let included_count = if !commitments.is_empty() {
@@ -1180,6 +1303,8 @@ impl VhService {
             body_md: lines.join("\n"),
             excluded_private_notes: true,
             included_commitments_count: included_count,
+            applied_skill_id: matched_recap_skill.as_ref().map(|s| s.id.clone()),
+            applied_skill_name: matched_recap_skill.as_ref().map(|s| s.name.clone()),
         })
     }
 }

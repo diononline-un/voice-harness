@@ -1011,13 +1011,34 @@ impl Default for RecordingSessionStatus {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+fn default_paste_shortcut_style() -> String {
+    "ctrl_v".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CaptureWorkbenchPrefs {
     pub auto_meeting_monitor: bool,
     pub auto_start_on_rule_match: bool,
     pub copy_dictation_to_clipboard: bool,
     pub preferred_mic_device_id: Option<String>,
+    #[serde(default)]
+    pub auto_paste_dictation: bool,
+    #[serde(default = "default_paste_shortcut_style", alias = "pasteShortcutMode")]
+    pub paste_shortcut_style: String,
+}
+
+impl Default for CaptureWorkbenchPrefs {
+    fn default() -> Self {
+        Self {
+            auto_meeting_monitor: false,
+            auto_start_on_rule_match: false,
+            copy_dictation_to_clipboard: false,
+            preferred_mic_device_id: None,
+            auto_paste_dictation: false,
+            paste_shortcut_style: default_paste_shortcut_style(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1746,5 +1767,24 @@ impl VhService {
             params![updated_json],
         )?;
         Ok(prefs)
+    }
+}
+
+#[cfg(test)]
+mod prefs_tests {
+    use super::*;
+
+    #[test]
+    fn capture_workbench_prefs_deserializes_legacy_json_with_dictation_defaults() {
+        let legacy = r#"{"autoMeetingMonitor":true,"copyDictationToClipboard":true}"#;
+        let parsed: CaptureWorkbenchPrefs = serde_json::from_str(legacy).unwrap();
+        assert!(parsed.auto_meeting_monitor);
+        assert!(parsed.copy_dictation_to_clipboard);
+        assert!(!parsed.auto_paste_dictation);
+        assert_eq!(parsed.paste_shortcut_style, "ctrl_v");
+
+        let defaults = CaptureWorkbenchPrefs::default();
+        assert!(!defaults.auto_paste_dictation);
+        assert_eq!(defaults.paste_shortcut_style, "ctrl_v");
     }
 }

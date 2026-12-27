@@ -98,23 +98,41 @@ import {
   type PersonHubSummary,
   type PreCallBrief,
   type AppUpdateInfo,
+  type AppliedSkillSummary,
+  type ApplyUpdateOutcome,
   type CalendarDeadlinePushResult,
+  type DictationPasteResult,
   type DownloadedUpdateBundle,
   type GitHubCachedItem,
   type GitHubContextSnapshot,
+  type HarnessSkill,
+  type HarnessSkillsSnapshot,
   type LinkedGitHubRepo,
   type LiveContextCard,
+  type LocalLlmDownloadProgress,
+  type MatchedSkill,
   type PrivateNoteRecord,
   type ProjectHubSummary,
   type PseudonymizeResult,
   type RitualAndReviewConfig,
   type RitualEntryRecord,
   type SetupProfileMode,
+  type SkillCompactionReport,
+  type SkillGlossaryApplyReport,
+  type SkillGlossaryRule,
+  type SkillKind,
+  type SkillMiningReport,
+  type SkillRecapTemplate,
+  type SkillStatus,
+  type SkillsPrefs,
   type SubmitRitualResult,
+  type UpdateDownloadProgress,
   type UpsertCommitmentInput,
+  type UpsertHarnessSkillInput,
   type UpsertPersonInput,
   type UpsertProjectInput,
   type VoiceyCompanionPrefs,
+  type WaylandKeybindSnippets,
   type WeeklyReviewSnapshot,
   type WordAnchor,
   type WorkbenchBootstrap,
@@ -384,14 +402,26 @@ export interface VhIpcClient {
     workspaceId: string,
     profile: SetupProfileMode
   ): Promise<LocalLlmStatusSnapshot>;
-  installLocalLlmRuntime(): Promise<LocalLlmStatusSnapshot>;
-  downloadLocalLlmModel(modelId: string): Promise<LocalLlmStatusSnapshot>;
+  installLocalLlmRuntime(
+    onProgress?: (progress: LocalLlmDownloadProgress) => void
+  ): Promise<LocalLlmStatusSnapshot>;
+  downloadLocalLlmModel(
+    modelId: string,
+    onProgress?: (progress: LocalLlmDownloadProgress) => void
+  ): Promise<LocalLlmStatusSnapshot>;
   pseudonymizeCaptureForHandoff(
     captureId: string,
     knownNames?: string[]
   ): Promise<PseudonymizeResult>;
   checkForAppUpdate(): Promise<AppUpdateInfo>;
-  downloadAppUpdateAsset(info: AppUpdateInfo): Promise<DownloadedUpdateBundle>;
+  downloadAppUpdateAsset(
+    info: AppUpdateInfo,
+    onProgress?: (progress: UpdateDownloadProgress) => void
+  ): Promise<DownloadedUpdateBundle>;
+  applyAndRelaunchAppUpdate(
+    info: AppUpdateInfo,
+    onProgress?: (progress: UpdateDownloadProgress) => void
+  ): Promise<ApplyUpdateOutcome>;
   getRitualReviewConfig(): Promise<RitualAndReviewConfig>;
   updateRitualReviewConfig(
     config: RitualAndReviewConfig
@@ -438,6 +468,47 @@ export interface VhIpcClient {
   updateVoiceyPrefs(
     prefs: VoiceyCompanionPrefs
   ): Promise<VoiceyCompanionPrefs>;
+  updateCaptureMeetingNotes(
+    captureId: string,
+    contentMd: string
+  ): Promise<CaptureDetail>;
+  snapshotPreMeetingNotes(captureId: string): Promise<void>;
+  pasteDictatedText(
+    text: string,
+    style?: string
+  ): Promise<DictationPasteResult>;
+  getWaylandDictateKeybindSnippets(): Promise<WaylandKeybindSnippets>;
+  listHarnessSkills(
+    workspaceId: string,
+    statusFilter?: string | null
+  ): Promise<HarnessSkillsSnapshot>;
+  updateSkillsPrefs(prefs: SkillsPrefs): Promise<SkillsPrefs>;
+  upsertHarnessSkill(input: UpsertHarnessSkillInput): Promise<HarnessSkill>;
+  setHarnessSkillStatus(
+    skillId: string,
+    status: SkillStatus,
+    pinned?: boolean | null
+  ): Promise<HarnessSkill>;
+  deleteHarnessSkill(skillId: string): Promise<void>;
+  rollbackHarnessSkill(skillId: string): Promise<HarnessSkill>;
+  mineHarnessSkills(workspaceId: string): Promise<SkillMiningReport>;
+  compactHarnessSkills(workspaceId: string): Promise<SkillCompactionReport>;
+  recordSkillFeedback(
+    skillId: string,
+    captureId: string,
+    stage: string,
+    feedback: number
+  ): Promise<HarnessSkill>;
+  applySkillGlossaryToCapture(
+    captureId: string
+  ): Promise<SkillGlossaryApplyReport>;
+  testMatchSkillsForCapture(captureId: string): Promise<MatchedSkill[]>;
+  exportSkillMarkdown(skillId: string): Promise<string>;
+  importSkillMarkdown(
+    workspaceId: string,
+    rawMd: string
+  ): Promise<HarnessSkill>;
+  refineHarnessSkillLlm(skillId: string): Promise<HarnessSkill>;
 }
 
 function isTauriRuntime(): boolean {
@@ -934,18 +1005,86 @@ function createTauriIpcClient(): VhIpcClient {
         workspaceId,
         profile,
       }),
-    installLocalLlmRuntime: () =>
-      call<LocalLlmStatusSnapshot>("install_local_llm_runtime"),
-    downloadLocalLlmModel: (modelId) =>
-      call<LocalLlmStatusSnapshot>("download_local_llm_model", { modelId }),
+    installLocalLlmRuntime: async (onProgress) => {
+      let unlisten: (() => void) | null = null;
+      if (onProgress) {
+        const { listen } = await import("@tauri-apps/api/event");
+        unlisten = await listen<LocalLlmDownloadProgress>(
+          "vh://local-llm-download-progress",
+          (ev) => {
+            onProgress(ev.payload);
+          }
+        );
+      }
+      try {
+        return await call<LocalLlmStatusSnapshot>("install_local_llm_runtime");
+      } finally {
+        if (unlisten) unlisten();
+      }
+    },
+    downloadLocalLlmModel: async (modelId, onProgress) => {
+      let unlisten: (() => void) | null = null;
+      if (onProgress) {
+        const { listen } = await import("@tauri-apps/api/event");
+        unlisten = await listen<LocalLlmDownloadProgress>(
+          "vh://local-llm-download-progress",
+          (ev) => {
+            onProgress(ev.payload);
+          }
+        );
+      }
+      try {
+        return await call<LocalLlmStatusSnapshot>("download_local_llm_model", {
+          modelId,
+        });
+      } finally {
+        if (unlisten) unlisten();
+      }
+    },
     pseudonymizeCaptureForHandoff: (captureId, knownNames) =>
       call<PseudonymizeResult>("pseudonymize_capture_for_handoff", {
         captureId,
         knownNames: knownNames ?? null,
       }),
     checkForAppUpdate: () => call<AppUpdateInfo>("check_for_app_update"),
-    downloadAppUpdateAsset: (info) =>
-      call<DownloadedUpdateBundle>("download_app_update_asset", { info }),
+    downloadAppUpdateAsset: async (info, onProgress) => {
+      let unlisten: (() => void) | null = null;
+      if (onProgress) {
+        const { listen } = await import("@tauri-apps/api/event");
+        unlisten = await listen<UpdateDownloadProgress>(
+          "vh://update-download-progress",
+          (ev) => {
+            onProgress(ev.payload);
+          }
+        );
+      }
+      try {
+        return await call<DownloadedUpdateBundle>("download_app_update_asset", {
+          info,
+        });
+      } finally {
+        if (unlisten) unlisten();
+      }
+    },
+    applyAndRelaunchAppUpdate: async (info, onProgress) => {
+      let unlisten: (() => void) | null = null;
+      if (onProgress) {
+        const { listen } = await import("@tauri-apps/api/event");
+        unlisten = await listen<UpdateDownloadProgress>(
+          "vh://update-download-progress",
+          (ev) => {
+            onProgress(ev.payload);
+          }
+        );
+      }
+      try {
+        return await call<ApplyUpdateOutcome>("apply_and_relaunch_app_update", {
+          info,
+        });
+      } finally {
+        if (unlisten) unlisten();
+      }
+    },
     getRitualReviewConfig: () =>
       call<RitualAndReviewConfig>("get_ritual_review_config"),
     updateRitualReviewConfig: (config) =>
@@ -1004,6 +1143,62 @@ function createTauriIpcClient(): VhIpcClient {
     getVoiceyPrefs: () => call<VoiceyCompanionPrefs>("get_voicey_prefs"),
     updateVoiceyPrefs: (prefs) =>
       call<VoiceyCompanionPrefs>("update_voicey_prefs", { prefs }),
+    updateCaptureMeetingNotes: (captureId, contentMd) =>
+      call<CaptureDetail>("update_capture_meeting_notes", {
+        captureId,
+        contentMd,
+      }),
+    snapshotPreMeetingNotes: (captureId) =>
+      call<void>("snapshot_pre_meeting_notes", { captureId }),
+    pasteDictatedText: (text, style) =>
+      call<DictationPasteResult>("paste_dictated_text", {
+        text,
+        style: style ?? null,
+      }),
+    getWaylandDictateKeybindSnippets: () =>
+      call<WaylandKeybindSnippets>("get_wayland_dictate_keybind_snippets"),
+    listHarnessSkills: (workspaceId, statusFilter) =>
+      call<HarnessSkillsSnapshot>("list_harness_skills", {
+        workspaceId,
+        statusFilter: statusFilter ?? null,
+      }),
+    updateSkillsPrefs: (prefs) =>
+      call<SkillsPrefs>("update_skills_prefs", { prefs }),
+    upsertHarnessSkill: (input) =>
+      call<HarnessSkill>("upsert_harness_skill", { input }),
+    setHarnessSkillStatus: (skillId, status, pinned) =>
+      call<HarnessSkill>("set_harness_skill_status", {
+        skillId,
+        status,
+        pinned: pinned ?? null,
+      }),
+    deleteHarnessSkill: (skillId) =>
+      call<void>("delete_harness_skill", { skillId }),
+    rollbackHarnessSkill: (skillId) =>
+      call<HarnessSkill>("rollback_harness_skill", { skillId }),
+    mineHarnessSkills: (workspaceId) =>
+      call<SkillMiningReport>("mine_harness_skills", { workspaceId }),
+    compactHarnessSkills: (workspaceId) =>
+      call<SkillCompactionReport>("compact_harness_skills", { workspaceId }),
+    recordSkillFeedback: (skillId, captureId, stage, feedback) =>
+      call<HarnessSkill>("record_skill_feedback", {
+        skillId,
+        captureId,
+        stage,
+        feedback,
+      }),
+    applySkillGlossaryToCapture: (captureId) =>
+      call<SkillGlossaryApplyReport>("apply_skill_glossary_to_capture", {
+        captureId,
+      }),
+    testMatchSkillsForCapture: (captureId) =>
+      call<MatchedSkill[]>("test_match_skills_for_capture", { captureId }),
+    exportSkillMarkdown: (skillId) =>
+      call<string>("export_skill_markdown", { skillId }),
+    importSkillMarkdown: (workspaceId, rawMd) =>
+      call<HarnessSkill>("import_skill_markdown", { workspaceId, rawMd }),
+    refineHarnessSkillLlm: (skillId) =>
+      call<HarnessSkill>("refine_harness_skill_llm", { skillId }),
   };
 }
 
@@ -1780,6 +1975,14 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
     niriWindowRuleSnippet:
       'window-rule {\n    match app-id=r#"voice-harness"# title=r#"Voicey"#\n    open-floating true\n}',
   };
+  let mockSkillsPrefs: SkillsPrefs = {
+    autoDraftEnabled: true,
+    autoApplyTranscriptGlossary: true,
+    staleAfterDays: 45,
+    syncMarkdownFiles: true,
+  };
+  let mockSkills: HarnessSkill[] = [];
+  const mockSkillRollbacks = new Map<string, HarnessSkill>();
   const blockEditBursts = new Map<
     string,
     {
@@ -2931,6 +3134,115 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
         ],
       ],
     ]);
+
+    mockSkillsPrefs = {
+      autoDraftEnabled: true,
+      autoApplyTranscriptGlossary: true,
+      staleAfterDays: 45,
+      syncMarkdownFiles: true,
+    };
+    mockSkillRollbacks.clear();
+    mockSkills = [
+      {
+        id: "skill-seed-vh-glossary",
+        workspaceId: "ws-engineering",
+        slug: "voice-harness-pipewire-glossary",
+        name: "Voice Harness & PipeWire Glossary",
+        description:
+          "Normalizes Voice Harness, Ryoku, PipeWire, and Wayland terminology across transcripts and polish runs.",
+        skillKind: "glossary_pack",
+        status: "active",
+        pinned: true,
+        origin: "user",
+        projectId: null,
+        areaFilter: null,
+        triggerKeywords: [
+          "pipewire",
+          "ryoku",
+          "wayland",
+          "webkitgtk",
+          "voice harness",
+        ],
+        triggerPeople: ["Lea Weber", "Marc Koenig"],
+        triggerTitleGlobs: ["*PipeWire*", "*Audio*"],
+        glossaryRules: [
+          { wrong: "pipe wire", canonical: "PipeWire" },
+          { wrong: "ryoko", canonical: "Ryoku" },
+          { wrong: "voice-harnesses", canonical: "Voice Harness" },
+          { wrong: "way land", canonical: "Wayland" },
+        ],
+        polishInstructions:
+          "Preserve exact Linux audio and desktop product names (Voice Harness, Ryoku, PipeWire, Wayland, WebKitGTK) and highlight architectural trade-offs.",
+        summaryTemplateMd:
+          "## Architecture Decisions\n## Audio & Wayland Risks\n## Next Steps",
+        recapTemplate: {
+          subjectPrefix: "",
+          greeting: "",
+          summaryHeading: "",
+          decisionsHeading: "",
+          actionsHeading: "",
+          signoff: "",
+          locale: "",
+        },
+        preferredProfileId: "prof-meeting-distill",
+        evidenceCaptureIds: ["cap-pipewire-sync"],
+        confidence: 0.94,
+        usageCount: 4,
+        thumbsUp: 3,
+        thumbsDown: 0,
+        postEditCount: 0,
+        lastAppliedAt: "2026-12-15T15:30:00Z",
+        markdownPath:
+          "~/.local/share/voice-harness/skills/ws-engineering/voice-harness-pipewire-glossary.md",
+        hasRollback: false,
+        createdAt: "2026-12-10T09:00:00Z",
+        updatedAt: "2026-12-15T15:30:00Z",
+      },
+      {
+        id: "skill-seed-client-recap",
+        workspaceId: "ws-engineering",
+        slug: "client-sync-follow-up-recap",
+        name: "Client Sync Follow-Up Recap",
+        description:
+          "Drafted from recurring Meetings/Work architecture syncs: produces a concise executive recap with confirmed decisions and owner-tagged next steps.",
+        skillKind: "client_recap",
+        status: "draft",
+        pinned: false,
+        origin: "mined_local",
+        projectId: null,
+        areaFilter: "Meetings",
+        triggerKeywords: ["sync", "recap", "decision", "milestone", "client"],
+        triggerPeople: ["Lea Weber"],
+        triggerTitleGlobs: ["*Sync*", "*Review*"],
+        glossaryRules: [],
+        polishInstructions:
+          "Lead with a 2-sentence executive summary, then bullet confirmed decisions and owner-tagged action items with concrete target dates.",
+        summaryTemplateMd:
+          "## Executive Summary\n## Confirmed Decisions\n## Action Items",
+        recapTemplate: {
+          subjectPrefix: "Follow-up: ",
+          greeting: "Hi everyone,",
+          summaryHeading: "Key Takeaways",
+          decisionsHeading: "Confirmed Decisions",
+          actionsHeading: "Next Steps",
+          signoff: "Best regards,\nDion",
+          locale: "en",
+        },
+        preferredProfileId: "prof-meeting-distill",
+        evidenceCaptureIds: ["cap-pipewire-sync"],
+        confidence: 0.82,
+        usageCount: 0,
+        thumbsUp: 0,
+        thumbsDown: 0,
+        postEditCount: 0,
+        lastAppliedAt: null,
+        markdownPath:
+          "~/.local/share/voice-harness/skills/ws-engineering/client-sync-follow-up-recap.md",
+        hasRollback: false,
+        createdAt: "2026-12-15T15:45:00Z",
+        updatedAt: "2026-12-15T15:45:00Z",
+      },
+    ];
 
     recomputeWorkspaceCounts();
   }
@@ -4414,6 +4726,8 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
         (v) => v.workspaceId === found.workspaceId && v.status === "active"
       );
       const assembledCtx = assembleWorkspaceContextInMemory(found.workspaceId);
+      const matchedActiveSkills = matchSkillsForCaptureInMemory(found).slice(0, 2);
+      const meetingNotesTrimmed = (found.meetingNotesMd ?? "").trim();
       const noteLines = found.blocks
         .filter((b) => b.editorNote && b.editorNote.trim().length > 0)
         .map(
@@ -4431,9 +4745,24 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
             .join("\n")}`
         );
       }
+      if (matchedActiveSkills.length > 0) {
+        promptSections.push(
+          `ACTIVE HARNESS SKILLS:\n${matchedActiveSkills
+            .map(
+              (m) =>
+                `- ${m.skill.name} (${m.skill.skillKind}): ${m.skill.polishInstructions || m.skill.description}`
+            )
+            .join("\n")}`
+        );
+      }
       if (assembledCtx.assembledText.trim()) {
         promptSections.push(
           `LINKED WORKSPACE CONTEXT:\n${assembledCtx.assembledText}`
+        );
+      }
+      if (meetingNotesTrimmed) {
+        promptSections.push(
+          `PRE-MEETING & LIVE USER NOTES (HIGH PRIORITY INTENT):\n${meetingNotesTrimmed}`
         );
       }
       promptSections.push(
@@ -4475,6 +4804,15 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
         const bullets: string[] = [
           `- Evaluated ${found.blocks.length} source time blocks in ${found.title}.`,
         ];
+        if (meetingNotesTrimmed) {
+          const meetingNoteLines = meetingNotesTrimmed
+            .split(/\r?\n/)
+            .map((l) => l.replace(/^[-*•]\s*/, "").trim())
+            .filter(Boolean);
+          for (const line of meetingNoteLines) {
+            bullets.push(`- Woven Meeting Note: ${line}`);
+          }
+        }
         for (const blk of found.blocks) {
           if (blk.editorNote && blk.editorNote.trim()) {
             const cleanNote = blk.editorNote.trim();
@@ -4491,12 +4829,45 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
             }
           }
         }
+        for (const m of matchedActiveSkills) {
+          bullets.push(`- Applied Active Skill: ${m.skill.name}`);
+        }
         bullets.push(
           `- Stored as sibling tab ${profile.name} · v${nextVersion} alongside Transcript.`
         );
         summary = `Non-destructive ${profile.name} (v${nextVersion}) synthesized from ${found.blocks.length} time-aligned ${found.captureKind} blocks. The spoken Transcript remains untouched.`;
         contentMd = bullets.join("\n");
-        tokensUsed = 520 + noteLines.length * 90;
+        tokensUsed =
+          520 +
+          noteLines.length * 90 +
+          (meetingNotesTrimmed ? 80 : 0) +
+          matchedActiveSkills.length * 40;
+      }
+
+      if (matchedActiveSkills.length > 0) {
+        const nowIso = new Date().toISOString();
+        const existingApplied: AppliedSkillSummary[] = [
+          ...(found.appliedSkills ?? []),
+        ];
+        for (const m of matchedActiveSkills) {
+          const liveSkill = mockSkills.find((s) => s.id === m.skill.id);
+          if (liveSkill) {
+            liveSkill.usageCount += 1;
+            liveSkill.lastAppliedAt = nowIso;
+          }
+          const already = existingApplied.find(
+            (a) => a.skillId === m.skill.id && a.stage === "polish"
+          );
+          if (!already) {
+            existingApplied.push({
+              skillId: m.skill.id,
+              skillName: m.skill.name,
+              stage: "polish",
+              feedback: null,
+            });
+          }
+        }
+        found.appliedSkills = existingApplied;
       }
 
       const out: PolishOutputSummary = {
@@ -5959,7 +6330,25 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
         models: structuredClone(mockLocalLlmCatalog),
       };
     },
-    installLocalLlmRuntime: async () => {
+    installLocalLlmRuntime: async (onProgress) => {
+      if (onProgress) {
+        const totalBytes = 42_000_000;
+        for (const step of [
+          { percent: 0, phase: "starting", bytesPerSec: 0 },
+          { percent: 50, phase: "downloading", bytesPerSec: 11_500_000 },
+          { percent: 100, phase: "extracting", bytesPerSec: 14_000_000 },
+        ]) {
+          onProgress({
+            targetId: "llama-server",
+            label: "llama.cpp Local AI Runtime",
+            bytesDownloaded: Math.round((totalBytes * step.percent) / 100),
+            totalBytes,
+            percent: step.percent,
+            bytesPerSec: step.bytesPerSec,
+            phase: step.phase,
+          });
+        }
+      }
       mockSidecarInstalled = true;
       return {
         config: structuredClone(mockLocalLlmConfig),
@@ -5972,7 +6361,26 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
         models: structuredClone(mockLocalLlmCatalog),
       };
     },
-    downloadLocalLlmModel: async (modelId) => {
+    downloadLocalLlmModel: async (modelId, onProgress) => {
+      const targetModel = mockLocalLlmCatalog.find((m) => m.id === modelId);
+      if (onProgress) {
+        const totalBytes = Math.round((targetModel?.sizeMib ?? 4_096) * 1024 * 1024);
+        for (const step of [
+          { percent: 0, phase: "starting", bytesPerSec: 0 },
+          { percent: 50, phase: "downloading", bytesPerSec: 28_000_000 },
+          { percent: 100, phase: "complete", bytesPerSec: 32_000_000 },
+        ]) {
+          onProgress({
+            targetId: modelId,
+            label: targetModel?.displayName ?? modelId,
+            bytesDownloaded: Math.round((totalBytes * step.percent) / 100),
+            totalBytes,
+            percent: step.percent,
+            bytesPerSec: step.bytesPerSec,
+            phase: step.phase,
+          });
+        }
+      }
       mockLocalLlmCatalog = mockLocalLlmCatalog.map((m) =>
         m.id === modelId
           ? {
@@ -6035,32 +6443,86 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       return { sanitizedText: text, replacements };
     },
     checkForAppUpdate: async () => ({
-      currentVersion: "1.6.1",
-      latestVersion: "1.6.1",
+      currentVersion: "1.7.0",
+      latestVersion: "1.7.0",
       updateAvailable: false,
-      releaseName: "Voice Harness v1.6.1",
-      releaseUrl: "https://github.com/diononline-un/voice-harness/releases/tag/v1.6.1",
+      releaseName: "Voice Harness v1.7.0",
+      releaseUrl: "https://github.com/diononline-un/voice-harness/releases/tag/v1.7.0",
       releaseNotes:
-        "Zero-setup local AI engine installer, 3 setup modes, Mon/Fri Personal Review, Morning/Evening Rituals, GitHub Context & Voicey Companion.",
+        "Hybrid Meeting Notes, live update & local LLM progress with one-click AppImage relaunch, Wayland clipboard-preserving dictation paste, and Local Self-Improving Skill Engine.",
       publishedAt: new Date().toISOString(),
       installChannel: "app_image",
-      assetName: "VoiceHarness_1.6.1_amd64.AppImage",
+      assetName: "VoiceHarness_1.7.0_amd64.AppImage",
       assetDownloadUrl:
-        "https://github.com/diononline-un/voice-harness/releases/download/v1.6.1/VoiceHarness_1.6.1_amd64.AppImage",
+        "https://github.com/diononline-un/voice-harness/releases/download/v1.7.0/VoiceHarness_1.7.0_amd64.AppImage",
       assetSizeBytes: 58_400_000,
       linuxUpdateCommand:
-        "chmod +x ~/.config/voice-harness/updates/VoiceHarness_1.6.1_amd64.AppImage && ~/.config/voice-harness/updates/VoiceHarness_1.6.1_amd64.AppImage",
+        "chmod +x ~/.config/voice-harness/updates/VoiceHarness_1.7.0_amd64.AppImage && ~/.config/voice-harness/updates/VoiceHarness_1.7.0_amd64.AppImage",
       checkedAt: new Date().toISOString(),
     }),
-    downloadAppUpdateAsset: async (info) => ({
-      version: info.latestVersion,
-      filePath: `~/.config/voice-harness/updates/${info.assetName ?? "VoiceHarness.AppImage"}`,
-      bytesDownloaded: info.assetSizeBytes ?? 58_400_000,
-      installChannel: info.installChannel,
-      nextStepMessage:
-        "Downloaded update bundle and marked executable. Restart Voice Harness to launch the new build.",
-      appliedInPlace: info.installChannel === "app_image",
-    }),
+    downloadAppUpdateAsset: async (info, onProgress) => {
+      const totalBytes = info.assetSizeBytes ?? 58_400_000;
+      if (onProgress) {
+        for (const step of [
+          { percent: 0, phase: "starting", bytesPerSec: 0 },
+          { percent: 50, phase: "downloading", bytesPerSec: 12_400_000 },
+          { percent: 100, phase: "verifying", bytesPerSec: 14_200_000 },
+        ]) {
+          onProgress({
+            version: info.latestVersion,
+            bytesDownloaded: Math.round((totalBytes * step.percent) / 100),
+            totalBytes,
+            percent: step.percent,
+            bytesPerSec: step.bytesPerSec,
+            phase: step.phase,
+          });
+        }
+      }
+      return {
+        version: info.latestVersion,
+        filePath: `~/.config/voice-harness/updates/${info.assetName ?? "VoiceHarness.AppImage"}`,
+        bytesDownloaded: totalBytes,
+        installChannel: info.installChannel,
+        nextStepMessage:
+          "Downloaded update bundle and marked executable. Restart Voice Harness to launch the new build.",
+        appliedInPlace: info.installChannel === "app_image",
+      };
+    },
+    applyAndRelaunchAppUpdate: async (info, onProgress) => {
+      const totalBytes = info.assetSizeBytes ?? 58_400_000;
+      if (onProgress) {
+        for (const step of [
+          { percent: 0, phase: "starting", bytesPerSec: 0 },
+          { percent: 50, phase: "downloading", bytesPerSec: 12_400_000 },
+          { percent: 100, phase: "relaunching", bytesPerSec: 14_200_000 },
+        ]) {
+          onProgress({
+            version: info.latestVersion,
+            bytesDownloaded: Math.round((totalBytes * step.percent) / 100),
+            totalBytes,
+            percent: step.percent,
+            bytesPerSec: step.bytesPerSec,
+            phase: step.phase,
+          });
+        }
+      }
+      const fileName =
+        info.assetName ?? `VoiceHarness_${info.latestVersion}_amd64.AppImage`;
+      const filePath = `~/.config/voice-harness/updates/${fileName}`;
+      const isAppImage = info.installChannel === "app_image";
+      return {
+        version: info.latestVersion,
+        installChannel: info.installChannel,
+        filePath,
+        appliedInPlace: isAppImage,
+        willRelaunch: isAppImage,
+        relaunchBinary: isAppImage ? filePath : null,
+        message: isAppImage
+          ? `Applied v${info.latestVersion} in place and relaunching Voice Harness.`
+          : `Downloaded v${info.latestVersion} to ${filePath}. Run the system package command to complete the upgrade.`,
+        fallbackCommand: isAppImage ? null : info.linuxUpdateCommand,
+      };
+    },
     getRitualReviewConfig: async () => structuredClone(mockRitualReviewConfig),
     updateRitualReviewConfig: async (config) => {
       mockRitualReviewConfig = structuredClone(config);
@@ -6435,7 +6897,926 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       mockVoiceyPrefs = structuredClone(prefs);
       return structuredClone(mockVoiceyPrefs);
     },
+    updateCaptureMeetingNotes: async (captureId, contentMd) => {
+      const cap = captures.find((c) => c.id === captureId);
+      if (!cap) throw new Error(`Capture '${captureId}' not found`);
+      cap.meetingNotesMd = contentMd;
+      return structuredClone(cap);
+    },
+    snapshotPreMeetingNotes: async (captureId) => {
+      const cap = captures.find((c) => c.id === captureId);
+      if (!cap) throw new Error(`Capture '${captureId}' not found`);
+      cap.preMeetingNotesSnapshot = cap.meetingNotesMd ?? "";
+    },
+    pasteDictatedText: async (text, style) => {
+      if (!text.trim()) {
+        return {
+          pasted: false,
+          method: "noop",
+          clipboardRestored: true,
+          message: "Nothing to paste",
+        };
+      }
+      const resolvedStyle = style?.trim() || "ctrl_v";
+      return {
+        pasted: true,
+        method: "wtype",
+        clipboardRestored: true,
+        message: `Pasted via wtype (${resolvedStyle})`,
+      };
+    },
+    getWaylandDictateKeybindSnippets: async () => ({
+      hyprland: "bind = SUPER, D, exec, voice-harness --toggle-dictate",
+      niri: 'Super+D { spawn "voice-harness" "--toggle-dictate"; }',
+      sway: "bindsym $mod+d exec voice-harness --toggle-dictate",
+      signalNote:
+        "For zero-fork signal toggling on Linux/Wayland, send SIGUSR2 (`pkill -USR2 voice-harness`). NEVER use SIGUSR1 on Linux: WebKitGTK's JavaScriptCore GC uses SIGUSR1 to suspend threads and would trigger phantom recordings.",
+    }),
+    listHarnessSkills: async (workspaceId, statusFilter) => {
+      const wsSkills = mockSkills.filter((s) => s.workspaceId === workspaceId);
+      const pendingDraftCount = wsSkills.filter(
+        (s) => s.status === "draft"
+      ).length;
+      const activeCount = wsSkills.filter((s) => s.status === "active").length;
+      const filterNorm = statusFilter?.trim().toLowerCase() ?? "";
+      const filtered =
+        filterNorm && filterNorm !== "all"
+          ? wsSkills.filter((s) => s.status === filterNorm)
+          : wsSkills;
+      return {
+        workspaceId,
+        skills: structuredClone(filtered),
+        pendingDraftCount,
+        activeCount,
+        prefs: structuredClone(mockSkillsPrefs),
+      };
+    },
+    updateSkillsPrefs: async (prefs) => {
+      mockSkillsPrefs = {
+        autoDraftEnabled: Boolean(prefs.autoDraftEnabled),
+        autoApplyTranscriptGlossary: Boolean(prefs.autoApplyTranscriptGlossary),
+        staleAfterDays: Math.max(
+          7,
+          Math.min(365, Math.round(prefs.staleAfterDays || 45))
+        ),
+        syncMarkdownFiles: Boolean(prefs.syncMarkdownFiles),
+      };
+      return structuredClone(mockSkillsPrefs);
+    },
+    upsertHarnessSkill: async (input) => {
+      const cleanName = input.name.trim();
+      if (!cleanName) {
+        throw new Error("Skill name cannot be empty");
+      }
+      const nowIso = new Date().toISOString();
+      const emptyRecap = (): SkillRecapTemplate => ({
+        subjectPrefix: "",
+        greeting: "",
+        summaryHeading: "",
+        decisionsHeading: "",
+        actionsHeading: "",
+        signoff: "",
+        locale: "",
+      });
+      if (input.id) {
+        const existing = mockSkills.find((s) => s.id === input.id);
+        if (existing) {
+          mockSkillRollbacks.set(existing.id, structuredClone(existing));
+          existing.name = cleanName;
+          existing.slug = slugifyTitle(cleanName, existing.id);
+          if (input.description !== undefined) {
+            existing.description = input.description.trim();
+          }
+          existing.skillKind = input.skillKind;
+          if (input.status) existing.status = input.status;
+          if (input.pinned !== undefined && input.pinned !== null) {
+            existing.pinned = input.pinned;
+          }
+          if (input.projectId !== undefined) {
+            existing.projectId = input.projectId ?? null;
+          }
+          if (input.areaFilter !== undefined) {
+            existing.areaFilter = input.areaFilter ?? null;
+          }
+          if (input.triggerKeywords !== undefined) {
+            existing.triggerKeywords = [...input.triggerKeywords];
+          }
+          if (input.triggerPeople !== undefined) {
+            existing.triggerPeople = [...input.triggerPeople];
+          }
+          if (input.triggerTitleGlobs !== undefined) {
+            existing.triggerTitleGlobs = [...input.triggerTitleGlobs];
+          }
+          if (input.glossaryRules !== undefined) {
+            existing.glossaryRules = input.glossaryRules.map((r) => ({ ...r }));
+          }
+          if (input.polishInstructions !== undefined) {
+            existing.polishInstructions = input.polishInstructions.trim();
+          }
+          if (input.summaryTemplateMd !== undefined) {
+            existing.summaryTemplateMd = input.summaryTemplateMd.trim();
+          }
+          if (input.recapTemplate !== undefined) {
+            existing.recapTemplate = input.recapTemplate
+              ? { ...input.recapTemplate }
+              : emptyRecap();
+          }
+          if (input.preferredProfileId !== undefined) {
+            existing.preferredProfileId = input.preferredProfileId ?? null;
+          }
+          existing.markdownPath = `~/.local/share/voice-harness/skills/${existing.workspaceId}/${existing.slug}.md`;
+          existing.hasRollback = true;
+          existing.updatedAt = nowIso;
+          return structuredClone(existing);
+        }
+      }
+      const id = nextId("skill");
+      const slug = slugifyTitle(cleanName, id);
+      const created: HarnessSkill = {
+        id,
+        workspaceId: input.workspaceId,
+        slug,
+        name: cleanName,
+        description: (input.description ?? "").trim(),
+        skillKind: input.skillKind,
+        status: input.status ?? "active",
+        pinned: input.pinned ?? false,
+        origin: "user",
+        projectId: input.projectId ?? null,
+        areaFilter: input.areaFilter ?? null,
+        triggerKeywords: [...(input.triggerKeywords ?? [])],
+        triggerPeople: [...(input.triggerPeople ?? [])],
+        triggerTitleGlobs: [...(input.triggerTitleGlobs ?? [])],
+        glossaryRules: (input.glossaryRules ?? []).map((r) => ({ ...r })),
+        polishInstructions: (input.polishInstructions ?? "").trim(),
+        summaryTemplateMd: (input.summaryTemplateMd ?? "").trim(),
+        recapTemplate: input.recapTemplate
+          ? { ...input.recapTemplate }
+          : emptyRecap(),
+        preferredProfileId: input.preferredProfileId ?? null,
+        evidenceCaptureIds: [],
+        confidence: 1.0,
+        usageCount: 0,
+        thumbsUp: 0,
+        thumbsDown: 0,
+        postEditCount: 0,
+        lastAppliedAt: null,
+        markdownPath: `~/.local/share/voice-harness/skills/${input.workspaceId}/${slug}.md`,
+        hasRollback: false,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      mockSkills.unshift(created);
+      return structuredClone(created);
+    },
+    setHarnessSkillStatus: async (skillId, status, pinned) => {
+      const skill = mockSkills.find((s) => s.id === skillId);
+      if (!skill) throw new Error(`Skill '${skillId}' not found`);
+      mockSkillRollbacks.set(skill.id, structuredClone(skill));
+      skill.status = status;
+      if (pinned !== undefined && pinned !== null) {
+        skill.pinned = pinned;
+      }
+      skill.hasRollback = true;
+      skill.updatedAt = new Date().toISOString();
+      return structuredClone(skill);
+    },
+    deleteHarnessSkill: async (skillId) => {
+      mockSkills = mockSkills.filter((s) => s.id !== skillId);
+      mockSkillRollbacks.delete(skillId);
+    },
+    rollbackHarnessSkill: async (skillId) => {
+      const idx = mockSkills.findIndex((s) => s.id === skillId);
+      if (idx < 0) throw new Error(`Skill '${skillId}' not found`);
+      const prev = mockSkillRollbacks.get(skillId);
+      if (!prev) {
+        throw new Error(`No rollback snapshot available for skill '${skillId}'`);
+      }
+      const restored: HarnessSkill = {
+        ...structuredClone(prev),
+        hasRollback: false,
+        updatedAt: new Date().toISOString(),
+      };
+      mockSkills[idx] = restored;
+      mockSkillRollbacks.delete(skillId);
+      return structuredClone(restored);
+    },
+    mineHarnessSkills: async (workspaceId) => {
+      const wsCaptures = captures.filter((c) => c.workspaceId === workspaceId);
+      const wsVocab = harnessVocabEntries.filter(
+        (v) => v.workspaceId === workspaceId && v.status === "active"
+      );
+      const nowIso = new Date().toISOString();
+      const createdDrafts: HarnessSkill[] = [];
+      let skippedDuplicates = 0;
+
+      const candidateSlug = "mined-architecture-sync-playbook";
+      const existingPlaybook = mockSkills.find(
+        (s) => s.workspaceId === workspaceId && s.slug === candidateSlug
+      );
+      if (existingPlaybook) {
+        skippedDuplicates += 1;
+      } else if (wsCaptures.length > 0) {
+        const keywords = Array.from(
+          new Set(
+            wsCaptures
+              .flatMap((c) => c.tags)
+              .map((t) => t.trim().toLowerCase())
+              .filter(Boolean)
+          )
+        ).slice(0, 6);
+        const people = Array.from(
+          new Set(
+            wsCaptures
+              .flatMap((c) => c.speakers)
+              .filter((s) => !s.isSelf && s.name.trim())
+              .map((s) => s.name.trim())
+          )
+        ).slice(0, 4);
+        const draft: HarnessSkill = {
+          id: nextId("skill"),
+          workspaceId,
+          slug: candidateSlug,
+          name: "Mined Architecture & Sync Playbook",
+          description: `Deterministic local draft mined from ${wsCaptures.length} workspace capture(s) and ${wsVocab.length} active vocabulary rule(s).`,
+          skillKind: "polish_playbook",
+          status: "draft",
+          pinned: false,
+          origin: "mined_local",
+          projectId: null,
+          areaFilter: "Meetings",
+          triggerKeywords:
+            keywords.length > 0 ? keywords : ["architecture", "sync"],
+          triggerPeople: people,
+          triggerTitleGlobs: ["*Sync*"],
+          glossaryRules: wsVocab.slice(0, 6).map((v) => ({
+            wrong: v.wrongVariant,
+            canonical: v.canonicalTerm,
+          })),
+          polishInstructions:
+            "Synthesize concrete engineering decisions first, then group risks and owner-tagged follow-ups with timestamps.",
+          summaryTemplateMd:
+            "## Decisions\n## Risks & Blockers\n## Action Items",
+          recapTemplate: {
+            subjectPrefix: "",
+            greeting: "",
+            summaryHeading: "",
+            decisionsHeading: "",
+            actionsHeading: "",
+            signoff: "",
+            locale: "",
+          },
+          preferredProfileId: "prof-meeting-distill",
+          evidenceCaptureIds: wsCaptures.slice(0, 3).map((c) => c.id),
+          confidence: 0.79,
+          usageCount: 0,
+          thumbsUp: 0,
+          thumbsDown: 0,
+          postEditCount: 0,
+          lastAppliedAt: null,
+          markdownPath: `~/.local/share/voice-harness/skills/${workspaceId}/${candidateSlug}.md`,
+          hasRollback: false,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        mockSkills.unshift(draft);
+        createdDrafts.push(draft);
+      }
+
+      return {
+        createdDrafts: structuredClone(createdDrafts),
+        skippedDuplicates,
+        scannedCaptures: wsCaptures.length,
+        scannedVocab: wsVocab.length,
+      };
+    },
+    compactHarnessSkills: async (workspaceId) => {
+      const wsVocab = harnessVocabEntries.filter(
+        (v) => v.workspaceId === workspaceId && v.status === "active"
+      );
+      const staleMs = mockSkillsPrefs.staleAfterDays * 86_400_000;
+      const nowMs = Date.now();
+      let markedStale = 0;
+      let autoArchived = 0;
+      let syncedVocabRules = 0;
+
+      for (const skill of mockSkills) {
+        if (skill.workspaceId !== workspaceId) continue;
+        if (skill.status === "active" && skill.skillKind === "glossary_pack") {
+          for (const v of wsVocab) {
+            const exists = skill.glossaryRules.some(
+              (r) =>
+                r.wrong.toLowerCase() === v.wrongVariant.toLowerCase() &&
+                r.canonical === v.canonicalTerm
+            );
+            if (!exists) {
+              skill.glossaryRules.push({
+                wrong: v.wrongVariant,
+                canonical: v.canonicalTerm,
+              });
+              syncedVocabRules += 1;
+            }
+          }
+        }
+        if (skill.pinned) continue;
+        const refTs = Date.parse(skill.lastAppliedAt ?? skill.updatedAt);
+        const ageMs = Number.isNaN(refTs) ? 0 : Math.max(0, nowMs - refTs);
+        if (
+          skill.status === "active" &&
+          (skill.thumbsDown >= 3 || ageMs > staleMs)
+        ) {
+          skill.status = "stale";
+          skill.updatedAt = new Date().toISOString();
+          markedStale += 1;
+        } else if (skill.status === "stale" && ageMs > staleMs * 2) {
+          skill.status = "archived";
+          skill.updatedAt = new Date().toISOString();
+          autoArchived += 1;
+        }
+      }
+
+      return {
+        markedStale,
+        autoArchived,
+        syncedVocabRules,
+        prunedApplications: 0,
+      };
+    },
+    recordSkillFeedback: async (skillId, captureId, stage, feedback) => {
+      const skill = mockSkills.find((s) => s.id === skillId);
+      if (!skill) throw new Error(`Skill '${skillId}' not found`);
+      if (feedback > 0) {
+        skill.thumbsUp += 1;
+      } else if (feedback < 0) {
+        skill.thumbsDown += 1;
+      }
+      skill.updatedAt = new Date().toISOString();
+
+      const cap = captures.find((c) => c.id === captureId);
+      if (cap) {
+        const list: AppliedSkillSummary[] = [...(cap.appliedSkills ?? [])];
+        const existing = list.find(
+          (a) => a.skillId === skillId && a.stage === stage
+        );
+        if (existing) {
+          existing.feedback = feedback;
+        } else {
+          list.push({
+            skillId,
+            skillName: skill.name,
+            stage,
+            feedback,
+          });
+        }
+        cap.appliedSkills = list;
+      }
+
+      return structuredClone(skill);
+    },
+    applySkillGlossaryToCapture: async (captureId) => {
+      const cap = captures.find((c) => c.id === captureId);
+      if (!cap) throw new Error(`Capture '${captureId}' not found`);
+
+      const matched = matchSkillsForCaptureInMemory(cap).filter(
+        (m) => m.skill.glossaryRules.length > 0
+      );
+      const fallbackActive =
+        matched.length > 0
+          ? matched.map((m) => m.skill)
+          : mockSkills.filter(
+              (s) =>
+                s.workspaceId === cap.workspaceId &&
+                s.status === "active" &&
+                s.glossaryRules.length > 0
+            );
+
+      const appliedSkillIds: string[] = [];
+      const healedBlockIdSet = new Set<string>();
+      let totalReplacements = 0;
+      const nowIso = new Date().toISOString();
+
+      for (const skill of fallbackActive) {
+        let skillApplied = false;
+        for (const rule of skill.glossaryRules) {
+          for (const blk of cap.blocks) {
+            const res = replacePhraseWithBoundariesInMemory(
+              blk.text,
+              rule.wrong,
+              rule.canonical
+            );
+            if (!res) continue;
+            const prevText = blk.text;
+            const prevWordsJson = JSON.stringify(
+              blk.words ??
+                interpolateWordAnchors(prevText, blk.startMs, blk.endMs)
+            );
+            blk.text = res.nextText;
+            blk.words = interpolateWordAnchors(
+              blk.text,
+              blk.startMs,
+              blk.endMs
+            );
+            const record: TranscriptHealRecord = {
+              healId: nextId("heal"),
+              vocabId: null,
+              wrongVariant: rule.wrong,
+              canonicalTerm: rule.canonical,
+              previousText: prevText,
+              previousWordsJson: prevWordsJson,
+              healedAt: nowIso,
+              occurrences: res.count,
+            };
+            blk.healedHistory = [...(blk.healedHistory ?? []), record];
+            healedBlockIdSet.add(blk.id);
+            totalReplacements += res.count;
+            skillApplied = true;
+          }
+        }
+        if (skillApplied) {
+          appliedSkillIds.push(skill.id);
+          const live = mockSkills.find((s) => s.id === skill.id);
+          if (live) {
+            live.usageCount += 1;
+            live.lastAppliedAt = nowIso;
+          }
+          const existingApplied: AppliedSkillSummary[] = [
+            ...(cap.appliedSkills ?? []),
+          ];
+          if (
+            !existingApplied.some(
+              (a) =>
+                a.skillId === skill.id && a.stage === "transcript_glossary"
+            )
+          ) {
+            existingApplied.push({
+              skillId: skill.id,
+              skillName: skill.name,
+              stage: "transcript_glossary",
+              feedback: null,
+            });
+            cap.appliedSkills = existingApplied;
+          }
+        }
+      }
+
+      return {
+        captureId,
+        appliedSkillIds,
+        blocksHealed: healedBlockIdSet.size,
+        totalReplacements,
+      };
+    },
+    testMatchSkillsForCapture: async (captureId) => {
+      const cap = captures.find((c) => c.id === captureId);
+      if (!cap) throw new Error(`Capture '${captureId}' not found`);
+      return structuredClone(matchSkillsForCaptureInMemory(cap));
+    },
+    exportSkillMarkdown: async (skillId) => {
+      const skill = mockSkills.find((s) => s.id === skillId);
+      if (!skill) throw new Error(`Skill '${skillId}' not found`);
+      return formatSkillMarkdownInMemory(skill);
+    },
+    importSkillMarkdown: async (workspaceId, rawMd) => {
+      const parsed = parseSkillMarkdownInMemory(rawMd);
+      const nowIso = new Date().toISOString();
+      const targetSlug =
+        parsed.slug || slugifyTitle(parsed.name, nextId("skill"));
+      const existing = mockSkills.find(
+        (s) => s.workspaceId === workspaceId && s.slug === targetSlug
+      );
+      if (existing) {
+        mockSkillRollbacks.set(existing.id, structuredClone(existing));
+        existing.name = parsed.name;
+        existing.description = parsed.description;
+        existing.skillKind = parsed.skillKind;
+        existing.areaFilter = parsed.areaFilter;
+        existing.preferredProfileId = parsed.preferredProfileId;
+        existing.triggerKeywords = parsed.triggerKeywords;
+        existing.triggerPeople = parsed.triggerPeople;
+        existing.triggerTitleGlobs = parsed.triggerTitleGlobs;
+        existing.glossaryRules = parsed.glossaryRules;
+        existing.polishInstructions = parsed.polishInstructions;
+        existing.summaryTemplateMd = parsed.summaryTemplateMd;
+        existing.recapTemplate = parsed.recapTemplate;
+        existing.hasRollback = true;
+        existing.updatedAt = nowIso;
+        return structuredClone(existing);
+      }
+      const id = nextId("skill");
+      const created: HarnessSkill = {
+        id,
+        workspaceId,
+        slug: targetSlug,
+        name: parsed.name,
+        description: parsed.description,
+        skillKind: parsed.skillKind,
+        status: "active",
+        pinned: false,
+        origin: "user",
+        projectId: null,
+        areaFilter: parsed.areaFilter,
+        triggerKeywords: parsed.triggerKeywords,
+        triggerPeople: parsed.triggerPeople,
+        triggerTitleGlobs: parsed.triggerTitleGlobs,
+        glossaryRules: parsed.glossaryRules,
+        polishInstructions: parsed.polishInstructions,
+        summaryTemplateMd: parsed.summaryTemplateMd,
+        recapTemplate: parsed.recapTemplate,
+        preferredProfileId: parsed.preferredProfileId,
+        evidenceCaptureIds: [],
+        confidence: 1.0,
+        usageCount: 0,
+        thumbsUp: 0,
+        thumbsDown: 0,
+        postEditCount: 0,
+        lastAppliedAt: null,
+        markdownPath: `~/.local/share/voice-harness/skills/${workspaceId}/${targetSlug}.md`,
+        hasRollback: false,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      mockSkills.unshift(created);
+      return structuredClone(created);
+    },
+    refineHarnessSkillLlm: async (skillId) => {
+      const skill = mockSkills.find((s) => s.id === skillId);
+      if (!skill) throw new Error(`Skill '${skillId}' not found`);
+      mockSkillRollbacks.set(skill.id, structuredClone(skill));
+      const baseInstr = skill.polishInstructions.trim();
+      skill.polishInstructions = baseInstr
+        ? `${baseInstr}\nKeep headings crisp, preserve timestamps, and avoid altering spoken quotes.`
+        : `Apply ${skill.name} consistently while preserving exact terminology and timestamps.`;
+      skill.origin = "llm_refined";
+      skill.hasRollback = true;
+      skill.updatedAt = new Date().toISOString();
+      return structuredClone(skill);
+    },
   };
+
+  function matchSkillsForCaptureInMemory(cap: CaptureDetail): MatchedSkill[] {
+    const haystack = [
+      cap.title,
+      cap.meetingNotesMd ?? "",
+      ...cap.tags,
+      ...cap.blocks.map((b) => b.text),
+      ...cap.blocks.map((b) => b.editorNote ?? ""),
+    ]
+      .join(" ")
+      .toLowerCase();
+    const speakerNames = cap.speakers
+      .filter((s) => !s.isSelf)
+      .map((s) => s.name.toLowerCase());
+
+    const matches: MatchedSkill[] = [];
+    for (const skill of mockSkills) {
+      if (skill.workspaceId !== cap.workspaceId || skill.status !== "active") {
+        continue;
+      }
+      let score = 0;
+      const reasons: string[] = [];
+
+      if (skill.pinned) {
+        score += 35;
+        reasons.push("Pinned skill");
+      }
+      if (
+        skill.areaFilter &&
+        skill.areaFilter.toLowerCase() === cap.area.toLowerCase()
+      ) {
+        score += 20;
+        reasons.push(`Area: ${cap.area}`);
+      }
+      const kwHits = skill.triggerKeywords.filter(
+        (kw) => kw.trim() && haystack.includes(kw.trim().toLowerCase())
+      );
+      if (kwHits.length > 0) {
+        score += Math.min(45, kwHits.length * 18);
+        reasons.push(`Keywords: ${kwHits.slice(0, 3).join(", ")}`);
+      }
+      const peopleHits = skill.triggerPeople.filter((p) => {
+        const lp = p.trim().toLowerCase();
+        return (
+          lp &&
+          (speakerNames.some((s) => s.includes(lp) || lp.includes(s)) ||
+            haystack.includes(lp))
+        );
+      });
+      if (peopleHits.length > 0) {
+        score += 25;
+        reasons.push(`People: ${peopleHits.slice(0, 2).join(", ")}`);
+      }
+      const titleLower = cap.title.toLowerCase();
+      const globHits = skill.triggerTitleGlobs.filter((g) => {
+        const pat = g.trim().toLowerCase();
+        if (!pat) return false;
+        const regex = new RegExp(
+          `^${pat
+            .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+            .replace(/\*/g, ".*")
+            .replace(/\?/g, ".")}$`
+        );
+        return regex.test(titleLower);
+      });
+      if (globHits.length > 0) {
+        score += 30;
+        reasons.push(`Title match: ${globHits[0]}`);
+      }
+
+      if (score >= 45 || (skill.pinned && score >= 35)) {
+        matches.push({
+          skill: structuredClone(skill),
+          score,
+          matchReasons: reasons,
+        });
+      }
+    }
+
+    return matches.sort(
+      (a, b) =>
+        b.score - a.score ||
+        Number(b.skill.pinned) - Number(a.skill.pinned) ||
+        a.skill.name.localeCompare(b.skill.name)
+    );
+  }
+
+  function yamlQuoteInMemory(val: string): string {
+    return JSON.stringify(val);
+  }
+
+  function yamlUnquoteInMemory(raw: string): string {
+    const t = raw.trim();
+    if (
+      (t.startsWith('"') && t.endsWith('"')) ||
+      (t.startsWith("'") && t.endsWith("'"))
+    ) {
+      if (t.startsWith('"')) {
+        try {
+          return String(JSON.parse(t));
+        } catch {
+          return t.slice(1, -1);
+        }
+      }
+      return t.slice(1, -1);
+    }
+    return t;
+  }
+
+  function formatSkillMarkdownInMemory(skill: HarnessSkill): string {
+    const lines: string[] = [];
+    lines.push("---");
+    lines.push(`name: ${yamlQuoteInMemory(skill.name)}`);
+    lines.push(`slug: ${yamlQuoteInMemory(skill.slug)}`);
+    lines.push(`kind: ${skill.skillKind}`);
+    if (skill.description.trim()) {
+      lines.push(`description: ${yamlQuoteInMemory(skill.description)}`);
+    }
+    if (skill.areaFilter?.trim()) {
+      lines.push(`area_filter: ${yamlQuoteInMemory(skill.areaFilter)}`);
+    }
+    if (skill.preferredProfileId?.trim()) {
+      lines.push(
+        `preferred_profile_id: ${yamlQuoteInMemory(skill.preferredProfileId)}`
+      );
+    }
+    if (skill.triggerKeywords.length > 0) {
+      lines.push("trigger_keywords:");
+      for (const kw of skill.triggerKeywords) {
+        lines.push(`  - ${yamlQuoteInMemory(kw)}`);
+      }
+    }
+    if (skill.triggerPeople.length > 0) {
+      lines.push("trigger_people:");
+      for (const p of skill.triggerPeople) {
+        lines.push(`  - ${yamlQuoteInMemory(p)}`);
+      }
+    }
+    if (skill.triggerTitleGlobs.length > 0) {
+      lines.push("trigger_title_globs:");
+      for (const g of skill.triggerTitleGlobs) {
+        lines.push(`  - ${yamlQuoteInMemory(g)}`);
+      }
+    }
+    if (skill.glossaryRules.length > 0) {
+      lines.push("glossary:");
+      for (const r of skill.glossaryRules) {
+        lines.push(`  - wrong: ${yamlQuoteInMemory(r.wrong)}`);
+        lines.push(`    canonical: ${yamlQuoteInMemory(r.canonical)}`);
+      }
+    }
+    const rt = skill.recapTemplate;
+    if (
+      rt &&
+      (rt.subjectPrefix ||
+        rt.greeting ||
+        rt.summaryHeading ||
+        rt.decisionsHeading ||
+        rt.actionsHeading ||
+        rt.signoff ||
+        rt.locale)
+    ) {
+      lines.push("recap_template:");
+      if (rt.subjectPrefix)
+        lines.push(`  subject_prefix: ${yamlQuoteInMemory(rt.subjectPrefix)}`);
+      if (rt.greeting)
+        lines.push(`  greeting: ${yamlQuoteInMemory(rt.greeting)}`);
+      if (rt.summaryHeading)
+        lines.push(`  summary_heading: ${yamlQuoteInMemory(rt.summaryHeading)}`);
+      if (rt.decisionsHeading)
+        lines.push(
+          `  decisions_heading: ${yamlQuoteInMemory(rt.decisionsHeading)}`
+        );
+      if (rt.actionsHeading)
+        lines.push(`  actions_heading: ${yamlQuoteInMemory(rt.actionsHeading)}`);
+      if (rt.signoff) lines.push(`  signoff: ${yamlQuoteInMemory(rt.signoff)}`);
+      if (rt.locale) lines.push(`  locale: ${yamlQuoteInMemory(rt.locale)}`);
+    }
+    lines.push("---");
+    lines.push("");
+    lines.push(`# ${skill.name}`);
+    if (skill.polishInstructions.trim()) {
+      lines.push("");
+      lines.push("## Polish Instructions");
+      lines.push(skill.polishInstructions.trim());
+    }
+    if (skill.summaryTemplateMd.trim()) {
+      lines.push("");
+      lines.push("## Summary Template");
+      lines.push(skill.summaryTemplateMd.trim());
+    }
+    lines.push("");
+    return lines.join("\n");
+  }
+
+  function parseSkillMarkdownInMemory(rawMd: string): {
+    slug: string | null;
+    name: string;
+    description: string;
+    skillKind: SkillKind;
+    areaFilter: string | null;
+    preferredProfileId: string | null;
+    triggerKeywords: string[];
+    triggerPeople: string[];
+    triggerTitleGlobs: string[];
+    glossaryRules: SkillGlossaryRule[];
+    polishInstructions: string;
+    summaryTemplateMd: string;
+    recapTemplate: SkillRecapTemplate;
+  } {
+    const normalized = rawMd.replace(/\r\n/g, "\n").trimStart();
+    let frontmatter = "";
+    let body = normalized;
+    if (normalized.startsWith("---\n")) {
+      const rest = normalized.slice(4);
+      const closeIdx = rest.indexOf("\n---");
+      if (closeIdx < 0) {
+        throw new Error(
+          "Malformed SKILL.md: missing closing '---' YAML frontmatter delimiter"
+        );
+      }
+      frontmatter = rest.slice(0, closeIdx);
+      body = rest.slice(closeIdx + 4).replace(/^\n/, "");
+    }
+
+    let slug: string | null = null;
+    let name = "";
+    let description = "";
+    let skillKind: SkillKind = "polish_playbook";
+    let areaFilter: string | null = null;
+    let preferredProfileId: string | null = null;
+    const triggerKeywords: string[] = [];
+    const triggerPeople: string[] = [];
+    const triggerTitleGlobs: string[] = [];
+    const glossaryRules: SkillGlossaryRule[] = [];
+    const recapTemplate: SkillRecapTemplate = {
+      subjectPrefix: "",
+      greeting: "",
+      summaryHeading: "",
+      decisionsHeading: "",
+      actionsHeading: "",
+      signoff: "",
+      locale: "",
+    };
+
+    let section = "";
+    let pendingWrong: string | null = null;
+    const validKinds = new Set<SkillKind>([
+      "glossary_pack",
+      "meeting_format",
+      "polish_playbook",
+      "client_recap",
+    ]);
+
+    for (const rawLine of frontmatter.split("\n")) {
+      const trimmed = rawLine.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      if (rawLine.startsWith("  - ")) {
+        const item = rawLine.slice(4).trim();
+        if (section === "trigger_keywords") {
+          triggerKeywords.push(yamlUnquoteInMemory(item));
+        } else if (section === "trigger_people") {
+          triggerPeople.push(yamlUnquoteInMemory(item));
+        } else if (section === "trigger_title_globs") {
+          triggerTitleGlobs.push(yamlUnquoteInMemory(item));
+        } else if (section === "glossary" && item.startsWith("wrong:")) {
+          pendingWrong = yamlUnquoteInMemory(item.slice("wrong:".length));
+        }
+        continue;
+      }
+      if (rawLine.startsWith("    ") && section === "glossary") {
+        if (trimmed.startsWith("canonical:") && pendingWrong !== null) {
+          const canon = yamlUnquoteInMemory(
+            trimmed.slice("canonical:".length)
+          );
+          if (pendingWrong && canon) {
+            glossaryRules.push({ wrong: pendingWrong, canonical: canon });
+          }
+          pendingWrong = null;
+        }
+        continue;
+      }
+      if (rawLine.startsWith("  ") && section === "recap_template") {
+        const colon = trimmed.indexOf(":");
+        if (colon > 0) {
+          const k = trimmed.slice(0, colon).trim();
+          const v = yamlUnquoteInMemory(trimmed.slice(colon + 1));
+          if (k === "subject_prefix") recapTemplate.subjectPrefix = v;
+          else if (k === "greeting") recapTemplate.greeting = v;
+          else if (k === "summary_heading") recapTemplate.summaryHeading = v;
+          else if (k === "decisions_heading") recapTemplate.decisionsHeading = v;
+          else if (k === "actions_heading") recapTemplate.actionsHeading = v;
+          else if (k === "signoff") recapTemplate.signoff = v;
+          else if (k === "locale") recapTemplate.locale = v;
+        }
+        continue;
+      }
+      const colon = trimmed.indexOf(":");
+      if (colon > 0) {
+        const key = trimmed.slice(0, colon).trim();
+        const val = trimmed.slice(colon + 1).trim();
+        if (!val) {
+          section = key;
+        } else {
+          section = "";
+          const unq = yamlUnquoteInMemory(val);
+          if (key === "name") name = unq;
+          else if (key === "slug") slug = unq || null;
+          else if (key === "kind" && validKinds.has(unq as SkillKind)) {
+            skillKind = unq as SkillKind;
+          } else if (key === "description") description = unq;
+          else if (key === "area_filter") areaFilter = unq || null;
+          else if (key === "preferred_profile_id") {
+            preferredProfileId = unq || null;
+          }
+        }
+      }
+    }
+
+    let polishInstructions = "";
+    let summaryTemplateMd = "";
+    let bodySection: "none" | "polish" | "summary" = "none";
+    const polishBuf: string[] = [];
+    const summaryBuf: string[] = [];
+
+    for (const line of body.split("\n")) {
+      const t = line.trim();
+      if (!name && t.startsWith("# ")) {
+        name = t.slice(2).trim();
+        continue;
+      }
+      if (/^##\s+polish instructions/i.test(t)) {
+        bodySection = "polish";
+        continue;
+      }
+      if (/^##\s+summary template/i.test(t)) {
+        bodySection = "summary";
+        continue;
+      }
+      if (bodySection === "polish") polishBuf.push(line);
+      else if (bodySection === "summary") summaryBuf.push(line);
+    }
+    polishInstructions = polishBuf.join("\n").trim();
+    summaryTemplateMd = summaryBuf.join("\n").trim();
+
+    if (!name.trim()) {
+      throw new Error("Imported SKILL.md must include a skill name");
+    }
+
+    return {
+      slug,
+      name: name.trim(),
+      description: description.trim(),
+      skillKind,
+      areaFilter,
+      preferredProfileId,
+      triggerKeywords,
+      triggerPeople,
+      triggerTitleGlobs,
+      glossaryRules,
+      polishInstructions,
+      summaryTemplateMd,
+      recapTemplate,
+    };
+  }
 
   function buildMockWorkspaceHub(workspaceId: string): WorkspaceHubSnapshot {
     const wsCaptures = captures.filter((c) => c.workspaceId === workspaceId);

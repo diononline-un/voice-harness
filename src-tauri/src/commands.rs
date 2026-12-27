@@ -2,7 +2,7 @@ use chrono::Utc;
 use std::env;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use tauri::State;
+use tauri::{Emitter, State};
 use vh_core::calendar::{
     CalendarSourceConfig, UpcomingCalendarSnapshot, UpsertCalendarSourceInput,
 };
@@ -58,8 +58,20 @@ use vh_core::tracking::{
 };
 use vh_core::traits::{AudioInputDevice, DetectedAudioStream};
 use vh_core::transcript::SplitTranscriptBlocks;
-use vh_core::updater::{AppUpdateInfo, DownloadedUpdateBundle};
+use vh_core::dictation::{build_wayland_dictate_keybind_snippets, WaylandKeybindSnippets};
+use vh_core::skills::{
+    HarnessSkill, HarnessSkillsSnapshot, MatchedSkill, SkillCompactionReport,
+    SkillGlossaryApplyReport, SkillMiningReport, SkillStatus, SkillsPrefs,
+    UpsertHarnessSkillInput,
+};
+use vh_core::updater::{
+    execute_relaunch_for_outcome, AppUpdateInfo, ApplyUpdateOutcome, DownloadedUpdateBundle,
+};
 use vh_core::{ThemeWatcherHandle, VhService};
+use crate::paste::{paste_dictated_text as run_wayland_paste, DictationPasteResult, PasteShortcutStyle};
+
+pub const UPDATE_DOWNLOAD_PROGRESS_EVENT: &str = "vh://update-download-progress";
+pub const LOCAL_LLM_DOWNLOAD_PROGRESS_EVENT: &str = "vh://local-llm-download-progress";
 
 pub struct AppState {
     pub service: VhService,
@@ -1536,23 +1548,29 @@ pub fn apply_setup_profile(
 
 #[tauri::command]
 pub async fn install_local_llm_runtime(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<LocalLlmStatusSnapshot, String> {
     state
         .service
-        .install_local_llm_runtime(None)
+        .install_local_llm_runtime_with_progress(move |progress| {
+            let _ = app.emit(LOCAL_LLM_DOWNLOAD_PROGRESS_EVENT, progress);
+        })
         .await
         .map_err(map_err)
 }
 
 #[tauri::command]
 pub async fn download_local_llm_model(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     model_id: String,
 ) -> Result<LocalLlmStatusSnapshot, String> {
     state
         .service
-        .download_local_llm_model(&model_id, None)
+        .download_local_llm_model_with_progress(&model_id, move |progress| {
+            let _ = app.emit(LOCAL_LLM_DOWNLOAD_PROGRESS_EVENT, progress);
+        })
         .await
         .map_err(map_err)
 }
@@ -1585,14 +1603,61 @@ pub async fn check_for_app_update(state: State<'_, AppState>) -> Result<AppUpdat
 
 #[tauri::command]
 pub async fn download_app_update_asset(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     info: AppUpdateInfo,
 ) -> Result<DownloadedUpdateBundle, String> {
     state
         .service
-        .download_app_update_asset(&info)
+        .download_app_update_asset_with_progress(&info, move |progress| {
+            let _ = app.emit(UPDATE_DOWNLOAD_PROGRESS_EVENT, progress);
+        })
         .await
         .map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn apply_and_relaunch_app_update(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    info: AppUpdateInfo,
+) -> Result<ApplyUpdateOutcome, String> {
+    let app_for_dl = app.clone();
+    let bundle = state
+        .service
+        .download_app_update_asset_with_progress(&info, move |progress| {
+            let _ = app_for_dl.emit(UPDATE_DOWNLOAD_PROGRESS_EVENT, progress);
+        })
+        .await
+        .map_err(map_err)?;
+
+    let outcome = state
+        .service
+        .apply_downloaded_update_for_relaunch(&bundle)
+        .await
+        .map_err(map_err)?;
+
+    if outcome.will_relaunch {
+        let _ = app.emit(
+            UPDATE_DOWNLOAD_PROGRESS_EVENT,
+            vh_core::updater::UpdateDownloadProgress {
+                version: outcome.version.clone(),
+                bytes_downloaded: bundle.bytes_downloaded,
+                total_bytes: Some(bundle.bytes_downloaded),
+                percent: 100.0,
+                bytes_per_sec: 0,
+                phase: "relaunching".to_string(),
+            },
+        );
+        execute_relaunch_for_outcome(&outcome).map_err(map_err)?;
+        let app_exit = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(180));
+            app_exit.exit(0);
+        });
+    }
+
+    Ok(outcome)
 }
 
 // ============================================================================
@@ -1763,5 +1828,211 @@ pub fn update_voicey_prefs(
     prefs: VoiceyCompanionPrefs,
 ) -> Result<VoiceyCompanionPrefs, String> {
     state.service.update_voicey_prefs(prefs).map_err(map_err)
+}
+
+// ============================================================================
+// v1.7 — Hybrid Notes, Wayland Dictation Paste & Self-Improving Skill Engine
+// ============================================================================
+
+#[tauri::command]
+pub fn update_capture_meeting_notes(
+    state: State<'_, AppState>,
+    capture_id: String,
+    content_md: String,
+) -> Result<CaptureDetail, String> {
+    state
+        .service
+        .update_capture_meeting_notes(&capture_id, &content_md)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn snapshot_pre_meeting_notes(
+    state: State<'_, AppState>,
+    capture_id: String,
+) -> Result<(), String> {
+    state
+        .service
+        .snapshot_pre_meeting_notes(&capture_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn paste_dictated_text(
+    text: String,
+    style: Option<String>,
+) -> Result<DictationPasteResult, String> {
+    let parsed = PasteShortcutStyle::from_pref(style.as_deref().unwrap_or("ctrl_v"));
+    tauri::async_runtime::spawn_blocking(move || run_wayland_paste(&text, parsed))
+        .await
+        .map_err(|e| format!("Paste worker panicked: {e}"))
+}
+
+#[tauri::command]
+pub fn get_wayland_dictate_keybind_snippets() -> Result<WaylandKeybindSnippets, String> {
+    let bin_hint = env::var("APPIMAGE")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "voice-harness".to_string());
+    Ok(build_wayland_dictate_keybind_snippets(&bin_hint))
+}
+
+#[tauri::command]
+pub fn list_harness_skills(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    status_filter: Option<String>,
+) -> Result<HarnessSkillsSnapshot, String> {
+    state
+        .service
+        .list_harness_skills(&workspace_id, status_filter.as_deref())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn update_skills_prefs(
+    state: State<'_, AppState>,
+    prefs: SkillsPrefs,
+) -> Result<SkillsPrefs, String> {
+    state.service.update_skills_prefs(prefs).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn upsert_harness_skill(
+    state: State<'_, AppState>,
+    input: UpsertHarnessSkillInput,
+) -> Result<HarnessSkill, String> {
+    state
+        .service
+        .upsert_harness_skill(input, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn set_harness_skill_status(
+    state: State<'_, AppState>,
+    skill_id: String,
+    status: SkillStatus,
+    pinned: Option<bool>,
+) -> Result<HarnessSkill, String> {
+    state
+        .service
+        .set_harness_skill_status(&skill_id, status, pinned, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn delete_harness_skill(
+    state: State<'_, AppState>,
+    skill_id: String,
+) -> Result<(), String> {
+    state
+        .service
+        .delete_harness_skill(&skill_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn rollback_harness_skill(
+    state: State<'_, AppState>,
+    skill_id: String,
+) -> Result<HarnessSkill, String> {
+    state
+        .service
+        .rollback_harness_skill(&skill_id, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn mine_harness_skills(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<SkillMiningReport, String> {
+    state
+        .service
+        .mine_harness_skills(&workspace_id, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn compact_harness_skills(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<SkillCompactionReport, String> {
+    state
+        .service
+        .compact_harness_skills(&workspace_id, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn record_skill_feedback(
+    state: State<'_, AppState>,
+    skill_id: String,
+    capture_id: String,
+    stage: String,
+    feedback: i32,
+) -> Result<HarnessSkill, String> {
+    state
+        .service
+        .record_skill_feedback(&skill_id, &capture_id, &stage, feedback, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn apply_skill_glossary_to_capture(
+    state: State<'_, AppState>,
+    capture_id: String,
+) -> Result<SkillGlossaryApplyReport, String> {
+    state
+        .service
+        .apply_skill_glossary_to_capture(&capture_id, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn test_match_skills_for_capture(
+    state: State<'_, AppState>,
+    capture_id: String,
+) -> Result<Vec<MatchedSkill>, String> {
+    state
+        .service
+        .test_match_skills_for_capture(&capture_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn export_skill_markdown(
+    state: State<'_, AppState>,
+    skill_id: String,
+) -> Result<String, String> {
+    state
+        .service
+        .export_skill_markdown(&skill_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn import_skill_markdown(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    raw_md: String,
+) -> Result<HarnessSkill, String> {
+    state
+        .service
+        .import_skill_markdown(&workspace_id, &raw_md, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn refine_harness_skill_llm(
+    state: State<'_, AppState>,
+    skill_id: String,
+) -> Result<HarnessSkill, String> {
+    state
+        .service
+        .refine_harness_skill_llm(&skill_id, Utc::now())
+        .await
+        .map_err(map_err)
 }
 

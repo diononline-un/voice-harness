@@ -9,12 +9,12 @@ use uuid::Uuid;
 use crate::capture::RecordingOrchestrator;
 use crate::error::{VhError, VhResult};
 use crate::models::{
-    AccentKey, AppearanceState, Area, CaptureDetail, CaptureFilter, CaptureKind, CaptureSortField,
-    CaptureSortRule, CaptureSummary, DateGroup, FolderGroup, GroupedArchiveView, HistoryDateGroup,
-    HorizonEvent, MediaStorageKind, MediaType, NewCaptureInput, PolishOutputSummary,
-    PolishProfileSummary, SortDirection, SpeakerSummary, SuggestedDestination, TaskItem,
-    TelemetrySnapshot, ThemeKey, TimelineSegment, TranscriptBlock, UpdateAppearanceInput,
-    WorkbenchBootstrap, WorkspaceSummary,
+    AccentKey, AppearanceState, AppliedSkillSummary, Area, CaptureDetail, CaptureFilter,
+    CaptureKind, CaptureSortField, CaptureSortRule, CaptureSummary, DateGroup, FolderGroup,
+    GroupedArchiveView, HistoryDateGroup, HorizonEvent, MediaStorageKind, MediaType,
+    NewCaptureInput, PolishOutputSummary, PolishProfileSummary, SortDirection, SpeakerSummary,
+    SuggestedDestination, TaskItem, TelemetrySnapshot, ThemeKey, TimelineSegment, TranscriptBlock,
+    UpdateAppearanceInput, WorkbenchBootstrap, WorkspaceSummary,
 };
 use crate::pipewire_linux::default_platform_capture_source;
 pub(crate) use crate::search::{ensure_fts_triggers, rebuild_capture_fts, search_capture_ids_fts_and_like};
@@ -76,6 +76,7 @@ impl VhService {
         )?;
         conn.execute_batch(include_str!("schema.sql"))?;
         migrate_calendar_sources_table(&conn)?;
+        migrate_captures_hybrid_notes_columns(&conn)?;
         ensure_fts_triggers(&conn)?;
 
         let mut service = Self {
@@ -131,6 +132,52 @@ impl VhService {
 
     pub fn scratch_dir(&self) -> &Path {
         &self.scratch_dir
+    }
+
+    pub fn data_root(&self) -> PathBuf {
+        self.media_dir
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| self.config_dir.clone())
+    }
+
+    /// Updates the user's non-firewalled Hybrid Meeting Notes (`meeting_notes_md`),
+    /// editable before, during, and after recording and merged during Polish.
+    pub fn update_capture_meeting_notes(
+        &self,
+        capture_id: &str,
+        content_md: &str,
+    ) -> VhResult<CaptureDetail> {
+        let now = Utc::now();
+        let conn = self.lock_conn()?;
+        let updated = conn.execute(
+            "UPDATE captures SET meeting_notes_md = ?1 WHERE id = ?2",
+            params![content_md, capture_id],
+        )?;
+        if updated == 0 {
+            return Err(VhError::NotFound(format!(
+                "Capture '{capture_id}' not found"
+            )));
+        }
+        self.load_capture_detail_in_conn(&conn, capture_id, now)
+    }
+
+    /// Snapshots existing pre-meeting agenda notes before live recording begins so Polish
+    /// can diff pre-call agenda vs. live meeting jottings.
+    pub fn snapshot_pre_meeting_notes(&self, capture_id: &str) -> VhResult<()> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE captures
+             SET pre_meeting_notes_snapshot = CASE
+                 WHEN pre_meeting_notes_snapshot IS NULL AND TRIM(meeting_notes_md) != ''
+                 THEN meeting_notes_md
+                 ELSE pre_meeting_notes_snapshot
+             END
+             WHERE id = ?1",
+            params![capture_id],
+        )?;
+        Ok(())
     }
     pub(crate) fn lock_conn(&self) -> VhResult<std::sync::MutexGuard<'_, Connection>> {
         self.conn
@@ -436,7 +483,8 @@ impl VhService {
                 "SELECT id, workspace_id, title, capture_kind, area, sub_area, folder, pinned,
                         media_type, media_storage_kind, media_path, source_label, asr_model,
                         duration_ms, waveform_peaks_20hz, waveform_channels,
-                        suggested_area, suggested_sub_area, suggested_rule, recorded_at
+                        suggested_area, suggested_sub_area, suggested_rule, recorded_at,
+                        meeting_notes_md, pre_meeting_notes_snapshot
                  FROM captures WHERE id = ?1",
                 params![capture_id],
                 |r| {
@@ -461,6 +509,8 @@ impl VhService {
                         r.get::<_, Option<String>>(17)?,
                         r.get::<_, Option<String>>(18)?,
                         r.get::<_, String>(19)?,
+                        r.get::<_, Option<String>>(20)?.unwrap_or_default(),
+                        r.get::<_, Option<String>>(21)?,
                     ))
                 },
             )
@@ -580,6 +630,28 @@ impl VhService {
             })?
             .collect::<Result<Vec<_>, _>>()?;
 
+        let mut applied_skills = Vec::new();
+        if let Ok(mut sk_stmt) = conn.prepare(
+            "SELECT sa.skill_id, hs.name, sa.stage, sa.feedback
+             FROM skill_applications sa
+             JOIN harness_skills hs ON hs.id = sa.skill_id
+             WHERE sa.capture_id = ?1
+             ORDER BY sa.applied_at DESC",
+        ) {
+            if let Ok(rows) = sk_stmt.query_map(params![capture_id], |r| {
+                Ok(AppliedSkillSummary {
+                    skill_id: r.get(0)?,
+                    skill_name: r.get(1)?,
+                    stage: r.get(2)?,
+                    feedback: r.get(3)?,
+                })
+            }) {
+                for r in rows.flatten() {
+                    applied_skills.push(r);
+                }
+            }
+        }
+
         let media_size_bytes = row
             .10
             .as_deref()
@@ -613,6 +685,9 @@ impl VhService {
             blocks,
             polish_outputs,
             tasks,
+            meeting_notes_md: row.20,
+            pre_meeting_notes_snapshot: row.21,
+            applied_skills,
         })
     }
 
@@ -1755,5 +1830,25 @@ fn migrate_calendar_sources_table(conn: &Connection) -> VhResult<()> {
          COMMIT;
          PRAGMA foreign_keys = ON;",
     )?;
+    Ok(())
+}
+
+fn migrate_captures_hybrid_notes_columns(conn: &Connection) -> VhResult<()> {
+    let mut stmt = conn.prepare("PRAGMA table_info(captures)")?;
+    let cols: Vec<String> = stmt
+        .query_map([], |r| r.get::<_, String>(1))?
+        .collect::<Result<Vec<_>, _>>()?;
+    if !cols.iter().any(|c| c == "meeting_notes_md") {
+        conn.execute(
+            "ALTER TABLE captures ADD COLUMN meeting_notes_md TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+    }
+    if !cols.iter().any(|c| c == "pre_meeting_notes_snapshot") {
+        conn.execute(
+            "ALTER TABLE captures ADD COLUMN pre_meeting_notes_snapshot TEXT",
+            [],
+        )?;
+    }
     Ok(())
 }

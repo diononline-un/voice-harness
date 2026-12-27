@@ -415,6 +415,15 @@ pub struct TaskItem {
     pub done: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppliedSkillSummary {
+    pub skill_id: String,
+    pub skill_name: String,
+    pub stage: String,
+    pub feedback: Option<i32>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CaptureDetail {
@@ -445,6 +454,12 @@ pub struct CaptureDetail {
     pub blocks: Vec<TranscriptBlock>,
     pub polish_outputs: Vec<PolishOutputSummary>,
     pub tasks: Vec<TaskItem>,
+    #[serde(default)]
+    pub meeting_notes_md: String,
+    #[serde(default)]
+    pub pre_meeting_notes_snapshot: Option<String>,
+    #[serde(default)]
+    pub applied_skills: Vec<AppliedSkillSummary>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

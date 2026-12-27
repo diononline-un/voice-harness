@@ -166,6 +166,8 @@ export function VoiceyOverlay({
                         </>
                       ) : card.kind === "commitment" ? (
                         "Commitment"
+                      ) : card.kind === "skill_match" ? (
+                        "Skill"
                       ) : (
                         "Past Note"
                       )}

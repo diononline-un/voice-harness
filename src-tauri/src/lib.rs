@@ -1,4 +1,5 @@
 pub mod commands;
+pub mod paste;
 pub mod webkit_renderer;
 
 use commands::AppState;
@@ -228,6 +229,25 @@ pub fn run() {
             commands::match_live_context_for_text,
             commands::get_voicey_prefs,
             commands::update_voicey_prefs,
+            commands::update_capture_meeting_notes,
+            commands::snapshot_pre_meeting_notes,
+            commands::apply_and_relaunch_app_update,
+            commands::paste_dictated_text,
+            commands::get_wayland_dictate_keybind_snippets,
+            commands::list_harness_skills,
+            commands::update_skills_prefs,
+            commands::upsert_harness_skill,
+            commands::set_harness_skill_status,
+            commands::delete_harness_skill,
+            commands::rollback_harness_skill,
+            commands::mine_harness_skills,
+            commands::compact_harness_skills,
+            commands::record_skill_feedback,
+            commands::apply_skill_glossary_to_capture,
+            commands::test_match_skills_for_capture,
+            commands::export_skill_markdown,
+            commands::import_skill_markdown,
+            commands::refine_harness_skill_llm,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Voice Harness Tauri application");

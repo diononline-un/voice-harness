@@ -370,8 +370,9 @@ describe("Voice Harness v1.2 Minimal Glassy Experience", () => {
       await within(hubCard).findByText("Send architecture proposal")
     ).toBeInTheDocument();
 
-    // 2. Blurred Private Notes + Firewalled Client Recap & PII Pseudonymizer
-    const privateArea = screen.getByLabelText("Private scratchpad notes");
+    // 2. Blurred Private Notes (inside Private lens) + Firewalled Client Recap & PII Pseudonymizer
+    await user.click(screen.getByRole("tab", { name: /Private/i }));
+    const privateArea = await screen.findByLabelText("Private scratchpad notes");
     expect(privateArea).toHaveClass("is-blurred");
     await user.click(privateArea);
     expect(privateArea).not.toHaveClass("is-blurred");
@@ -499,7 +500,7 @@ describe("Voice Harness v1.2 Minimal Glassy Experience", () => {
       within(updatesCard).getByRole("button", { name: "Check for Updates" })
     );
     expect(
-      await within(updatesCard).findByText(/Voice Harness v1\.6\.1/i)
+      await within(updatesCard).findByText(/Voice Harness v1\.(6\.1|7\.0)/i)
     ).toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "Close settings" }));
 
@@ -571,5 +572,200 @@ describe("Voice Harness v1.2 Minimal Glassy Experience", () => {
     expect(
       (await within(voiceyPanel).findAllByText(/heroflow-skills/i)).length
     ).toBeGreaterThan(0);
+  });
+
+  it("supports v1.7 Calm Lens Bar switching, Hybrid My Notes saving, Polish Profile GlassSelect & Enhance, Smart Copy menu, and zero native <select>", async () => {
+    const user = userEvent.setup();
+    const client = createInMemoryIpcClient();
+    const { container } = render(<App client={client} initialView="notes" />);
+
+    const lensBar = await screen.findByRole("tablist", {
+      name: "Note view lenses",
+    });
+    expect(within(lensBar).getByRole("tab", { name: /Notes/i })).toBeInTheDocument();
+    expect(within(lensBar).getByRole("tab", { name: /Transcript/i })).toBeInTheDocument();
+    expect(within(lensBar).getByRole("tab", { name: /Private/i })).toBeInTheDocument();
+
+    // Switch to Notes lens, jot Hybrid My Notes, switch Polish Profile via GlassSelect, and Enhance
+    await user.click(within(lensBar).getByRole("tab", { name: /Notes/i }));
+    const myNotes = await screen.findByLabelText("My meeting notes");
+    await user.clear(myNotes);
+    await user.type(myNotes, "- Confirm PipeWire latency budget");
+    await user.tab();
+
+    const profileTrigger = await screen.findByRole("button", {
+      name: "Polish profile",
+    });
+    await user.click(profileTrigger);
+    const options = await screen.findAllByRole("option");
+    expect(options.length).toBeGreaterThan(0);
+    await user.click(options[options.length - 1]);
+
+    await user.click(
+      screen.getByRole("button", { name: /^(Enhance|Re-enhance)$/i })
+    );
+    expect(await screen.findByLabelText("Enhanced notes sheet")).toBeInTheDocument();
+
+    // Smart Copy dropdown popover (zero native <select>)
+    await user.click(screen.getByRole("button", { name: "Copy format options" }));
+    const copyMenu = await screen.findByRole("menu", { name: "Copy format menu" });
+    expect(within(copyMenu).getByRole("menuitem", { name: "Copy Notes" })).toBeInTheDocument();
+    expect(within(copyMenu).getByRole("menuitem", { name: "Copy Transcript" })).toBeInTheDocument();
+    expect(within(copyMenu).getByRole("menuitem", { name: "Copy All" })).toBeInTheDocument();
+    await user.click(within(copyMenu).getByRole("menuitem", { name: "Copy Notes" }));
+
+    // Private notes textarea takes 0 px (not mounted) while on Notes or Transcript
+    expect(screen.queryByLabelText("Private scratchpad notes")).not.toBeInTheDocument();
+    await user.click(within(lensBar).getByRole("tab", { name: /Transcript/i }));
+    expect(screen.queryByLabelText("Private scratchpad notes")).not.toBeInTheDocument();
+
+    await user.click(within(lensBar).getByRole("tab", { name: /Private/i }));
+    expect(await screen.findByLabelText("Private scratchpad notes")).toBeInTheDocument();
+
+    expect(container.querySelector("select")).toBeNull();
+  });
+
+  it("opens in-note Ctrl+F transcript find pill, filters matches, steps matches, and closes cleanly", async () => {
+    const user = userEvent.setup();
+    const client = createInMemoryIpcClient();
+    const { container } = render(<App client={client} initialView="notes" />);
+
+    await screen.findByRole("tablist", { name: "Note view lenses" });
+
+    // Trigger Ctrl+F shortcut -> switches to Transcript lens and opens Find pill
+    await user.keyboard("{Control>}f{/Control}");
+    const findRegion = await screen.findByRole("search", {
+      name: "Find in transcript",
+    });
+    const findInput = within(findRegion).getByLabelText("Search transcript text");
+    await user.type(findInput, "a");
+
+    await waitFor(() => {
+      const countText = findRegion.textContent ?? "";
+      expect(countText).toMatch(/1 \/ [1-9]\d*/);
+    });
+    expect(container.querySelector(".vh-transcript-block.is-find-active")).toBeInTheDocument();
+
+    // Step to next match and back
+    await user.click(within(findRegion).getByRole("button", { name: "Next match" }));
+    await user.click(within(findRegion).getByRole("button", { name: "Previous match" }));
+
+    // Close find pill with circular close button
+    await user.click(
+      within(findRegion).getByRole("button", { name: "Close transcript find" })
+    );
+    expect(
+      screen.queryByRole("search", { name: "Find in transcript" })
+    ).not.toBeInTheDocument();
+  });
+
+  it("toggles live recording Pause / Resume cleanly on the unified live strip", async () => {
+    const user = userEvent.setup();
+    const client = createInMemoryIpcClient();
+    render(<App client={client} />);
+
+    await screen.findByRole("heading", { name: "Voice Harness" });
+    await user.click(screen.getByRole("button", { name: /Record Meeting/i }));
+
+    const pauseBtn = await screen.findByRole("button", { name: /^Pause$/i });
+    expect(pauseBtn).toHaveAttribute("aria-pressed", "false");
+
+    await user.click(pauseBtn);
+    const resumeBtn = await screen.findByRole("button", { name: /^Resume$/i });
+    expect(resumeBtn).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText(/Paused Meeting/i)).toBeInTheDocument();
+
+    await user.click(resumeBtn);
+    expect(await screen.findByRole("button", { name: /^Pause$/i })).toHaveAttribute(
+      "aria-pressed",
+      "false"
+    );
+
+    await user.click(
+      screen.getByRole("button", { name: /Finish & Transcribe/i })
+    );
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: /Finish & Transcribe/i })
+      ).not.toBeInTheDocument();
+    });
+  });
+
+  it("renders Settings Skills tab (Mine Patterns, Draft Proposals, Approve to Active), Dock Update badge & Update & Relaunch with zero native <select>", async () => {
+    const user = userEvent.setup();
+    const baseClient = createInMemoryIpcClient();
+    const client = {
+      ...baseClient,
+      checkForAppUpdate: async () => ({
+        currentVersion: "1.7.0",
+        latestVersion: "1.8.0",
+        updateAvailable: true,
+        releaseName: "Voice Harness v1.8.0",
+        releaseUrl:
+          "https://github.com/diononline-un/voice-harness/releases/tag/v1.8.0",
+        releaseNotes: "Local speedups and Wayland polish.",
+        publishedAt: "2026-12-27T00:00:00Z",
+        installChannel: "app_image" as const,
+        assetName: "VoiceHarness_1.8.0_amd64.AppImage",
+        assetDownloadUrl:
+          "https://github.com/diononline-un/voice-harness/releases/download/v1.8.0/VoiceHarness_1.8.0_amd64.AppImage",
+        assetSizeBytes: 58_400_000,
+        linuxUpdateCommand: "echo update",
+        checkedAt: "2026-12-27T00:00:00Z",
+      }),
+    };
+
+    const { container } = render(<App client={client} initialView="notes" />);
+
+    // Calm Dock Update badge appears after quiet startup check
+    const updateBadge = await screen.findByRole("button", {
+      name: /Update v1\.8\.0 available/i,
+    });
+    expect(updateBadge).toBeInTheDocument();
+    await user.click(updateBadge);
+
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    expect(dialog.querySelector("select")).toBeNull();
+
+    // Update & Relaunch control is rendered inside App Updates card
+    const updatesCard = within(dialog).getByLabelText(
+      "App updates and GitHub releases"
+    );
+    const applyBtn = await within(updatesCard).findByRole("button", {
+      name: "Update & Relaunch",
+    });
+    expect(applyBtn).toBeInTheDocument();
+    await user.click(applyBtn);
+    expect(
+      await within(updatesCard).findByText(/Applied v1\.8\.0 in place/i)
+    ).toBeInTheDocument();
+
+    // Switch to Skills tab -> Mine Patterns Now -> Draft Proposals -> Approve into Active
+    await user.click(within(dialog).getByRole("button", { name: /^Skills/i }));
+    expect(dialog.querySelector("select")).toBeNull();
+
+    await user.click(
+      await within(dialog).findByRole("button", { name: "Mine Patterns Now" })
+    );
+    const draftsCard = await within(dialog).findByLabelText(
+      "Draft skill proposals"
+    );
+    expect(
+      within(draftsCard).getByText(/Mined Architecture & Sync Playbook/i)
+    ).toBeInTheDocument();
+
+    const approveButtons = within(draftsCard).getAllByRole("button", {
+      name: "Approve",
+    });
+    expect(approveButtons.length).toBeGreaterThanOrEqual(1);
+    await user.click(approveButtons[0]);
+
+    const libraryCard = within(dialog).getByLabelText("Skills library");
+    await waitFor(() => {
+      expect(
+        within(libraryCard).getByText(/Mined Architecture & Sync Playbook/i)
+      ).toBeInTheDocument();
+    });
+    expect(container.querySelector("select")).toBeNull();
   });
 });

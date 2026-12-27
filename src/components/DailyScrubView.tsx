@@ -1,5 +1,6 @@
 import React from "react";
 import type {
+  CaptureSummary,
   CommitmentItem,
   DailyScrubSnapshot,
   PreCallBrief,
@@ -7,9 +8,20 @@ import type {
 } from "../types";
 import { IconBrief, IconCalendar, IconMoon, IconRadio } from "./Icons";
 
+export interface DailyScrubUpcomingEvent {
+  id: string;
+  title: string;
+  timeLabel: string;
+  isLive?: boolean;
+  sourceHint?: string | null;
+  sourceLabel?: string | null;
+}
+
 export interface DailyScrubViewProps {
   scrub: DailyScrubSnapshot | null;
   allCommitments: CommitmentItem[];
+  recentCaptures?: CaptureSummary[];
+  upcomingEvents?: DailyScrubUpcomingEvent[];
   onOpenCapture: (captureId: string, jumpMs?: number) => void;
   onStartMeetingForEvent: (title: string) => void;
   onMarkCommitmentDone: (commitmentId: string) => Promise<void>;
@@ -43,6 +55,8 @@ function isOverdue(iso: string | null): boolean {
 export function DailyScrubView({
   scrub,
   allCommitments,
+  recentCaptures = [],
+  upcomingEvents = [],
   onOpenCapture,
   onStartMeetingForEvent,
   onMarkCommitmentDone,
@@ -62,6 +76,22 @@ export function DailyScrubView({
   const uniqueDeferredItems = deferredItems.filter((c) => !dueIds.has(c.id));
   const preCallBriefs = scrub?.preCallBriefs ?? [];
   const recentRecaps = scrub?.yesterdayRecaps ?? [];
+  const fallbackCaptures = recentRecaps.length === 0 ? recentCaptures.slice(0, 5) : [];
+
+  const briefIds = new Set(preCallBriefs.map((b) => b.calendarEventId));
+  const briefTitles = new Set(
+    preCallBriefs.map((b) => b.eventTitle.trim().toLowerCase())
+  );
+  const remainingUpcomingEvents = upcomingEvents.filter(
+    (ev) =>
+      !briefIds.has(ev.id) && !briefTitles.has(ev.title.trim().toLowerCase())
+  );
+
+  const captureByTitle = new Map<string, CaptureSummary>();
+  for (const cap of recentCaptures) {
+    const key = cap.title.trim().toLowerCase();
+    if (!captureByTitle.has(key)) captureByTitle.set(key, cap);
+  }
 
   const renderCommitmentRow = (item: CommitmentItem) => {
     const overdue = isOverdue(item.deadlineAt);
@@ -157,25 +187,6 @@ export function DailyScrubView({
           </p>
         </div>
         <div className="vh-inline-actions">
-          {onOpenRitual && (
-            <>
-              <button
-                type="button"
-                className="vh-pill-btn"
-                onClick={() => onOpenRitual("morning_braindump")}
-              >
-                Morning Braindump
-              </button>
-              <button
-                type="button"
-                className="vh-pill-btn"
-                onClick={() => onOpenRitual("evening_shutdown")}
-              >
-                <IconMoon size={13} />
-                <span>Evening Shutdown</span>
-              </button>
-            </>
-          )}
           <button
             type="button"
             className="vh-ghost-pill"
@@ -208,134 +219,266 @@ export function DailyScrubView({
         </div>
       </div>
 
-      {/* Pre-Call Briefs (Granola silence-over-filler: omitted when no real history exists) */}
-      {preCallBriefs.length > 0 && (
-        <div className="vh-scrub-section">
-          <h3 className="vh-setting-heading">Pre-Call Briefs</h3>
-          <div className="vh-brief-grid">
-            {preCallBriefs.map((brief: PreCallBrief, idx: number) => (
-              <article key={brief.calendarEventId} className="vh-brief-card">
-                <div className="vh-brief-card-top">
-                  <div>
-                    <span className="vh-meta-pill num">{brief.timeLabel}</span>
-                    <h4 className="vh-brief-title">{brief.eventTitle}</h4>
-                  </div>
-                  <button
-                    type="button"
-                    className={
-                      idx === 0
-                        ? "vh-pill-btn vh-pill-btn-primary"
-                        : "vh-pill-btn"
-                    }
-                    onClick={() => onStartMeetingForEvent(brief.eventTitle)}
-                  >
-                    <IconRadio size={13} />
-                    <span>Record Meeting</span>
-                  </button>
-                </div>
+      {/* Balanced 2-Column Scrub Grid */}
+      <div className="vh-scrub-grid">
+        {/* Left Column: Debts to Settle & Recent History */}
+        <div className="vh-scrub-col" aria-label="Debts and recent history">
+          <div className="vh-scrub-section">
+            <h3 className="vh-setting-heading">Debts to Settle</h3>
+            <h4 className="vh-micro-label">Due Today &amp; Overdue</h4>
+            {dueItems.length === 0 ? (
+              <p className="vh-muted-copy">
+                No commitments due today. All clear.
+              </p>
+            ) : (
+              <div className="vh-commitment-list">
+                {dueItems.map(renderCommitmentRow)}
+              </div>
+            )}
 
-                {brief.lastMeetingTitle && (
-                  <div className="vh-brief-history">
-                    <span className="vh-micro-label">Last call</span>
+            {uniqueDeferredItems.length > 0 && (
+              <>
+                <h4 className="vh-micro-label">Deferred Commitments</h4>
+                <div className="vh-commitment-list">
+                  {uniqueDeferredItems.map(renderCommitmentRow)}
+                </div>
+              </>
+            )}
+          </div>
+
+          <div className="vh-scrub-section">
+            <h3 className="vh-setting-heading">Recent Meetings &amp; Notes</h3>
+            {recentRecaps.length > 0 ? (
+              <div className="vh-recap-list">
+                {recentRecaps.map((rec) => (
+                  <button
+                    key={rec.captureId}
+                    type="button"
+                    className="vh-recap-row"
+                    onClick={() => onOpenCapture(rec.captureId)}
+                  >
+                    <div className="vh-recap-row-top">
+                      <strong>{rec.title}</strong>
+                      <span className="vh-meta-fact num">
+                        {formatHoursMinutes(rec.durationMs)}
+                        {rec.openCommitmentCount > 0
+                          ? ` · ${rec.openCommitmentCount} open`
+                          : ""}
+                      </span>
+                    </div>
+                    <p className="vh-muted-copy">{rec.summaryExcerpt}</p>
+                  </button>
+                ))}
+              </div>
+            ) : fallbackCaptures.length > 0 ? (
+              <div className="vh-recap-list">
+                {fallbackCaptures.map((cap) => (
+                  <button
+                    key={cap.id}
+                    type="button"
+                    className="vh-recap-row"
+                    onClick={() => onOpenCapture(cap.id)}
+                  >
+                    <div className="vh-recap-row-top">
+                      <strong>{cap.title}</strong>
+                      <span className="vh-meta-fact num">
+                        {formatHoursMinutes(cap.durationMs)} · {cap.dateGroup}
+                      </span>
+                    </div>
                     <p className="vh-muted-copy">
-                      {brief.lastMeetingCaptureId ? (
-                        <button
-                          type="button"
-                          className="vh-inline-link"
-                          onClick={() =>
-                            onOpenCapture(brief.lastMeetingCaptureId!)
-                          }
-                        >
-                          {brief.lastMeetingTitle}
-                        </button>
-                      ) : (
-                        brief.lastMeetingTitle
-                      )}
-                      {brief.lastMeetingSummary
-                        ? ` — ${brief.lastMeetingSummary}`
+                      {cap.area}
+                      {cap.subArea ? ` · ${cap.subArea}` : ""}
+                      {cap.tags.length > 0
+                        ? ` · ${cap.tags.slice(0, 3).map((t) => `#${t}`).join(" ")}`
                         : ""}
                     </p>
-                  </div>
-                )}
-
-                {(brief.iOweItems.length > 0 ||
-                  brief.theyOweItems.length > 0) && (
-                  <div className="vh-brief-ledger">
-                    {brief.iOweItems.map((c) => (
-                      <div key={c.id} className="vh-brief-ledger-line">
-                        <span className="vh-dir-badge is-i-owe">I owe</span>
-                        <span>{c.text}</span>
-                      </div>
-                    ))}
-                    {brief.theyOweItems.map((c) => (
-                      <div key={c.id} className="vh-brief-ledger-line">
-                        <span className="vh-dir-badge is-they-owe">
-                          They owe
-                        </span>
-                        <span>{c.text}</span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </article>
-            ))}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <p className="vh-muted-copy">
+                No recent meetings or notes yet. Start a recording to build your archive.
+              </p>
+            )}
           </div>
         </div>
-      )}
 
-      {/* Due Today & Overdue */}
-      <div className="vh-scrub-section">
-        <h3 className="vh-setting-heading">Due Today &amp; Overdue</h3>
-        {dueItems.length === 0 ? (
-          <p className="vh-muted-copy">
-            No commitments due today. All clear.
-          </p>
-        ) : (
-          <div className="vh-commitment-list">
-            {dueItems.map(renderCommitmentRow)}
+        {/* Right Column: Today's Schedule, Pre-Call Briefs & Daily Rituals */}
+        <div className="vh-scrub-col" aria-label="Today's schedule and rituals">
+          {preCallBriefs.length > 0 && (
+            <div className="vh-scrub-section">
+              <h3 className="vh-setting-heading">Pre-Call Briefs</h3>
+              <div className="vh-brief-grid">
+                {preCallBriefs.map((brief: PreCallBrief, idx: number) => (
+                  <article key={brief.calendarEventId} className="vh-brief-card">
+                    <div className="vh-brief-card-top">
+                      <div>
+                        <span className="vh-meta-pill num">{brief.timeLabel}</span>
+                        <h4 className="vh-brief-title">{brief.eventTitle}</h4>
+                      </div>
+                      <button
+                        type="button"
+                        className={
+                          idx === 0
+                            ? "vh-pill-btn vh-pill-btn-primary"
+                            : "vh-pill-btn"
+                        }
+                        onClick={() => onStartMeetingForEvent(brief.eventTitle)}
+                      >
+                        <IconRadio size={13} />
+                        <span>Record Meeting</span>
+                      </button>
+                    </div>
+
+                    {brief.lastMeetingTitle && (
+                      <div className="vh-brief-history">
+                        <span className="vh-micro-label">Last call</span>
+                        <p className="vh-muted-copy">
+                          {brief.lastMeetingCaptureId ? (
+                            <button
+                              type="button"
+                              className="vh-inline-link"
+                              onClick={() =>
+                                onOpenCapture(brief.lastMeetingCaptureId!)
+                              }
+                            >
+                              {brief.lastMeetingTitle}
+                            </button>
+                          ) : (
+                            brief.lastMeetingTitle
+                          )}
+                          {brief.lastMeetingSummary
+                            ? ` — ${brief.lastMeetingSummary}`
+                            : ""}
+                        </p>
+                      </div>
+                    )}
+
+                    {(brief.iOweItems.length > 0 ||
+                      brief.theyOweItems.length > 0) && (
+                      <div className="vh-brief-ledger">
+                        {brief.iOweItems.map((c) => (
+                          <div key={c.id} className="vh-brief-ledger-line">
+                            <span className="vh-dir-badge is-i-owe">I owe</span>
+                            <span>{c.text}</span>
+                          </div>
+                        ))}
+                        {brief.theyOweItems.map((c) => (
+                          <div key={c.id} className="vh-brief-ledger-line">
+                            <span className="vh-dir-badge is-they-owe">
+                              They owe
+                            </span>
+                            <span>{c.text}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </article>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="vh-scrub-section">
+            <h3 className="vh-setting-heading">Today&apos;s Schedule</h3>
+            {remainingUpcomingEvents.length > 0 ? (
+              <div className="vh-commitment-list">
+                {remainingUpcomingEvents.map((ev) => {
+                  const matchedCapture = captureByTitle.get(
+                    ev.title.trim().toLowerCase()
+                  );
+                  return (
+                    <div key={ev.id} className="vh-commitment-row">
+                      <div className="vh-commitment-main">
+                        <div className="vh-commitment-badges">
+                          <span className="vh-meta-pill num">{ev.timeLabel}</span>
+                          {ev.isLive && (
+                            <span className="vh-rec-badge">Live</span>
+                          )}
+                          {(ev.sourceHint || ev.sourceLabel) && (
+                            <span className="vh-meta-fact">{ev.sourceHint || ev.sourceLabel}</span>
+                          )}
+                        </div>
+                        <p className="vh-commitment-text">{ev.title}</p>
+                      </div>
+                      <div className="vh-commitment-actions">
+                        {matchedCapture && (
+                          <button
+                            type="button"
+                            className="vh-ghost-pill"
+                            onClick={() => onOpenCapture(matchedCapture.id)}
+                          >
+                            Open
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="vh-pill-btn"
+                          onClick={() => onStartMeetingForEvent(ev.title)}
+                        >
+                          <IconRadio size={12} />
+                          <span>Record</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : preCallBriefs.length === 0 ? (
+              <p className="vh-muted-copy">
+                No upcoming meetings scheduled. Connect a calendar in Settings or start a recording.
+              </p>
+            ) : (
+              <p className="vh-muted-copy">
+                All upcoming calls are covered in Pre-Call Briefs above.
+              </p>
+            )}
           </div>
-        )}
-      </div>
 
-      {/* Deferred / Slipped Tracker */}
-      {uniqueDeferredItems.length > 0 && (
-        <div className="vh-scrub-section">
-          <h3 className="vh-setting-heading">
-            Deferred Commitments
-          </h3>
-          <div className="vh-commitment-list">
-            {uniqueDeferredItems.map(renderCommitmentRow)}
-          </div>
-        </div>
-      )}
-
-      {/* Recent Meeting Recaps */}
-      {recentRecaps.length > 0 && (
-        <div className="vh-scrub-section">
-          <h3 className="vh-setting-heading">Recent Recaps</h3>
-          <div className="vh-recap-list">
-            {recentRecaps.map((rec) => (
-              <button
-                key={rec.captureId}
-                type="button"
-                className="vh-recap-row"
-                onClick={() => onOpenCapture(rec.captureId)}
-              >
-                <div className="vh-recap-row-top">
-                  <strong>{rec.title}</strong>
-                  <span className="vh-meta-fact num">
-                    {formatHoursMinutes(rec.durationMs)}
-                    {rec.openCommitmentCount > 0
-                      ? ` · ${rec.openCommitmentCount} open`
-                      : ""}
-                  </span>
+          {onOpenRitual && (
+            <div className="vh-scrub-section">
+              <h3 className="vh-setting-heading">Daily Rituals</h3>
+              <div className="vh-commitment-list">
+                <div className="vh-commitment-row">
+                  <div className="vh-commitment-main">
+                    <strong className="vh-commitment-text">Morning Braindump</strong>
+                    <p className="vh-muted-copy">
+                      Capture today&apos;s priorities and extract commitments in one pass.
+                    </p>
+                  </div>
+                  <div className="vh-commitment-actions">
+                    <button
+                      type="button"
+                      className="vh-pill-btn vh-pill-btn-primary"
+                      onClick={() => onOpenRitual("morning_braindump")}
+                    >
+                      Morning Braindump
+                    </button>
+                  </div>
                 </div>
-                <p className="vh-muted-copy">{rec.summaryExcerpt}</p>
-              </button>
-            ))}
-          </div>
+                <div className="vh-commitment-row">
+                  <div className="vh-commitment-main">
+                    <strong className="vh-commitment-text">Evening Shutdown</strong>
+                    <p className="vh-muted-copy">
+                      Close open loops, defer carry-overs, and wrap up the day cleanly.
+                    </p>
+                  </div>
+                  <div className="vh-commitment-actions">
+                    <button
+                      type="button"
+                      className="vh-pill-btn"
+                      onClick={() => onOpenRitual("evening_shutdown")}
+                    >
+                      <IconMoon size={13} />
+                      <span>Evening Shutdown</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
-      )}
+      </div>
     </section>
   );
 }

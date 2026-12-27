@@ -1039,6 +1039,12 @@ pub struct CaptureWorkbenchPrefs {
     pub paste_shortcut_style: String,
     #[serde(default = "default_true")]
     pub auto_wrap_meetings: bool,
+    #[serde(default = "default_true")]
+    pub minimize_to_tray_on_close: bool,
+    #[serde(default)]
+    pub launch_at_login: bool,
+    #[serde(default = "default_true")]
+    pub auto_tag_on_transcribe: bool,
 }
 
 impl Default for CaptureWorkbenchPrefs {
@@ -1051,6 +1057,9 @@ impl Default for CaptureWorkbenchPrefs {
             auto_paste_dictation: false,
             paste_shortcut_style: default_paste_shortcut_style(),
             auto_wrap_meetings: true,
+            minimize_to_tray_on_close: true,
+            launch_at_login: false,
+            auto_tag_on_transcribe: true,
         }
     }
 }
@@ -1933,15 +1942,26 @@ mod prefs_tests {
         assert!(!parsed.auto_paste_dictation);
         assert_eq!(parsed.paste_shortcut_style, "ctrl_v");
         assert!(parsed.auto_wrap_meetings);
+        assert!(parsed.minimize_to_tray_on_close);
+        assert!(!parsed.launch_at_login);
+        assert!(parsed.auto_tag_on_transcribe);
 
-        let explicit_off: CaptureWorkbenchPrefs =
-            serde_json::from_str(r#"{"autoWrapMeetings":false}"#).unwrap();
+        let explicit_off: CaptureWorkbenchPrefs = serde_json::from_str(
+            r#"{"autoWrapMeetings":false,"minimizeToTrayOnClose":false,"launchAtLogin":true,"autoTagOnTranscribe":false}"#,
+        )
+        .unwrap();
         assert!(!explicit_off.auto_wrap_meetings);
+        assert!(!explicit_off.minimize_to_tray_on_close);
+        assert!(explicit_off.launch_at_login);
+        assert!(!explicit_off.auto_tag_on_transcribe);
 
         let defaults = CaptureWorkbenchPrefs::default();
         assert!(!defaults.auto_paste_dictation);
         assert_eq!(defaults.paste_shortcut_style, "ctrl_v");
         assert!(defaults.auto_wrap_meetings);
+        assert!(defaults.minimize_to_tray_on_close);
+        assert!(!defaults.launch_at_login);
+        assert!(defaults.auto_tag_on_transcribe);
     }
 
     struct StubLevelCaptureSource {

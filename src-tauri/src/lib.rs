@@ -70,6 +70,8 @@ pub fn run() {
             let service = VhService::open(&db_path, &config_dir)
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)?;
             let _ = service.enable_native_local_asr(true);
+            let prefs = service.get_capture_workbench_prefs().unwrap_or_default();
+            tray_and_trigger::set_minimize_to_tray_on_close(prefs.minimize_to_tray_on_close);
 
             let app_handle = app.handle().clone();
             let watcher = service
@@ -91,6 +93,14 @@ pub fn run() {
                 }
             }
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if crate::tray_and_trigger::should_hide_on_window_close() {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::bootstrap_workbench,
@@ -262,6 +272,8 @@ pub fn run() {
             commands::refine_harness_skill_llm,
             commands::refresh_project_rolling_brief,
             commands::set_tray_recording_state,
+            commands::auto_tag_and_classify_capture,
+            commands::build_notion_ready_markdown,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Voice Harness Tauri application")

@@ -217,6 +217,9 @@ const DEFAULT_PREFS: CaptureWorkbenchPrefs = {
   copyDictationToClipboard: false,
   preferredMicDeviceId: null,
   autoWrapMeetings: true,
+  minimizeToTrayOnClose: true,
+  launchAtLogin: false,
+  autoTagOnTranscribe: true,
 };
 
 function applyCustomCssToDom(customCss: string): void {
@@ -472,12 +475,41 @@ export function App({
   const noteMenuRef = useRef<HTMLDivElement | null>(null);
   const focusCanvasRef = useRef<HTMLElement | null>(null);
 
-  // Modals
+  // Modals & inline mainframe settings
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsReturnToHome, setSettingsReturnToHome] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("models");
   const [searchOpen, setSearchOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+
+  const openSettings = useCallback(
+    (tab: SettingsTab = "models") => {
+      setSettingsTab(tab);
+      if (mode === "home") {
+        setSettingsReturnToHome(true);
+        setMode("notes");
+      } else {
+        setSettingsReturnToHome(false);
+      }
+      setSettingsOpen(true);
+    },
+    [mode]
+  );
+
+  const closeSettings = useCallback(() => {
+    setSettingsOpen(false);
+    if (settingsReturnToHome) {
+      setSettingsReturnToHome(false);
+      setMode("home");
+    }
+  }, [settingsReturnToHome]);
+
+  const navigateToMode = useCallback((nextMode: AppMode) => {
+    setSettingsOpen(false);
+    setSettingsReturnToHome(false);
+    setMode(nextMode);
+  }, []);
 
   const toastTimerRef = useRef<number | null>(null);
   const showToast = useCallback((msg: string) => {
@@ -531,6 +563,25 @@ export function App({
   // Attach global magnetic hover effect once
   useEffect(() => attachMagneticHover(document), []);
 
+  // Suppress WebKitGTK raw right-click ("Reload") everywhere except editable fields
+  useEffect(() => {
+    const onContextMenu = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable ||
+          Boolean(target.closest?.('input, textarea, [contenteditable="true"]')))
+      ) {
+        return;
+      }
+      e.preventDefault();
+    };
+    window.addEventListener("contextmenu", onContextMenu);
+    return () => window.removeEventListener("contextmenu", onContextMenu);
+  }, []);
+
   // Live-reload custom ~/.config/voice-harness/theme.css into DOM
   useEffect(() => {
     let active = true;
@@ -577,12 +628,12 @@ export function App({
     };
   }, [client]);
 
-  // Reset main scroll container when switching primary workspace views
+  // Reset main scroll container when switching primary workspace views or inline settings
   useEffect(() => {
     if (focusCanvasRef.current) {
       focusCanvasRef.current.scrollTop = 0;
     }
-  }, [mode]);
+  }, [mode, settingsOpen]);
 
   // Close Note overflow menu & Smart Copy menu on click-outside / Escape
   useEffect(() => {
@@ -1493,6 +1544,11 @@ export function App({
             : "Transcription failed — check Settings → Models"
         );
       }
+      if (!transcriptionFailed && capturePrefs.autoTagOnTranscribe !== false) {
+        await client
+          .autoTagAndClassifyCapture(finalCapture.id)
+          .catch(() => null);
+      }
       let autoWrapped = false;
       if (
         !transcriptionFailed &&
@@ -1565,6 +1621,7 @@ export function App({
   }, [
     activeWorkspaceId,
     capturePrefs.autoPasteDictation,
+    capturePrefs.autoTagOnTranscribe,
     capturePrefs.autoWrapMeetings,
     capturePrefs.copyDictationToClipboard,
     capturePrefs.pasteShortcutStyle,
@@ -1991,62 +2048,134 @@ export function App({
     showToast("Restored note.");
   }, [openCapture, showToast]);
 
+  const deleteCaptureWithUndo = useCallback(
+    async (deletedId: string, deletedTitle: string) => {
+      setBusyAction("delete-note");
+      try {
+        const prevPending = pendingDeleteRef.current;
+        if (prevPending) {
+          await commitPendingDelete(prevPending);
+        }
+        setNoteMenuOpen(false);
+        setConfirmDeleteNote(false);
+        setPendingDeletedIds((prev) => {
+          const next = new Set(prev);
+          next.add(deletedId);
+          return next;
+        });
+
+        if (activeCaptureIdRef.current === deletedId) {
+          const remaining = flattenArchive(archive).filter(
+            (c) =>
+              c.id !== deletedId &&
+              c.id !== prevPending?.id &&
+              !pendingDeletedIds.has(c.id)
+          );
+          if (remaining.length > 0) {
+            await openCapture(remaining[0].id);
+          } else {
+            activeCaptureIdRef.current = null;
+            setActiveCapture(null);
+            setMediaStreamUrl(null);
+          }
+        }
+
+        const pendingObj = {
+          id: deletedId,
+          title: deletedTitle,
+          timer: 0,
+        };
+        pendingObj.timer = window.setTimeout(() => {
+          void commitPendingDelete(pendingObj);
+        }, 6000);
+        pendingDeleteRef.current = pendingObj;
+        if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+        setToast(null);
+        setUndoDeleteBanner({ id: deletedId, title: deletedTitle });
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Could not delete note");
+      } finally {
+        setBusyAction(null);
+      }
+    },
+    [archive, commitPendingDelete, openCapture, pendingDeletedIds, showToast]
+  );
+
   const handleDeleteEntireNote = async () => {
     if (!activeCapture) return;
-    const deletedId = activeCapture.id;
-    const deletedTitle = activeCapture.title;
-    setBusyAction("delete-note");
-    try {
-      const prevPending = pendingDeleteRef.current;
-      if (prevPending) {
-        await commitPendingDelete(prevPending);
-      }
-      setNoteMenuOpen(false);
-      setConfirmDeleteNote(false);
-      setPendingDeletedIds((prev) => {
-        const next = new Set(prev);
-        next.add(deletedId);
-        return next;
-      });
-
-      const remaining = flattenArchive(archive).filter(
-        (c) =>
-          c.id !== deletedId &&
-          c.id !== prevPending?.id &&
-          !pendingDeletedIds.has(c.id)
-      );
-      if (remaining.length > 0) {
-        await openCapture(remaining[0].id);
-      } else {
-        activeCaptureIdRef.current = null;
-        setActiveCapture(null);
-        setMediaStreamUrl(null);
-      }
-
-      const pendingObj = {
-        id: deletedId,
-        title: deletedTitle,
-        timer: 0,
-      };
-      pendingObj.timer = window.setTimeout(() => {
-        void commitPendingDelete(pendingObj);
-      }, 6000);
-      pendingDeleteRef.current = pendingObj;
-      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-      setToast(null);
-      setUndoDeleteBanner({ id: deletedId, title: deletedTitle });
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : "Could not delete note");
-    } finally {
-      setBusyAction(null);
-    }
+    await deleteCaptureWithUndo(activeCapture.id, activeCapture.title);
   };
+
+  const handleAutoTagCapture = useCallback(
+    async (captureId: string) => {
+      if (!activeWorkspaceId) return;
+      setBusyAction("auto-tag");
+      try {
+        await client.autoTagAndClassifyCapture(captureId);
+        await refreshArchive(activeWorkspaceId);
+        await refreshHub(activeWorkspaceId);
+        if (activeCaptureIdRef.current === captureId) {
+          const detail = await client.getCaptureDetail(captureId).catch(() => null);
+          if (detail && activeCaptureIdRef.current === detail.id) {
+            setActiveCapture(detail);
+          }
+        }
+        showToast("Tagged & organized note.");
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : "Could not auto-tag note"
+        );
+      } finally {
+        setBusyAction(null);
+      }
+    },
+    [activeWorkspaceId, client, refreshArchive, refreshHub, showToast]
+  );
+
+  const handleQuickAttachTag = useCallback(
+    async (captureId: string, rawTag: string) => {
+      const clean = rawTag.replace(/^#+/, "").trim();
+      if (!clean) return;
+      try {
+        const tags = await client.attachTag(captureId, clean);
+        setActiveCapture((prev) =>
+          prev && prev.id === captureId ? { ...prev, tags } : prev
+        );
+        if (activeWorkspaceId) {
+          await refreshArchive(activeWorkspaceId);
+        }
+        showToast(`Tagged #${clean}.`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Could not add tag");
+      }
+    },
+    [activeWorkspaceId, client, refreshArchive, showToast]
+  );
+
+  const handleQuickLinkProject = useCallback(
+    async (captureId: string, projectId: string) => {
+      if (!projectId) return;
+      try {
+        await client.linkCaptureToProject(captureId, projectId);
+        if (activeWorkspaceId) {
+          await refreshHub(activeWorkspaceId);
+        }
+        const projName =
+          hub?.projects.find((p) => p.id === projectId)?.name ?? "project";
+        showToast(`Linked note to "${projName}".`);
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : "Could not link note to project"
+        );
+      }
+    },
+    [activeWorkspaceId, client, hub, refreshHub, showToast]
+  );
 
   const handleSendToNotion = async () => {
     if (!activeCapture) return;
     if (!notionConfig?.hasApiKey || !notionConfig.parentId) {
-      setSettingsTab("connectors");
-      setSettingsOpen(true);
+      openSettings("connectors");
       showToast("Add your Notion token & target Page/Database ID in Connectors.");
       return;
     }
@@ -2226,6 +2355,94 @@ export function App({
     for (const c of recentCaptures) map[c.id] = c;
     return map;
   }, [recentCaptures]);
+  const workspaceTags = useMemo(() => {
+    const tagSet = new Set<string>();
+    for (const c of recentCaptures) {
+      for (const t of c.tags) {
+        const clean = t.trim();
+        if (clean) tagSet.add(clean);
+      }
+    }
+    if (activeCapture) {
+      for (const t of activeCapture.tags) {
+        const clean = t.trim();
+        if (clean) tagSet.add(clean);
+      }
+    }
+    return Array.from(tagSet).sort((a, b) => a.localeCompare(b));
+  }, [recentCaptures, activeCapture]);
+
+  const handleQuickMoveToFolder = useCallback(
+    async (captureId: string, folder: string | null) => {
+      if (!activeWorkspaceId) return;
+      const summary = capturesById[captureId];
+      const cleanFolder = folder?.trim() || null;
+      const isUnsortedTarget = cleanFolder?.toLowerCase() === "unsorted";
+      const nextArea: Area = isUnsortedTarget
+        ? "Unsorted"
+        : summary?.area && summary.area !== "Unsorted"
+          ? summary.area
+          : "Meetings";
+      const nextSubArea = isUnsortedTarget ? null : (summary?.subArea ?? null);
+      const nextFolder = isUnsortedTarget ? null : cleanFolder;
+      try {
+        const updated = await client.updateCaptureOrganization(
+          captureId,
+          nextArea,
+          nextSubArea,
+          nextFolder
+        );
+        if (activeCaptureIdRef.current === captureId) {
+          setActiveCapture(updated);
+        }
+        await refreshArchive(activeWorkspaceId);
+        showToast(
+          nextFolder
+            ? `Moved note to "${nextFolder}".`
+            : "Moved note to Unsorted."
+        );
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : "Could not move note"
+        );
+      }
+    },
+    [activeWorkspaceId, capturesById, client, refreshArchive, showToast]
+  );
+
+  const handleQuickTogglePin = useCallback(
+    async (captureId: string, pinned?: boolean) => {
+      const currentPinned =
+        capturesById[captureId]?.pinned ??
+        (activeCapture?.id === captureId ? activeCapture.pinned : false);
+      const nextValue = pinned !== undefined ? pinned : !currentPinned;
+      try {
+        const savedPinned = await client.setCapturePinned(captureId, nextValue);
+        setActiveCapture((prev) =>
+          prev && prev.id === captureId ? { ...prev, pinned: savedPinned } : prev
+        );
+        if (activeWorkspaceId) {
+          await refreshArchive(activeWorkspaceId);
+        }
+        showToast(savedPinned ? "Note pinned." : "Note unpinned.");
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : "Could not update pin"
+        );
+      }
+    },
+    [activeCapture, activeWorkspaceId, capturesById, client, refreshArchive, showToast]
+  );
+
+  const handleQuickDeleteCapture = useCallback(
+    async (captureId: string) => {
+      const title =
+        capturesById[captureId]?.title ??
+        (activeCapture?.id === captureId ? activeCapture.title : "Note");
+      await deleteCaptureWithUndo(captureId, title);
+    },
+    [activeCapture, capturesById, deleteCaptureWithUndo]
+  );
   const linkedProjectId = useMemo(() => {
     if (!activeCapture || !hub) return "";
     return (
@@ -2356,10 +2573,7 @@ export function App({
             <button
               type="button"
               className="vh-update-dock-badge"
-              onClick={() => {
-                setSettingsTab("appearance");
-                setSettingsOpen(true);
-              }}
+              onClick={() => openSettings("appearance")}
               aria-label={`Update v${appUpdateInfo.latestVersion} available`}
             >
               <IconDownload size={13} />
@@ -2382,10 +2596,7 @@ export function App({
           <button
             type="button"
             className="vh-icon-pill"
-            onClick={() => {
-              setSettingsTab("models");
-              setSettingsOpen(true);
-            }}
+            onClick={() => openSettings("models")}
             aria-label="Open Settings"
             title="Settings"
           >
@@ -2394,8 +2605,8 @@ export function App({
         </div>
       )}
 
-      {/* Action Pill Dock — centered sculptural glass on Home, slides to sleek top-center in Workspace */}
-      <header className={`vh-action-dock ${isHome ? "is-launcher" : "is-docked"}`}>
+      {/* Action Pill Dock — centered sculptural glass on Home, floating topbar in Workspace */}
+      <header className={`vh-action-dock ${isHome ? "is-launcher" : "is-docked vh-topbar"}`}>
         {!isHome && (
           <div className="vh-brand-group">
             {sidebarCollapsed && (
@@ -2412,7 +2623,7 @@ export function App({
             <button
               type="button"
               className="vh-brand-pill"
-              onClick={() => setMode("home")}
+              onClick={() => navigateToMode("home")}
               title="Return to Home"
             >
               <VoiceHarnessLogo size={22} />
@@ -2455,7 +2666,11 @@ export function App({
               <button
                 type="button"
                 className="vh-hero-pill vh-hero-pill-record vh-magnetic"
-                onClick={() => void startRecordingNow("Capture-Meeting")}
+                onClick={() => {
+                  setSettingsOpen(false);
+                  setSettingsReturnToHome(false);
+                  void startRecordingNow("Capture-Meeting");
+                }}
                 title="Start Meeting capture (Mic + System audio + Diarization)"
               >
                 <IconRadio size={16} />
@@ -2464,7 +2679,11 @@ export function App({
               <button
                 type="button"
                 className="vh-hero-pill vh-magnetic"
-                onClick={() => void startRecordingNow("Capture-Single")}
+                onClick={() => {
+                  setSettingsOpen(false);
+                  setSettingsReturnToHome(false);
+                  void startRecordingNow("Capture-Single");
+                }}
                 title="Quick voice dictation (Microphone only · Ctrl+Shift+D)"
               >
                 <IconMic size={16} />
@@ -2474,31 +2693,28 @@ export function App({
           )}
 
           {!isHome && (
-            <>
-              <span className="vh-dock-divider" aria-hidden="true" />
-              <button
-                type="button"
-                className={`vh-hero-pill vh-magnetic ${
-                  mode === "scrub" ? "is-active" : ""
-                }`}
-                onClick={() => setMode("scrub")}
-                title="Daily Scrub · Morning Brief & Pre-Call Prep"
-              >
-                <IconBrief size={15} />
-                <span>Daily Scrub</span>
-                {dueTodayCount > 0 && (
-                  <span className="vh-pill-badge num">{dueTodayCount}</span>
-                )}
-              </button>
-            </>
+            <button
+              type="button"
+              className={`vh-hero-pill vh-magnetic ${
+                !settingsOpen && mode === "scrub" ? "is-active" : ""
+              }`}
+              onClick={() => navigateToMode("scrub")}
+              title="Daily Scrub · Morning Brief & Pre-Call Prep"
+            >
+              <IconBrief size={15} />
+              <span>Daily Scrub</span>
+              {dueTodayCount > 0 && (
+                <span className="vh-pill-badge num">{dueTodayCount}</span>
+              )}
+            </button>
           )}
 
           <button
             type="button"
             className={`vh-hero-pill vh-magnetic ${
-              mode === "calendar" ? "is-active" : ""
+              !settingsOpen && mode === "calendar" ? "is-active" : ""
             }`}
-            onClick={() => setMode("calendar")}
+            onClick={() => navigateToMode("calendar")}
           >
             <IconCalendar size={16} />
             <span>Calendar</span>
@@ -2508,9 +2724,13 @@ export function App({
             <button
               type="button"
               className={`vh-hero-pill vh-magnetic ${
-                mode === "split" ? "is-active" : ""
+                !settingsOpen && mode === "split" ? "is-active" : ""
               }`}
-              onClick={() => setMode((m) => (m === "split" ? "notes" : "split"))}
+              onClick={() => {
+                setSettingsOpen(false);
+                setSettingsReturnToHome(false);
+                setMode((m) => (m === "split" ? "notes" : "split"));
+              }}
               title="Calendar & Notes Split View"
             >
               <IconColumns size={15} />
@@ -2521,9 +2741,9 @@ export function App({
           <button
             type="button"
             className={`vh-hero-pill vh-magnetic ${
-              mode === "notes" ? "is-active" : ""
+              !settingsOpen && mode === "notes" ? "is-active" : ""
             }`}
-            onClick={() => setMode("notes")}
+            onClick={() => navigateToMode("notes")}
           >
             <IconNote size={16} />
             <span>Notes</span>
@@ -2533,10 +2753,10 @@ export function App({
             <button
               type="button"
               className={`vh-hero-pill vh-magnetic ${
-                mode === "review" ? "is-active" : ""
+                !settingsOpen && mode === "review" ? "is-active" : ""
               }`}
               onClick={() => {
-                setMode("review");
+                navigateToMode("review");
                 if (activeWorkspaceId) {
                   void refreshWeeklyReview(activeWorkspaceId, reviewPeriodDays);
                 }
@@ -2555,10 +2775,7 @@ export function App({
               <button
                 type="button"
                 className="vh-update-dock-badge"
-                onClick={() => {
-                  setSettingsTab("appearance");
-                  setSettingsOpen(true);
-                }}
+                onClick={() => openSettings("appearance")}
                 aria-label={`Update v${appUpdateInfo.latestVersion} available`}
               >
                 <IconDownload size={13} />
@@ -2580,10 +2797,14 @@ export function App({
             </button>
             <button
               type="button"
-              className="vh-icon-pill"
+              className={`vh-icon-pill ${settingsOpen ? "is-active" : ""}`}
+              aria-pressed={settingsOpen}
               onClick={() => {
-                setSettingsTab("models");
-                setSettingsOpen(true);
+                if (settingsOpen) {
+                  closeSettings();
+                } else {
+                  openSettings("models");
+                }
               }}
               aria-label="Open Settings"
               title="Settings"
@@ -2790,10 +3011,7 @@ export function App({
           <button
             type="button"
             className="vh-pill-btn vh-pill-btn-primary"
-            onClick={() => {
-              setSettingsTab("models");
-              setSettingsOpen(true);
-            }}
+            onClick={() => openSettings("models")}
           >
             Open Setup
           </button>
@@ -2838,15 +3056,20 @@ export function App({
               selectedPersonId={selectedPersonId}
               knownSpeakersByCapture={knownSpeakersByCapture}
               customFolders={customFolders}
+              workspaceTags={workspaceTags}
               sortRules={sortRules}
               widthPx={sidebarWidth}
               onResizeWidth={handleResizeSidebar}
               onCollapse={() => setSidebarCollapsed(true)}
               onSelectCapture={(id) => {
+                setSettingsOpen(false);
+                setSettingsReturnToHome(false);
                 if (mode !== "split") setMode("notes");
                 void openCapture(id);
               }}
               onSelectProject={(proj) => {
+                setSettingsOpen(false);
+                setSettingsReturnToHome(false);
                 setSelectedProjectId((prev) =>
                   prev === proj.id ? null : proj.id
                 );
@@ -2854,6 +3077,8 @@ export function App({
                 if (mode !== "split") setMode("notes");
               }}
               onSelectPerson={(person) => {
+                setSettingsOpen(false);
+                setSettingsReturnToHome(false);
                 setSelectedPersonId((prev) =>
                   prev === person.id ? null : person.id
                 );
@@ -2915,6 +3140,12 @@ export function App({
                 setSortRules(rules);
                 if (activeWorkspaceId) void refreshArchive(activeWorkspaceId, rules);
               }}
+              onQuickAttachTag={handleQuickAttachTag}
+              onQuickLinkProject={handleQuickLinkProject}
+              onQuickMoveToFolder={handleQuickMoveToFolder}
+              onQuickTogglePin={handleQuickTogglePin}
+              onQuickDeleteCapture={handleQuickDeleteCapture}
+              onQuickAutoTag={handleAutoTagCapture}
               onOpenSearch={() => setSearchOpen(true)}
               onOpenImport={() => setImportOpen(true)}
             />
@@ -2922,13 +3153,499 @@ export function App({
 
           <main
             ref={focusCanvasRef}
-            className={`vh-focus-canvas ${mode === "split" ? "is-split" : ""}`}
+            className={`vh-focus-canvas vh-workspace-main ${
+              settingsOpen
+                ? "is-settings"
+                : mode === "split"
+                  ? "is-split"
+                  : ""
+            }`}
             aria-label="Workspace content"
           >
+            {settingsOpen ? (
+              <SettingsModal
+                inline={true}
+                open={settingsOpen}
+                initialTab={settingsTab}
+                onClose={closeSettings}
+                workspaces={workspaces}
+                activeWorkspaceId={activeWorkspaceId}
+                onSelectWorkspace={async (wsId) => {
+                  const boot = await client.setActiveWorkspace(wsId);
+                  await applyWorkspaceSwitch(boot);
+                }}
+                onCreateWorkspace={async (name) => {
+                  const ws = await client.createWorkspace(name);
+                  const boot = await client.setActiveWorkspace(ws.id);
+                  await applyWorkspaceSwitch(boot);
+                }}
+                appearance={appearance}
+                onUpdateAppearance={async (input: UpdateAppearanceInput) => {
+                  const updated = await client.updateAppearance(input);
+                  setAppearance(updated);
+                  applyAppearanceToDom(updated);
+                }}
+                chimeEnabled={chimeEnabled}
+                onToggleChime={handleToggleChime}
+                capturePrefs={capturePrefs}
+                onUpdateCapturePrefs={async (prefs) => {
+                  const updated = await client.updateCaptureWorkbenchPrefs(prefs);
+                  setCapturePrefs(updated);
+                }}
+                audioInputDevices={audioInputDevices}
+                onRefreshAudioDevices={async () => {
+                  const devices = await client.listAudioInputDevices();
+                  setAudioInputDevices(devices);
+                }}
+                retentionPolicies={retentionPolicies}
+                onUpdateRetentionPolicy={async (
+                  area: Area,
+                  retainDays: number | null,
+                  enabled: boolean
+                ) => {
+                  await client.updateRetentionPolicy(
+                    activeWorkspaceId,
+                    area,
+                    retainDays,
+                    enabled
+                  );
+                  const updated = await client.listRetentionPolicies(activeWorkspaceId);
+                  setRetentionPolicies(updated);
+                }}
+                onRunRetentionSweep={async () => {
+                  const report = await client.runRetentionSweep(activeWorkspaceId);
+                  await refreshArchive(activeWorkspaceId);
+                  if (activeCapture) {
+                    await openCapture(activeCapture.id, currentTimeMs);
+                  }
+                  return report;
+                }}
+                transcription={transcription}
+                onSelectLocalModel={async (modelId, useVulkan, languageHint) => {
+                  const prevDefault = transcription?.workspaceDefault;
+                  const backendMode = prevDefault?.backendMode ?? "local_gguf";
+                  const nextComputeTarget = useVulkan ? "vulkan" : "cpu_only";
+                  const needsReload =
+                    backendMode === "local_gguf" &&
+                    (prevDefault?.computeTarget !== nextComputeTarget ||
+                      prevDefault?.localModelId !== modelId);
+                  await client.setWorkspaceTranscriptionSelection(activeWorkspaceId, {
+                    backendMode,
+                    localModelId: modelId,
+                    computeTarget: nextComputeTarget,
+                    cloudProvider: prevDefault?.cloudProvider ?? "groq_whisper",
+                    cloudModel: prevDefault?.cloudModel ?? "whisper-large-v3-turbo",
+                    languageHint,
+                  });
+                  const warmed = needsReload
+                    ? await client
+                        .warmupTranscriptionModel(activeWorkspaceId)
+                        .catch(() => null)
+                    : null;
+                  const trSnap = await refreshAuxiliary(
+                    activeWorkspaceId,
+                    activeCapture?.id
+                  );
+                  if (trSnap) updateModelWarmStatusFromSnap(trSnap, warmed);
+                }}
+                onDownloadModel={async (modelId) => {
+                  try {
+                    await client.downloadSpeechModel(modelId, (progress) =>
+                      setAsrDownloadProgress(progress)
+                    );
+                    const trSnap = await refreshAuxiliary(
+                      activeWorkspaceId,
+                      activeCapture?.id
+                    );
+                    if (trSnap) updateModelWarmStatusFromSnap(trSnap);
+                  } finally {
+                    setAsrDownloadProgress(null);
+                  }
+                }}
+                onInstallRuntime={async () => {
+                  await client.installNativeRuntime();
+                  const trSnap = await refreshAuxiliary(
+                    activeWorkspaceId,
+                    activeCapture?.id
+                  );
+                  if (trSnap) updateModelWarmStatusFromSnap(trSnap);
+                }}
+                onWarmupModel={async () => {
+                  const warmed = await client.warmupTranscriptionModel(activeWorkspaceId);
+                  const trSnap = await refreshAuxiliary(
+                    activeWorkspaceId,
+                    activeCapture?.id
+                  );
+                  if (trSnap) {
+                    updateModelWarmStatusFromSnap(trSnap, warmed);
+                  } else {
+                    setModelWarmStatus(
+                      warmed.loadedBackend
+                        ? `Model ready · ${warmed.loadedBackend}`
+                        : "Model ready"
+                    );
+                  }
+                }}
+                calendar={calendar}
+                onAddIcsUrl={async (label, url) => {
+                  await client.upsertCalendarSource({
+                    workspaceId: activeWorkspaceId,
+                    provider: "ics_url",
+                    label,
+                    endpointOrPath: url,
+                    enabled: true,
+                  });
+                  const next = await client.listCalendarView(activeWorkspaceId, 7, true);
+                  setCalendar(next);
+                }}
+                onConnectGoogleCalendar={async (token, label) => {
+                  await client.setGoogleCalendarToken(token);
+                  await client.upsertCalendarSource({
+                    workspaceId: activeWorkspaceId,
+                    provider: "google_calendar",
+                    label: label || "Google Calendar",
+                    enabled: true,
+                  });
+                  const next = await client.listCalendarView(activeWorkspaceId, 7, true);
+                  setCalendar(next);
+                }}
+                onClearGoogleCalendar={async () => {
+                  await client.clearGoogleCalendarToken();
+                  const next = await client.listCalendarView(activeWorkspaceId, 7, false);
+                  setCalendar(next);
+                }}
+                onConnectOutlookCalendar={async (token, label) => {
+                  await client.setOutlookCalendarToken(token);
+                  await client.upsertCalendarSource({
+                    workspaceId: activeWorkspaceId,
+                    provider: "outlook_calendar",
+                    label: label || "Outlook Calendar",
+                    enabled: true,
+                  });
+                  const next = await client.listCalendarView(activeWorkspaceId, 7, true);
+                  setCalendar(next);
+                }}
+                onClearOutlookCalendar={async () => {
+                  await client.clearOutlookCalendarToken();
+                  const next = await client.listCalendarView(activeWorkspaceId, 7, false);
+                  setCalendar(next);
+                }}
+                onImportIcsText={async (label, raw) => {
+                  await client.importIcsContent(activeWorkspaceId, label, raw);
+                  const next = await client.listCalendarView(activeWorkspaceId, 7, true);
+                  setCalendar(next);
+                }}
+                onRemoveCalendarSource={async (sourceId) => {
+                  await client.removeCalendarSource(sourceId);
+                  const next = await client.listCalendarView(activeWorkspaceId, 7, true);
+                  setCalendar(next);
+                }}
+                notionConfig={notionConfig}
+                onSaveNotionConfig={async (
+                  parentKind: NotionParentKind,
+                  parentId: string,
+                  apiKey: string,
+                  titleProperty?: string,
+                  includeTranscript?: boolean
+                ) => {
+                  if (apiKey.trim()) {
+                    await client.setNotionApiKey(apiKey.trim());
+                  }
+                  const updated = await client.updateNotionConfig({
+                    parentKind,
+                    parentId,
+                    titleProperty,
+                    includeTranscript,
+                  });
+                  setNotionConfig(updated);
+                }}
+                onClearNotionKey={async () => {
+                  const updated = await client.clearNotionApiKey();
+                  setNotionConfig(updated);
+                }}
+                onTestNotionConnection={async () => client.testNotionConnection()}
+                mcpStatus={mcpStatus}
+                onInstallMcp={async () => {
+                  const updated = await client.installClaudeDesktopMcp();
+                  setMcpStatus(updated);
+                }}
+                llmSettings={llmSettings}
+                onSetLlmKey={async (providerId, apiKey) => {
+                  await client.setLlmProviderApiKey(providerId, apiKey);
+                  const next = await client.listLlmProviders();
+                  setLlmSettings(next);
+                }}
+                onClearLlmKey={async (providerId) => {
+                  await client.clearLlmProviderApiKey(providerId);
+                  const next = await client.listLlmProviders();
+                  setLlmSettings(next);
+                }}
+                localLlmStatus={localLlmStatus}
+                onUpdateLocalLlmConfig={async (cfg) => {
+                  const updated = await client.updateLocalLlmConfig(cfg);
+                  setLocalLlmStatus(updated);
+                }}
+                onApplySetupProfile={async (profile: SetupProfileMode) => {
+                  if (!activeWorkspaceId) return;
+                  const updated = await client.applySetupProfile(
+                    activeWorkspaceId,
+                    profile
+                  );
+                  setLocalLlmStatus(updated);
+                  await refreshAuxiliary(activeWorkspaceId, activeCapture?.id);
+                }}
+                onInstallLocalLlmRuntime={async () => {
+                  try {
+                    const updated = await client.installLocalLlmRuntime((progress) =>
+                      setLocalLlmDownloadProgress(progress)
+                    );
+                    setLocalLlmStatus(updated);
+                  } finally {
+                    setLocalLlmDownloadProgress(null);
+                  }
+                }}
+                onDownloadLocalLlmModel={async (modelId: string) => {
+                  try {
+                    const updated = await client.downloadLocalLlmModel(
+                      modelId,
+                      (progress) => setLocalLlmDownloadProgress(progress)
+                    );
+                    setLocalLlmStatus(updated);
+                  } finally {
+                    setLocalLlmDownloadProgress(null);
+                  }
+                }}
+                onSelectCloudSttProvider={async (provider: CloudSttProvider) => {
+                  if (!activeWorkspaceId) return;
+                  const cur = transcription?.workspaceDefault;
+                  await client.setWorkspaceTranscriptionSelection(activeWorkspaceId, {
+                    backendMode: "cloud_stt",
+                    localModelId: cur?.localModelId ?? "parakeet-ultra-Q8_0",
+                    computeTarget: cur?.computeTarget ?? "cpu_only",
+                    cloudProvider: provider,
+                    cloudModel:
+                      provider === "deepgram"
+                        ? "nova-3"
+                        : provider === "openai_audio"
+                          ? "whisper-1"
+                          : "whisper-large-v3-turbo",
+                    languageHint: cur?.languageHint ?? null,
+                  });
+                  await refreshAuxiliary(activeWorkspaceId, activeCapture?.id);
+                }}
+                onSetCloudSttKey={async (provider: CloudSttProvider, apiKey: string) => {
+                  await client.setCloudSttApiKey(provider, apiKey);
+                  if (activeWorkspaceId) {
+                    await refreshAuxiliary(activeWorkspaceId, activeCapture?.id);
+                  }
+                }}
+                listenerConfig={listenerConfig}
+                onUpdateListenerConfig={async (cfg) => {
+                  const updated = await client.updateListenerConfig(cfg);
+                  setListenerConfig(updated);
+                }}
+                tracking={tracking}
+                onToggleTracking={async (enabled, autoAnalyze) => {
+                  await client.updateTrackingSettings({
+                    workspaceId: activeWorkspaceId,
+                    enabled,
+                    autoAnalyzeOnTranscribe: autoAnalyze,
+                  });
+                  const next = await client.getTrackingSnapshot(
+                    activeWorkspaceId,
+                    activeCapture?.id
+                  );
+                  setTracking(next);
+                }}
+                githubContext={githubContext}
+                onSetGithubToken={async (token) => {
+                  await client.setGithubContextToken(token);
+                  if (activeWorkspaceId) {
+                    const snap = await client.getGithubContextSnapshot(activeWorkspaceId);
+                    setGithubContext(snap);
+                  }
+                }}
+                onClearGithubToken={async () => {
+                  await client.clearGithubContextToken();
+                  if (activeWorkspaceId) {
+                    const snap = await client.getGithubContextSnapshot(activeWorkspaceId);
+                    setGithubContext(snap);
+                  }
+                }}
+                onLinkGithubRepo={async (ownerRepo) => {
+                  if (!activeWorkspaceId) return;
+                  await client.linkGithubRepo(activeWorkspaceId, ownerRepo);
+                  const snap = await client.getGithubContextSnapshot(activeWorkspaceId);
+                  setGithubContext(snap);
+                }}
+                onUnlinkGithubRepo={async (repoId) => {
+                  await client.unlinkGithubRepo(repoId);
+                  if (activeWorkspaceId) {
+                    const snap = await client.getGithubContextSnapshot(activeWorkspaceId);
+                    setGithubContext(snap);
+                  }
+                }}
+                onSyncGithubRepo={async (repoId) => {
+                  if (!activeWorkspaceId) return 0;
+                  const items = await client.syncGithubRepo(activeWorkspaceId, repoId);
+                  const snap = await client.getGithubContextSnapshot(activeWorkspaceId);
+                  setGithubContext(snap);
+                  return items.length;
+                }}
+                voiceyPrefs={voiceyPrefs}
+                onUpdateVoiceyPrefs={async (prefs) => {
+                  const updated = await client.updateVoiceyPrefs(prefs);
+                  setVoiceyPrefs(updated);
+                }}
+                appUpdateInfo={appUpdateInfo}
+                onCheckForUpdates={async () => {
+                  const info = await client.checkForAppUpdate();
+                  setAppUpdateInfo(info);
+                  return info;
+                }}
+                onDownloadUpdate={async (info) => {
+                  try {
+                    return await client.downloadAppUpdateAsset(info, (progress) =>
+                      setUpdateDownloadProgress(progress)
+                    );
+                  } finally {
+                    setUpdateDownloadProgress(null);
+                  }
+                }}
+                activeCaptureId={activeCapture?.id ?? null}
+                updateDownloadProgress={updateDownloadProgress}
+                localLlmDownloadProgress={localLlmDownloadProgress}
+                asrDownloadProgress={asrDownloadProgress}
+                onApplyAndRelaunchUpdate={async (info) => {
+                  try {
+                    const outcome = await client.applyAndRelaunchAppUpdate(
+                      info,
+                      (progress) => setUpdateDownloadProgress(progress)
+                    );
+                    showToast(outcome.message);
+                    return outcome;
+                  } finally {
+                    setUpdateDownloadProgress((prev) =>
+                      prev?.phase === "relaunching" ? prev : null
+                    );
+                  }
+                }}
+                waylandKeybindSnippets={waylandKeybindSnippets}
+                skillsSnapshot={skillsSnapshot}
+                onMineSkills={async () => {
+                  const report = await client.mineHarnessSkills(activeWorkspaceId);
+                  await refreshSkills(activeWorkspaceId);
+                  return report;
+                }}
+                onCompactSkills={async () => {
+                  const report = await client.compactHarnessSkills(activeWorkspaceId);
+                  await refreshSkills(activeWorkspaceId);
+                  return report;
+                }}
+                onUpsertSkill={async (input: UpsertHarnessSkillInput) => {
+                  const saved = await client.upsertHarnessSkill(input);
+                  await refreshSkills(activeWorkspaceId);
+                  return saved;
+                }}
+                onSetSkillStatus={async (
+                  skillId: string,
+                  status: SkillStatus,
+                  pinned?: boolean | null
+                ) => {
+                  const updated = await client.setHarnessSkillStatus(
+                    skillId,
+                    status,
+                    pinned
+                  );
+                  await refreshSkills(activeWorkspaceId);
+                  return updated;
+                }}
+                onDeleteSkill={async (skillId: string) => {
+                  await client.deleteHarnessSkill(skillId);
+                  await refreshSkills(activeWorkspaceId);
+                }}
+                onRollbackSkill={async (skillId: string) => {
+                  const restored = await client.rollbackHarnessSkill(skillId);
+                  await refreshSkills(activeWorkspaceId);
+                  return restored;
+                }}
+                onRefineSkillLlm={async (skillId: string) => {
+                  const refined = await client.refineHarnessSkillLlm(skillId);
+                  await refreshSkills(activeWorkspaceId);
+                  return refined;
+                }}
+                onUpdateSkillsPrefs={async (prefs: SkillsPrefs) => {
+                  const updated = await client.updateSkillsPrefs(prefs);
+                  await refreshSkills(activeWorkspaceId);
+                  return updated;
+                }}
+                onTestMatchSkills={async (captureId: string) =>
+                  client.testMatchSkillsForCapture(captureId)
+                }
+                onExportSkillMarkdown={async (skillId: string) =>
+                  client.exportSkillMarkdown(skillId)
+                }
+                onImportSkillMarkdown={async (rawMd: string) => {
+                  const imported = await client.importSkillMarkdown(
+                    activeWorkspaceId,
+                    rawMd
+                  );
+                  await refreshSkills(activeWorkspaceId);
+                  return imported;
+                }}
+                harnessMemory={harnessMemory}
+                onConfirmMemoryCard={async (input: ConfirmMemoryCardInput) => {
+                  const res = await client.confirmMemoryCard(input);
+                  if (activeWorkspaceId) await refreshHarnessMemory(activeWorkspaceId);
+                  await refreshActiveCaptureIfHealed(res.healReport?.healedCaptureIds);
+                  return res;
+                }}
+                onIgnoreMemoryCard={async (cardId: string) => {
+                  const res = await client.ignoreMemoryCard(cardId);
+                  if (activeWorkspaceId) await refreshHarnessMemory(activeWorkspaceId);
+                  return res;
+                }}
+                onUpsertHarnessVocab={async (input: UpsertHarnessVocabInput) => {
+                  const res = await client.upsertHarnessVocab(input);
+                  if (activeWorkspaceId) await refreshHarnessMemory(activeWorkspaceId);
+                  return res;
+                }}
+                onDeleteHarnessVocab={async (vocabId: string) => {
+                  await client.deleteHarnessVocab(vocabId);
+                  if (activeWorkspaceId) await refreshHarnessMemory(activeWorkspaceId);
+                }}
+                onSelfHealVocab={async (vocabId: string) => {
+                  const rep = await client.selfHealWorkspaceVocab(vocabId);
+                  if (activeWorkspaceId) await refreshHarnessMemory(activeWorkspaceId);
+                  await refreshActiveCaptureIfHealed(rep.healedCaptureIds);
+                  return rep;
+                }}
+                onAddContextSource={async (input: AddWorkspaceContextSourceInput) => {
+                  const res = await client.addWorkspaceContextSource(input);
+                  if (activeWorkspaceId) await refreshHarnessMemory(activeWorkspaceId);
+                  return res;
+                }}
+                onToggleContextSource={async (sourceId: string, enabled: boolean) => {
+                  const res = await client.toggleWorkspaceContextSource(
+                    sourceId,
+                    enabled
+                  );
+                  if (activeWorkspaceId) await refreshHarnessMemory(activeWorkspaceId);
+                  return res;
+                }}
+                onRemoveContextSource={async (sourceId: string) => {
+                  await client.removeWorkspaceContextSource(sourceId);
+                  if (activeWorkspaceId) await refreshHarnessMemory(activeWorkspaceId);
+                }}
+              />
+            ) : (
+              <>
             {mode === "scrub" && (
               <DailyScrubView
                 scrub={hub?.dailyScrub ?? null}
                 allCommitments={hub?.commitments ?? []}
+                recentCaptures={recentCaptures}
+                upcomingEvents={calendar?.events ?? []}
                 onOpenCapture={(captureId, jumpMs = 0) => {
                   setMode("notes");
                   void openCapture(captureId, jumpMs);
@@ -2978,6 +3695,7 @@ export function App({
             {(mode === "notes" || mode === "split") && (
               <div className={mode === "split" ? "vh-split-note-pane" : "vh-note-full-pane"}>
                 {(selectedProject || selectedPerson) && (
+                  <div className="vh-hub-workspace">
                   <HubDetailPanel
                     project={selectedProject}
                     person={selectedPerson}
@@ -3041,6 +3759,7 @@ export function App({
                       );
                     }}
                   />
+                  </div>
                 )}
                 {activeCapture ? (
               <div className="vh-note-surface">
@@ -3202,6 +3921,18 @@ export function App({
                               type="button"
                               role="menuitem"
                               className="vh-glass-menu-item"
+                              disabled={busyAction === "auto-tag"}
+                              onClick={() => {
+                                setNoteMenuOpen(false);
+                                void handleAutoTagCapture(activeCapture.id);
+                              }}
+                            >
+                              <span>Auto-Tag &amp; Classify</span>
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="vh-glass-menu-item"
                               onClick={() => {
                                 setNoteMenuOpen(false);
                                 void handleRetranscribe();
@@ -3359,6 +4090,15 @@ export function App({
                       }}
                     >
                       Move / Tag
+                    </button>
+                    <button
+                      type="button"
+                      className="vh-ghost-pill"
+                      disabled={busyAction === "auto-tag"}
+                      onClick={() => void handleAutoTagCapture(activeCapture.id)}
+                      title="Auto-tag & classify note locally"
+                    >
+                      {busyAction === "auto-tag" ? "Tagging…" : "Auto-Tag"}
                     </button>
                   </div>
 
@@ -4396,10 +5136,7 @@ export function App({
                     );
                     setCalendar(next);
                   }}
-                  onOpenCalendarSettings={() => {
-                    setSettingsTab("calendar");
-                    setSettingsOpen(true);
-                  }}
+                  onOpenCalendarSettings={() => openSettings("calendar")}
                   onQuickAddIcsUrl={async (url) => {
                     await client.upsertCalendarSource({
                       workspaceId: activeWorkspaceId,
@@ -4429,6 +5166,8 @@ export function App({
                 />
               </div>
             )}
+              </>
+            )}
           </main>
         </div>
       )}
@@ -4452,482 +5191,6 @@ export function App({
           )}
         </div>
       )}
-
-      {/* Unified Settings Sheet */}
-      <SettingsModal
-        open={settingsOpen}
-        initialTab={settingsTab}
-        onClose={() => setSettingsOpen(false)}
-        workspaces={workspaces}
-        activeWorkspaceId={activeWorkspaceId}
-        onSelectWorkspace={async (wsId) => {
-          const boot = await client.setActiveWorkspace(wsId);
-          await applyWorkspaceSwitch(boot);
-        }}
-        onCreateWorkspace={async (name) => {
-          const ws = await client.createWorkspace(name);
-          const boot = await client.setActiveWorkspace(ws.id);
-          await applyWorkspaceSwitch(boot);
-        }}
-        appearance={appearance}
-        onUpdateAppearance={async (input: UpdateAppearanceInput) => {
-          const updated = await client.updateAppearance(input);
-          setAppearance(updated);
-          applyAppearanceToDom(updated);
-        }}
-        chimeEnabled={chimeEnabled}
-        onToggleChime={handleToggleChime}
-        capturePrefs={capturePrefs}
-        onUpdateCapturePrefs={async (prefs) => {
-          const updated = await client.updateCaptureWorkbenchPrefs(prefs);
-          setCapturePrefs(updated);
-        }}
-        audioInputDevices={audioInputDevices}
-        onRefreshAudioDevices={async () => {
-          const devices = await client.listAudioInputDevices();
-          setAudioInputDevices(devices);
-        }}
-        retentionPolicies={retentionPolicies}
-        onUpdateRetentionPolicy={async (
-          area: Area,
-          retainDays: number | null,
-          enabled: boolean
-        ) => {
-          await client.updateRetentionPolicy(
-            activeWorkspaceId,
-            area,
-            retainDays,
-            enabled
-          );
-          const updated = await client.listRetentionPolicies(activeWorkspaceId);
-          setRetentionPolicies(updated);
-        }}
-        onRunRetentionSweep={async () => {
-          const report = await client.runRetentionSweep(activeWorkspaceId);
-          await refreshArchive(activeWorkspaceId);
-          if (activeCapture) {
-            await openCapture(activeCapture.id, currentTimeMs);
-          }
-          return report;
-        }}
-        transcription={transcription}
-        onSelectLocalModel={async (modelId, useVulkan, languageHint) => {
-          const prevDefault = transcription?.workspaceDefault;
-          const backendMode = prevDefault?.backendMode ?? "local_gguf";
-          const nextComputeTarget = useVulkan ? "vulkan" : "cpu_only";
-          const needsReload =
-            backendMode === "local_gguf" &&
-            (prevDefault?.computeTarget !== nextComputeTarget ||
-              prevDefault?.localModelId !== modelId);
-          await client.setWorkspaceTranscriptionSelection(activeWorkspaceId, {
-            backendMode,
-            localModelId: modelId,
-            computeTarget: nextComputeTarget,
-            cloudProvider: prevDefault?.cloudProvider ?? "groq_whisper",
-            cloudModel: prevDefault?.cloudModel ?? "whisper-large-v3-turbo",
-            languageHint,
-          });
-          const warmed = needsReload
-            ? await client
-                .warmupTranscriptionModel(activeWorkspaceId)
-                .catch(() => null)
-            : null;
-          const trSnap = await refreshAuxiliary(
-            activeWorkspaceId,
-            activeCapture?.id
-          );
-          if (trSnap) updateModelWarmStatusFromSnap(trSnap, warmed);
-        }}
-        onDownloadModel={async (modelId) => {
-          try {
-            await client.downloadSpeechModel(modelId, (progress) =>
-              setAsrDownloadProgress(progress)
-            );
-            const trSnap = await refreshAuxiliary(
-              activeWorkspaceId,
-              activeCapture?.id
-            );
-            if (trSnap) updateModelWarmStatusFromSnap(trSnap);
-          } finally {
-            setAsrDownloadProgress(null);
-          }
-        }}
-        onInstallRuntime={async () => {
-          await client.installNativeRuntime();
-          const trSnap = await refreshAuxiliary(
-            activeWorkspaceId,
-            activeCapture?.id
-          );
-          if (trSnap) updateModelWarmStatusFromSnap(trSnap);
-        }}
-        onWarmupModel={async () => {
-          const warmed = await client.warmupTranscriptionModel(activeWorkspaceId);
-          const trSnap = await refreshAuxiliary(
-            activeWorkspaceId,
-            activeCapture?.id
-          );
-          if (trSnap) {
-            updateModelWarmStatusFromSnap(trSnap, warmed);
-          } else {
-            setModelWarmStatus(
-              warmed.loadedBackend
-                ? `Model ready · ${warmed.loadedBackend}`
-                : "Model ready"
-            );
-          }
-        }}
-        calendar={calendar}
-        onAddIcsUrl={async (label, url) => {
-          await client.upsertCalendarSource({
-            workspaceId: activeWorkspaceId,
-            provider: "ics_url",
-            label,
-            endpointOrPath: url,
-            enabled: true,
-          });
-          const next = await client.listCalendarView(activeWorkspaceId, 7, true);
-          setCalendar(next);
-        }}
-        onConnectGoogleCalendar={async (token, label) => {
-          await client.setGoogleCalendarToken(token);
-          await client.upsertCalendarSource({
-            workspaceId: activeWorkspaceId,
-            provider: "google_calendar",
-            label: label || "Google Calendar",
-            enabled: true,
-          });
-          const next = await client.listCalendarView(activeWorkspaceId, 7, true);
-          setCalendar(next);
-        }}
-        onClearGoogleCalendar={async () => {
-          await client.clearGoogleCalendarToken();
-          const next = await client.listCalendarView(activeWorkspaceId, 7, false);
-          setCalendar(next);
-        }}
-        onConnectOutlookCalendar={async (token, label) => {
-          await client.setOutlookCalendarToken(token);
-          await client.upsertCalendarSource({
-            workspaceId: activeWorkspaceId,
-            provider: "outlook_calendar",
-            label: label || "Outlook Calendar",
-            enabled: true,
-          });
-          const next = await client.listCalendarView(activeWorkspaceId, 7, true);
-          setCalendar(next);
-        }}
-        onClearOutlookCalendar={async () => {
-          await client.clearOutlookCalendarToken();
-          const next = await client.listCalendarView(activeWorkspaceId, 7, false);
-          setCalendar(next);
-        }}
-        onImportIcsText={async (label, raw) => {
-          await client.importIcsContent(activeWorkspaceId, label, raw);
-          const next = await client.listCalendarView(activeWorkspaceId, 7, true);
-          setCalendar(next);
-        }}
-        onRemoveCalendarSource={async (sourceId) => {
-          await client.removeCalendarSource(sourceId);
-          const next = await client.listCalendarView(activeWorkspaceId, 7, true);
-          setCalendar(next);
-        }}
-        notionConfig={notionConfig}
-        onSaveNotionConfig={async (
-          parentKind: NotionParentKind,
-          parentId: string,
-          apiKey: string,
-          titleProperty?: string,
-          includeTranscript?: boolean
-        ) => {
-          if (apiKey.trim()) {
-            await client.setNotionApiKey(apiKey.trim());
-          }
-          const updated = await client.updateNotionConfig({
-            parentKind,
-            parentId,
-            titleProperty,
-            includeTranscript,
-          });
-          setNotionConfig(updated);
-        }}
-        onClearNotionKey={async () => {
-          const updated = await client.clearNotionApiKey();
-          setNotionConfig(updated);
-        }}
-        onTestNotionConnection={async () => client.testNotionConnection()}
-        mcpStatus={mcpStatus}
-        onInstallMcp={async () => {
-          const updated = await client.installClaudeDesktopMcp();
-          setMcpStatus(updated);
-        }}
-        llmSettings={llmSettings}
-        onSetLlmKey={async (providerId, apiKey) => {
-          await client.setLlmProviderApiKey(providerId, apiKey);
-          const next = await client.listLlmProviders();
-          setLlmSettings(next);
-        }}
-        onClearLlmKey={async (providerId) => {
-          await client.clearLlmProviderApiKey(providerId);
-          const next = await client.listLlmProviders();
-          setLlmSettings(next);
-        }}
-        localLlmStatus={localLlmStatus}
-        onUpdateLocalLlmConfig={async (cfg) => {
-          const updated = await client.updateLocalLlmConfig(cfg);
-          setLocalLlmStatus(updated);
-        }}
-        onApplySetupProfile={async (profile: SetupProfileMode) => {
-          if (!activeWorkspaceId) return;
-          const updated = await client.applySetupProfile(
-            activeWorkspaceId,
-            profile
-          );
-          setLocalLlmStatus(updated);
-          await refreshAuxiliary(activeWorkspaceId, activeCapture?.id);
-        }}
-        onInstallLocalLlmRuntime={async () => {
-          try {
-            const updated = await client.installLocalLlmRuntime((progress) =>
-              setLocalLlmDownloadProgress(progress)
-            );
-            setLocalLlmStatus(updated);
-          } finally {
-            setLocalLlmDownloadProgress(null);
-          }
-        }}
-        onDownloadLocalLlmModel={async (modelId: string) => {
-          try {
-            const updated = await client.downloadLocalLlmModel(
-              modelId,
-              (progress) => setLocalLlmDownloadProgress(progress)
-            );
-            setLocalLlmStatus(updated);
-          } finally {
-            setLocalLlmDownloadProgress(null);
-          }
-        }}
-        onSelectCloudSttProvider={async (provider: CloudSttProvider) => {
-          if (!activeWorkspaceId) return;
-          const cur = transcription?.workspaceDefault;
-          await client.setWorkspaceTranscriptionSelection(activeWorkspaceId, {
-            backendMode: "cloud_stt",
-            localModelId: cur?.localModelId ?? "parakeet-ultra-Q8_0",
-            computeTarget: cur?.computeTarget ?? "cpu_only",
-            cloudProvider: provider,
-            cloudModel:
-              provider === "deepgram"
-                ? "nova-3"
-                : provider === "openai_audio"
-                  ? "whisper-1"
-                  : "whisper-large-v3-turbo",
-            languageHint: cur?.languageHint ?? null,
-          });
-          await refreshAuxiliary(activeWorkspaceId, activeCapture?.id);
-        }}
-        onSetCloudSttKey={async (provider: CloudSttProvider, apiKey: string) => {
-          await client.setCloudSttApiKey(provider, apiKey);
-          if (activeWorkspaceId) {
-            await refreshAuxiliary(activeWorkspaceId, activeCapture?.id);
-          }
-        }}
-        listenerConfig={listenerConfig}
-        onUpdateListenerConfig={async (cfg) => {
-          const updated = await client.updateListenerConfig(cfg);
-          setListenerConfig(updated);
-        }}
-        tracking={tracking}
-        onToggleTracking={async (enabled, autoAnalyze) => {
-          await client.updateTrackingSettings({
-            workspaceId: activeWorkspaceId,
-            enabled,
-            autoAnalyzeOnTranscribe: autoAnalyze,
-          });
-          const next = await client.getTrackingSnapshot(
-            activeWorkspaceId,
-            activeCapture?.id
-          );
-          setTracking(next);
-        }}
-        githubContext={githubContext}
-        onSetGithubToken={async (token) => {
-          await client.setGithubContextToken(token);
-          if (activeWorkspaceId) {
-            const snap = await client.getGithubContextSnapshot(activeWorkspaceId);
-            setGithubContext(snap);
-          }
-        }}
-        onClearGithubToken={async () => {
-          await client.clearGithubContextToken();
-          if (activeWorkspaceId) {
-            const snap = await client.getGithubContextSnapshot(activeWorkspaceId);
-            setGithubContext(snap);
-          }
-        }}
-        onLinkGithubRepo={async (ownerRepo) => {
-          if (!activeWorkspaceId) return;
-          await client.linkGithubRepo(activeWorkspaceId, ownerRepo);
-          const snap = await client.getGithubContextSnapshot(activeWorkspaceId);
-          setGithubContext(snap);
-        }}
-        onUnlinkGithubRepo={async (repoId) => {
-          await client.unlinkGithubRepo(repoId);
-          if (activeWorkspaceId) {
-            const snap = await client.getGithubContextSnapshot(activeWorkspaceId);
-            setGithubContext(snap);
-          }
-        }}
-        onSyncGithubRepo={async (repoId) => {
-          if (!activeWorkspaceId) return 0;
-          const items = await client.syncGithubRepo(activeWorkspaceId, repoId);
-          const snap = await client.getGithubContextSnapshot(activeWorkspaceId);
-          setGithubContext(snap);
-          return items.length;
-        }}
-        voiceyPrefs={voiceyPrefs}
-        onUpdateVoiceyPrefs={async (prefs) => {
-          const updated = await client.updateVoiceyPrefs(prefs);
-          setVoiceyPrefs(updated);
-        }}
-        appUpdateInfo={appUpdateInfo}
-        onCheckForUpdates={async () => {
-          const info = await client.checkForAppUpdate();
-          setAppUpdateInfo(info);
-          return info;
-        }}
-        onDownloadUpdate={async (info) => {
-          try {
-            return await client.downloadAppUpdateAsset(info, (progress) =>
-              setUpdateDownloadProgress(progress)
-            );
-          } finally {
-            setUpdateDownloadProgress(null);
-          }
-        }}
-        activeCaptureId={activeCapture?.id ?? null}
-        updateDownloadProgress={updateDownloadProgress}
-        localLlmDownloadProgress={localLlmDownloadProgress}
-        asrDownloadProgress={asrDownloadProgress}
-        onApplyAndRelaunchUpdate={async (info) => {
-          try {
-            const outcome = await client.applyAndRelaunchAppUpdate(
-              info,
-              (progress) => setUpdateDownloadProgress(progress)
-            );
-            showToast(outcome.message);
-            return outcome;
-          } finally {
-            setUpdateDownloadProgress((prev) =>
-              prev?.phase === "relaunching" ? prev : null
-            );
-          }
-        }}
-        waylandKeybindSnippets={waylandKeybindSnippets}
-        skillsSnapshot={skillsSnapshot}
-        onMineSkills={async () => {
-          const report = await client.mineHarnessSkills(activeWorkspaceId);
-          await refreshSkills(activeWorkspaceId);
-          return report;
-        }}
-        onCompactSkills={async () => {
-          const report = await client.compactHarnessSkills(activeWorkspaceId);
-          await refreshSkills(activeWorkspaceId);
-          return report;
-        }}
-        onUpsertSkill={async (input: UpsertHarnessSkillInput) => {
-          const saved = await client.upsertHarnessSkill(input);
-          await refreshSkills(activeWorkspaceId);
-          return saved;
-        }}
-        onSetSkillStatus={async (
-          skillId: string,
-          status: SkillStatus,
-          pinned?: boolean | null
-        ) => {
-          const updated = await client.setHarnessSkillStatus(
-            skillId,
-            status,
-            pinned
-          );
-          await refreshSkills(activeWorkspaceId);
-          return updated;
-        }}
-        onDeleteSkill={async (skillId: string) => {
-          await client.deleteHarnessSkill(skillId);
-          await refreshSkills(activeWorkspaceId);
-        }}
-        onRollbackSkill={async (skillId: string) => {
-          const restored = await client.rollbackHarnessSkill(skillId);
-          await refreshSkills(activeWorkspaceId);
-          return restored;
-        }}
-        onRefineSkillLlm={async (skillId: string) => {
-          const refined = await client.refineHarnessSkillLlm(skillId);
-          await refreshSkills(activeWorkspaceId);
-          return refined;
-        }}
-        onUpdateSkillsPrefs={async (prefs: SkillsPrefs) => {
-          const updated = await client.updateSkillsPrefs(prefs);
-          await refreshSkills(activeWorkspaceId);
-          return updated;
-        }}
-        onTestMatchSkills={async (captureId: string) =>
-          client.testMatchSkillsForCapture(captureId)
-        }
-        onExportSkillMarkdown={async (skillId: string) =>
-          client.exportSkillMarkdown(skillId)
-        }
-        onImportSkillMarkdown={async (rawMd: string) => {
-          const imported = await client.importSkillMarkdown(
-            activeWorkspaceId,
-            rawMd
-          );
-          await refreshSkills(activeWorkspaceId);
-          return imported;
-        }}
-        harnessMemory={harnessMemory}
-        onConfirmMemoryCard={async (input: ConfirmMemoryCardInput) => {
-          const res = await client.confirmMemoryCard(input);
-          if (activeWorkspaceId) await refreshHarnessMemory(activeWorkspaceId);
-          await refreshActiveCaptureIfHealed(res.healReport?.healedCaptureIds);
-          return res;
-        }}
-        onIgnoreMemoryCard={async (cardId: string) => {
-          const res = await client.ignoreMemoryCard(cardId);
-          if (activeWorkspaceId) await refreshHarnessMemory(activeWorkspaceId);
-          return res;
-        }}
-        onUpsertHarnessVocab={async (input: UpsertHarnessVocabInput) => {
-          const res = await client.upsertHarnessVocab(input);
-          if (activeWorkspaceId) await refreshHarnessMemory(activeWorkspaceId);
-          return res;
-        }}
-        onDeleteHarnessVocab={async (vocabId: string) => {
-          await client.deleteHarnessVocab(vocabId);
-          if (activeWorkspaceId) await refreshHarnessMemory(activeWorkspaceId);
-        }}
-        onSelfHealVocab={async (vocabId: string) => {
-          const rep = await client.selfHealWorkspaceVocab(vocabId);
-          if (activeWorkspaceId) await refreshHarnessMemory(activeWorkspaceId);
-          await refreshActiveCaptureIfHealed(rep.healedCaptureIds);
-          return rep;
-        }}
-        onAddContextSource={async (input: AddWorkspaceContextSourceInput) => {
-          const res = await client.addWorkspaceContextSource(input);
-          if (activeWorkspaceId) await refreshHarnessMemory(activeWorkspaceId);
-          return res;
-        }}
-        onToggleContextSource={async (sourceId: string, enabled: boolean) => {
-          const res = await client.toggleWorkspaceContextSource(
-            sourceId,
-            enabled
-          );
-          if (activeWorkspaceId) await refreshHarnessMemory(activeWorkspaceId);
-          return res;
-        }}
-        onRemoveContextSource={async (sourceId: string) => {
-          await client.removeWorkspaceContextSource(sourceId);
-          if (activeWorkspaceId) await refreshHarnessMemory(activeWorkspaceId);
-        }}
-      />
 
       {/* Morning Braindump & Evening "Speak it down" Ritual Modal */}
       <RitualModal
@@ -5064,6 +5327,10 @@ export function App({
         activeCapture={activeCapture}
         activeWorkspace={activeWorkspace}
         client={client}
+        onExportNotionReady={(captureId) =>
+          client.buildNotionReadyMarkdown(captureId)
+        }
+        onToast={showToast}
         onClose={() => setExportOpen(false)}
       />
     </div>

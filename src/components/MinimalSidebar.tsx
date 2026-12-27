@@ -9,11 +9,13 @@ import type {
   WorkspaceHubSnapshot,
 } from "../types";
 import {
+  Icon,
   IconFolder,
   IconLayers,
   IconPanelLeft,
   IconSearch,
   IconTag,
+  IconTrash,
   IconUsers,
 } from "./Icons";
 import { SortPopover } from "./SortPopover";
@@ -43,6 +45,13 @@ export interface MinimalSidebarProps {
   onChangeSortRules: (rules: CaptureSortRule[]) => void;
   onOpenSearch: () => void;
   onOpenImport: () => void;
+  workspaceTags?: string[];
+  onQuickAttachTag?: (captureId: string, tag: string) => Promise<void>;
+  onQuickLinkProject?: (captureId: string, projectId: string) => Promise<void>;
+  onQuickMoveToFolder?: (captureId: string, folderName: string) => Promise<void>;
+  onQuickTogglePin?: (captureId: string, nextPinned: boolean) => Promise<void>;
+  onQuickDeleteCapture?: (captureId: string, title: string) => void;
+  onQuickAutoTag?: (captureId: string) => Promise<void>;
 }
 
 function formatDurationShort(ms: number): string {
@@ -109,6 +118,13 @@ export function MinimalSidebar({
   onChangeSortRules,
   onOpenSearch,
   onOpenImport,
+  workspaceTags,
+  onQuickAttachTag,
+  onQuickLinkProject,
+  onQuickMoveToFolder,
+  onQuickTogglePin,
+  onQuickDeleteCapture,
+  onQuickAutoTag,
 }: MinimalSidebarProps): React.ReactElement {
   const [treeMode, setTreeMode] = useState<SidebarTreeMode>("files");
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
@@ -126,7 +142,17 @@ export function MinimalSidebar({
   const [sortOpen, setSortOpen] = useState(false);
   const [sortViewMode, setSortViewMode] = useState<"grouped" | "sorted">("grouped");
   const [dragging, setDragging] = useState(false);
+  const [draggingCaptureId, setDraggingCaptureId] = useState<string | null>(null);
+  const [dropTargetKey, setDropTargetKey] = useState<string | null>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    captureId: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [contextTagInput, setContextTagInput] = useState("");
+  const [contextBusy, setContextBusy] = useState(false);
   const sortWrapRef = useRef<HTMLDivElement | null>(null);
+  const contextMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!sortOpen) return;
@@ -145,6 +171,27 @@ export function MinimalSidebar({
       document.removeEventListener("keydown", onKey);
     };
   }, [sortOpen]);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (
+        contextMenuRef.current &&
+        !contextMenuRef.current.contains(e.target as Node)
+      ) {
+        setContextMenu(null);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setContextMenu(null);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [contextMenu]);
 
   const handleResizePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -295,14 +342,111 @@ export function MinimalSidebar({
 
   const shortcutLabel = isMacPlatform() ? "⌘K" : "Ctrl+K";
 
+  const availableWorkspaceTags = useMemo(() => {
+    if (workspaceTags !== undefined) return workspaceTags;
+    const set = new Set<string>();
+    for (const c of allCaptures) {
+      for (const t of c.tags) {
+        if (t.trim()) set.add(t.trim());
+      }
+    }
+    return Array.from(set).sort();
+  }, [workspaceTags, allCaptures]);
+
+  const contextMenuCapture = contextMenu
+    ? capturesById[contextMenu.captureId] ?? null
+    : null;
+
+  const contextMenuPos = useMemo(() => {
+    if (!contextMenu) return null;
+    const menuWidth = 264;
+    const menuHeight = 360;
+    const pad = 12;
+    const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
+    const vh = typeof window !== "undefined" ? window.innerHeight : 800;
+    const left = Math.max(pad, Math.min(contextMenu.x, vw - menuWidth - pad));
+    const top = Math.max(pad, Math.min(contextMenu.y, vh - menuHeight - pad));
+    return { left, top };
+  }, [contextMenu]);
+
+  const extractDroppedCaptureId = (e: React.DragEvent): string | null => {
+    const raw = e.dataTransfer?.getData("text/plain")?.trim();
+    return raw || draggingCaptureId;
+  };
+
+  const makeFolderDropHandlers = (dropKey: string, folderName: string) => ({
+    onDragOver: (e: React.DragEvent) => {
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+      if (dropTargetKey !== dropKey) setDropTargetKey(dropKey);
+    },
+    onDragLeave: () => {
+      setDropTargetKey((prev) => (prev === dropKey ? null : prev));
+    },
+    onDrop: (e: React.DragEvent) => {
+      e.preventDefault();
+      const capId = extractDroppedCaptureId(e);
+      setDropTargetKey(null);
+      setDraggingCaptureId(null);
+      if (capId && onQuickMoveToFolder) {
+        void onQuickMoveToFolder(capId, folderName);
+      }
+    },
+  });
+
+  const makeProjectDropHandlers = (dropKey: string, projectId: string) => ({
+    onDragOver: (e: React.DragEvent) => {
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+      if (dropTargetKey !== dropKey) setDropTargetKey(dropKey);
+    },
+    onDragLeave: () => {
+      setDropTargetKey((prev) => (prev === dropKey ? null : prev));
+    },
+    onDrop: (e: React.DragEvent) => {
+      e.preventDefault();
+      const capId = extractDroppedCaptureId(e);
+      setDropTargetKey(null);
+      setDraggingCaptureId(null);
+      if (capId && onQuickLinkProject) {
+        void onQuickLinkProject(capId, projectId);
+      }
+    },
+  });
+
   const renderCaptureRow = (cap: CaptureSummary) => {
     const isActive = cap.id === activeCaptureId;
+    const isBeingDragged = cap.id === draggingCaptureId;
     return (
       <button
         key={cap.id}
         type="button"
-        className={`vh-tree-item ${isActive ? "is-active" : ""}`}
+        draggable
+        className={`vh-tree-item ${isActive ? "is-active" : ""} ${
+          isBeingDragged ? "is-dragging" : ""
+        }`}
         onClick={() => onSelectCapture(cap.id)}
+        onDragStart={(e) => {
+          setDraggingCaptureId(cap.id);
+          if (e.dataTransfer) {
+            e.dataTransfer.setData("text/plain", cap.id);
+            e.dataTransfer.effectAllowed = "move";
+          }
+        }}
+        onDragEnd={() => {
+          setDraggingCaptureId(null);
+          setDropTargetKey(null);
+        }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setContextTagInput("");
+          setContextMenu({
+            captureId: cap.id,
+            x: e.clientX,
+            y: e.clientY,
+          });
+        }}
         title={cap.title}
       >
         <span className="vh-tree-item-title">{cap.title}</span>
@@ -492,9 +636,12 @@ export function MinimalSidebar({
                 <div key={rootKey} className="vh-tree-branch">
                   <button
                     type="button"
-                    className="vh-tree-root-btn"
+                    className={`vh-tree-root-btn ${
+                      dropTargetKey === rootKey ? "is-drop-target" : ""
+                    }`}
                     onClick={() => toggleGroup(rootKey)}
                     aria-expanded={!isCollapsed}
+                    {...makeFolderDropHandlers(rootKey, rootName)}
                   >
                     <span className="vh-chevron">{isCollapsed ? "▸" : "▾"}</span>
                     <span>{rootName}</span>
@@ -505,13 +652,23 @@ export function MinimalSidebar({
                       {projects.map(({ projectName, items }) => {
                         const subKey = `sub:${rootName}/${projectName}`;
                         const subCollapsed = Boolean(collapsedGroups[subKey]);
+                        const targetFolderName =
+                          rootName === "Work"
+                            ? projectName
+                            : `${rootName}/${projectName}`;
                         return (
                           <div key={subKey} className="vh-tree-subbranch">
                             <button
                               type="button"
-                              className="vh-tree-folder-btn"
+                              className={`vh-tree-folder-btn ${
+                                dropTargetKey === subKey ? "is-drop-target" : ""
+                              }`}
                               onClick={() => toggleGroup(subKey)}
                               aria-expanded={!subCollapsed}
+                              {...makeFolderDropHandlers(
+                                subKey,
+                                targetFolderName
+                              )}
                             >
                               <span className="vh-chevron">
                                 {subCollapsed ? "▸" : "▾"}
@@ -537,9 +694,12 @@ export function MinimalSidebar({
               <div className="vh-tree-branch">
                 <button
                   type="button"
-                  className="vh-tree-root-btn"
+                  className={`vh-tree-root-btn ${
+                    dropTargetKey === "root:Unsorted" ? "is-drop-target" : ""
+                  }`}
                   onClick={() => toggleGroup("root:Unsorted")}
                   aria-expanded={!collapsedGroups["root:Unsorted"]}
+                  {...makeFolderDropHandlers("root:Unsorted", "Unsorted")}
                 >
                   <span className="vh-chevron">
                     {collapsedGroups["root:Unsorted"] ? "▸" : "▾"}
@@ -633,12 +793,13 @@ export function MinimalSidebar({
                       type="button"
                       className={`vh-tree-folder-btn ${
                         selectedProjectId === proj.id ? "is-selected" : ""
-                      }`}
+                      } ${dropTargetKey === key ? "is-drop-target" : ""}`}
                       onClick={() => {
                         onSelectProject?.(proj);
                         toggleGroup(key);
                       }}
                       aria-expanded={!isCollapsed}
+                      {...makeProjectDropHandlers(key, proj.id)}
                     >
                       <span className="vh-chevron">{isCollapsed ? "▸" : "▾"}</span>
                       <span className="vh-tree-folder-name">{proj.name}</span>
@@ -811,6 +972,215 @@ export function MinimalSidebar({
           </div>
         )}
       </div>
+
+      {contextMenu && contextMenuCapture && contextMenuPos && (
+        <div
+          ref={contextMenuRef}
+          className="vh-context-menu"
+          role="menu"
+          aria-label="Note actions"
+          style={{
+            position: "fixed",
+            left: `${contextMenuPos.left}px`,
+            top: `${contextMenuPos.top}px`,
+          }}
+        >
+          <div className="vh-context-menu-header">
+            <span className="vh-context-menu-title">
+              {contextMenuCapture.title}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            role="menuitem"
+            className="vh-context-menu-item"
+            disabled={contextBusy || !onQuickAutoTag}
+            onClick={async () => {
+              if (!onQuickAutoTag) return;
+              setContextBusy(true);
+              try {
+                await onQuickAutoTag(contextMenuCapture.id);
+                setContextMenu(null);
+              } catch {
+                // Caller surfaces toast/error state
+              } finally {
+                setContextBusy(false);
+              }
+            }}
+          >
+            <Icon name="spark" />
+            <span>Auto-Tag &amp; Classify</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            className="vh-context-menu-item"
+            disabled={contextBusy || !onQuickTogglePin}
+            onClick={async () => {
+              if (!onQuickTogglePin) return;
+              setContextBusy(true);
+              try {
+                await onQuickTogglePin(
+                  contextMenuCapture.id,
+                  !contextMenuCapture.pinned
+                );
+                setContextMenu(null);
+              } catch {
+                // Caller surfaces toast/error state
+              } finally {
+                setContextBusy(false);
+              }
+            }}
+          >
+            <Icon name="pin" />
+            <span>{contextMenuCapture.pinned ? "Unpin" : "Pin"}</span>
+          </button>
+
+          <div className="vh-context-menu-divider" />
+
+          <div className="vh-context-menu-section">
+            <span className="vh-micro-label">Tags</span>
+            {availableWorkspaceTags.length > 0 && (
+              <div className="vh-context-menu-tags">
+                {availableWorkspaceTags.slice(0, 12).map((tag) => {
+                  const attached = contextMenuCapture.tags.includes(tag);
+                  return (
+                    <button
+                      key={tag}
+                      type="button"
+                      className={`vh-context-tag-pill ${
+                        attached ? "is-active" : ""
+                      }`}
+                      disabled={contextBusy || !onQuickAttachTag}
+                      onClick={async () => {
+                        if (!onQuickAttachTag) return;
+                        setContextBusy(true);
+                        try {
+                          await onQuickAttachTag(contextMenuCapture.id, tag);
+                          setContextMenu(null);
+                        } catch {
+                          // Caller surfaces toast/error state
+                        } finally {
+                          setContextBusy(false);
+                        }
+                      }}
+                    >
+                      #{tag}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            <form
+              className="vh-context-tag-form"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const trimmed = contextTagInput.trim();
+                if (!trimmed || contextBusy || !onQuickAttachTag) return;
+                setContextBusy(true);
+                try {
+                  await onQuickAttachTag(contextMenuCapture.id, trimmed);
+                  setContextTagInput("");
+                  setContextMenu(null);
+                } catch {
+                  // Caller surfaces toast/error state
+                } finally {
+                  setContextBusy(false);
+                }
+              }}
+            >
+              <input
+                type="text"
+                className="vh-pill-input"
+                placeholder="New tag…"
+                aria-label="New tag"
+                value={contextTagInput}
+                onChange={(e) => setContextTagInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.stopPropagation();
+                    setContextMenu(null);
+                  }
+                }}
+              />
+              <button
+                type="submit"
+                className="vh-pill-btn vh-pill-btn-primary"
+                disabled={
+                  contextBusy || !contextTagInput.trim() || !onQuickAttachTag
+                }
+              >
+                Add
+              </button>
+            </form>
+          </div>
+
+          {(hub?.projects ?? []).length > 0 && (
+            <>
+              <div className="vh-context-menu-divider" />
+              <div className="vh-context-menu-section">
+                <span className="vh-micro-label">Move to Project</span>
+                <div className="vh-context-menu-projects">
+                  {(hub?.projects ?? []).map((proj) => {
+                    const isLinked = proj.captureIds.includes(
+                      contextMenuCapture.id
+                    );
+                    return (
+                      <button
+                        key={proj.id}
+                        type="button"
+                        role="menuitem"
+                        className={`vh-context-menu-item ${
+                          isLinked ? "is-active" : ""
+                        }`}
+                        disabled={contextBusy || !onQuickLinkProject}
+                        onClick={async () => {
+                          if (!onQuickLinkProject) return;
+                          setContextBusy(true);
+                          try {
+                            await onQuickLinkProject(
+                              contextMenuCapture.id,
+                              proj.id
+                            );
+                            setContextMenu(null);
+                          } catch {
+                            // Caller surfaces toast/error state
+                          } finally {
+                            setContextBusy(false);
+                          }
+                        }}
+                      >
+                        <IconLayers size={13} />
+                        <span>{proj.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </>
+          )}
+
+          <div className="vh-context-menu-divider" />
+
+          <button
+            type="button"
+            role="menuitem"
+            className="vh-context-menu-item is-danger"
+            disabled={contextBusy || !onQuickDeleteCapture}
+            onClick={() => {
+              if (!onQuickDeleteCapture) return;
+              const { id, title } = contextMenuCapture;
+              setContextMenu(null);
+              onQuickDeleteCapture(id, title);
+            }}
+          >
+            <IconTrash size={14} />
+            <span>Delete Note</span>
+          </button>
+        </div>
+      )}
 
       {/* Draggable resize handle */}
       <div

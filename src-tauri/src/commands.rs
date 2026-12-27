@@ -1194,10 +1194,13 @@ pub fn update_capture_workbench_prefs(
     state: State<'_, AppState>,
     prefs: CaptureWorkbenchPrefs,
 ) -> Result<CaptureWorkbenchPrefs, String> {
-    state
+    let updated = state
         .service
         .update_capture_workbench_prefs(prefs)
-        .map_err(map_err)
+        .map_err(map_err)?;
+    crate::tray_and_trigger::set_minimize_to_tray_on_close(updated.minimize_to_tray_on_close);
+    let _ = crate::tray_and_trigger::sync_linux_login_autostart(updated.launch_at_login);
+    Ok(updated)
 }
 
 #[tauri::command]
@@ -2051,5 +2054,27 @@ pub fn refresh_project_rolling_brief(
 pub fn set_tray_recording_state(app: tauri::AppHandle, state: String) -> Result<(), String> {
     crate::tray_and_trigger::update_tray_recording_state(&app, &state);
     Ok(())
+}
+
+#[tauri::command]
+pub fn auto_tag_and_classify_capture(
+    state: State<'_, AppState>,
+    capture_id: String,
+) -> Result<vh_core::tracking::AutoTagClassificationReport, String> {
+    state
+        .service
+        .auto_tag_and_classify_capture(&capture_id, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn build_notion_ready_markdown(
+    state: State<'_, AppState>,
+    capture_id: String,
+) -> Result<vh_core::export::NotionReadyExport, String> {
+    state
+        .service
+        .build_notion_ready_markdown(&capture_id, Utc::now())
+        .map_err(map_err)
 }
 

@@ -7,6 +7,7 @@ import {
   type AreaRetentionPolicy,
   type AssembledWorkspaceContext,
   type AudioInputDevice,
+  type AutoTagClassificationReport,
   type CalendarProviderKind,
   type CalendarSourceConfig,
   type CaptureAnalysisInsight,
@@ -53,6 +54,7 @@ import {
   type NotionConnectionTestResult,
   type NotionConnectorConfig,
   type NotionExportResult,
+  type NotionReadyExport,
   type PolishOutputSummary,
   type PolishProfileSummary,
   type ProbedAudioTrack,
@@ -510,6 +512,8 @@ export interface VhIpcClient {
   ): Promise<HarnessSkill>;
   refineHarnessSkillLlm(skillId: string): Promise<HarnessSkill>;
   refreshProjectRollingBrief(projectId: string): Promise<ProjectHubSummary>;
+  autoTagAndClassifyCapture(captureId: string): Promise<AutoTagClassificationReport>;
+  buildNotionReadyMarkdown(captureId: string): Promise<NotionReadyExport>;
   setTrayRecordingState(state: string): Promise<void>;
   subscribeGlobalTriggers(handlers: {
     onToggleDictate: () => void;
@@ -1208,6 +1212,12 @@ function createTauriIpcClient(): VhIpcClient {
       call<HarnessSkill>("refine_harness_skill_llm", { skillId }),
     refreshProjectRollingBrief: (projectId) =>
       call<ProjectHubSummary>("refresh_project_rolling_brief", { projectId }),
+    autoTagAndClassifyCapture: (captureId) =>
+      call<AutoTagClassificationReport>("auto_tag_and_classify_capture", {
+        captureId,
+      }),
+    buildNotionReadyMarkdown: (captureId) =>
+      call<NotionReadyExport>("build_notion_ready_markdown", { captureId }),
     setTrayRecordingState: (state) =>
       call<void>("set_tray_recording_state", { state }),
     subscribeGlobalTriggers: async (handlers) => {
@@ -1721,6 +1731,9 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
     copyDictationToClipboard: false,
     preferredMicDeviceId: null,
     autoWrapMeetings: true,
+    minimizeToTrayOnClose: true,
+    launchAtLogin: false,
+    autoTagOnTranscribe: true,
   };
   let mockNotionConfig: NotionConnectorConfig = {
     parentKind: "page",
@@ -6123,6 +6136,18 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
           prefs.autoWrapMeetings !== undefined
             ? Boolean(prefs.autoWrapMeetings)
             : captureWorkbenchPrefs.autoWrapMeetings ?? true,
+        minimizeToTrayOnClose:
+          prefs.minimizeToTrayOnClose !== undefined
+            ? Boolean(prefs.minimizeToTrayOnClose)
+            : captureWorkbenchPrefs.minimizeToTrayOnClose ?? true,
+        launchAtLogin:
+          prefs.launchAtLogin !== undefined
+            ? Boolean(prefs.launchAtLogin)
+            : captureWorkbenchPrefs.launchAtLogin ?? false,
+        autoTagOnTranscribe:
+          prefs.autoTagOnTranscribe !== undefined
+            ? Boolean(prefs.autoTagOnTranscribe)
+            : captureWorkbenchPrefs.autoTagOnTranscribe ?? true,
       };
       return structuredClone(captureWorkbenchPrefs);
     },
@@ -6644,21 +6669,21 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       return { sanitizedText: text, replacements };
     },
     checkForAppUpdate: async () => ({
-      currentVersion: "1.8.0",
-      latestVersion: "1.8.0",
+      currentVersion: "1.9.0",
+      latestVersion: "1.9.0",
       updateAvailable: false,
-      releaseName: "Voice Harness v1.8.0",
-      releaseUrl: "https://github.com/diononline-un/voice-harness/releases/tag/v1.8.0",
+      releaseName: "Voice Harness v1.9.0",
+      releaseUrl: "https://github.com/diononline-un/voice-harness/releases/tag/v1.9.0",
       releaseNotes:
-        "Global Wayland dictation triggers & 3-state system tray, editable CRM/Project Hub + Rolling Briefs, Pre-Call Brief strip, Auto-Wrap, retroactive Calendar link, live Mic/Sys meters + 12s silence warning, MCP recall tools & 6s Delete Undo.",
+        "Brand icons across AppImage/Tray/Desktop, Close-to-Tray & Login Autostart, Mainframe Settings (zero pop-out, zero magnetic controls), floating top controls, custom Note right-click & Drag-and-Drop, Auto-Tag pipeline, 1-click Notion-Ready Export, full Project Workspace View, and v2.0 Multi-Device roadmap.",
       publishedAt: new Date().toISOString(),
       installChannel: "app_image",
-      assetName: "VoiceHarness_1.8.0_amd64.AppImage",
+      assetName: "VoiceHarness_1.9.0_amd64.AppImage",
       assetDownloadUrl:
-        "https://github.com/diononline-un/voice-harness/releases/download/v1.8.0/VoiceHarness_1.8.0_amd64.AppImage",
+        "https://github.com/diononline-un/voice-harness/releases/download/v1.9.0/VoiceHarness_1.9.0_amd64.AppImage",
       assetSizeBytes: 58_400_000,
       linuxUpdateCommand:
-        "chmod +x ~/.config/voice-harness/updates/VoiceHarness_1.8.0_amd64.AppImage && ~/.config/voice-harness/updates/VoiceHarness_1.8.0_amd64.AppImage",
+        "chmod +x ~/.config/voice-harness/updates/VoiceHarness_1.9.0_amd64.AppImage && ~/.config/voice-harness/updates/VoiceHarness_1.9.0_amd64.AppImage",
       checkedAt: new Date().toISOString(),
     }),
     downloadAppUpdateAsset: async (info, onProgress) => {
@@ -7758,6 +7783,325 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
         throw new Error(`Project '${targetId}' not found after refresh`);
       }
       return structuredClone(refreshed);
+    },
+    autoTagAndClassifyCapture: async (captureId) => {
+      const cap = captures.find((c) => c.id === captureId);
+      if (!cap) throw new Error(`Capture '${captureId}' not found`);
+
+      // HARD PRIVACY INVARIANT: Never reads `mockPrivateNotes`.
+      const titleLower = cap.title.toLowerCase();
+      const notesLower = (cap.meetingNotesMd ?? "").toLowerCase();
+      const corpus = [
+        cap.title,
+        cap.meetingNotesMd ?? "",
+        ...cap.blocks.map((b) => b.text),
+      ]
+        .filter((s) => s.trim().length > 0)
+        .join("\n");
+      const corpusLower = corpus.toLowerCase();
+
+      const hasWholePhrase = (haystack: string, needle: string): boolean => {
+        const clean = needle.trim().toLowerCase();
+        if (!clean) return false;
+        const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        return new RegExp(`(^|[^a-z0-9])${escaped}([^a-z0-9]|$)`, "i").test(
+          haystack
+        );
+      };
+
+      const existingTags = new Set<string>(
+        cap.tags
+          .map((t) => normalizeTag(t))
+          .filter((t): t is string => Boolean(t))
+      );
+      const workspaceTags = getWorkspaceTagList(cap.workspaceId);
+      const candidates: string[] = [];
+
+      // 1. Reuse matching existing workspace tags first
+      for (const rawTag of workspaceTags) {
+        const norm = normalizeTag(rawTag);
+        if (!norm || existingTags.has(norm)) continue;
+        if (hasWholePhrase(corpusLower, norm)) {
+          existingTags.add(norm);
+          candidates.push(norm);
+          if (candidates.length >= 3) break;
+        }
+      }
+
+      // 2. Extract topic keywords up to 3 total new topic tags
+      const topicKeywords = [
+        "pipewire",
+        "wayland",
+        "architecture",
+        "design",
+        "pricing",
+        "roadmap",
+        "podcast",
+        "security",
+        "onboarding",
+        "deployment",
+        "performance",
+        "testing",
+        "release",
+        "budget",
+        "marketing",
+        "product",
+        "backend",
+        "frontend",
+        "database",
+        "api",
+        "rust",
+        "linux",
+        "audio",
+        "latency",
+        "proposal",
+        "feedback",
+        "planning",
+        "sprint",
+        "refactor",
+      ];
+      if (candidates.length < 3) {
+        for (const kw of topicKeywords) {
+          if (candidates.length >= 3) break;
+          if (existingTags.has(kw)) continue;
+          if (hasWholePhrase(corpusLower, kw)) {
+            existingTags.add(kw);
+            candidates.push(kw);
+          }
+        }
+      }
+
+      const addedTags: string[] = [];
+      for (const tag of candidates) {
+        if (!cap.tags.includes(tag)) {
+          cap.tags = [...cap.tags, tag].sort();
+          addedTags.push(tag);
+        }
+      }
+
+      // 3. Link matching project if found
+      const hub = buildMockWorkspaceHub(cap.workspaceId);
+      let bestProject: ProjectHubSummary | null = null;
+      let bestScore = 0;
+      for (const proj of hub.projects) {
+        const projLower = proj.name.trim().toLowerCase();
+        if (!projLower) continue;
+        const directMatch = (haystack: string) =>
+          projLower.length <= 3
+            ? hasWholePhrase(haystack, projLower)
+            : haystack.includes(projLower);
+        let score = 0;
+        if (directMatch(titleLower)) {
+          score = 100 + projLower.length;
+        } else if (directMatch(notesLower)) {
+          score = 80 + projLower.length;
+        } else if (directMatch(corpusLower)) {
+          score = 60 + projLower.length;
+        } else {
+          const tokens = Array.from(
+            new Set(
+              projLower
+                .split(/[^a-z0-9]+/)
+                .filter((tok) => tok.length >= 3 && tok !== "project")
+            )
+          );
+          const matchedTokens = tokens.filter((tok) =>
+            hasWholePhrase(corpusLower, tok)
+          );
+          if (matchedTokens.length >= 2) {
+            score = 30 + matchedTokens.length * 10;
+          }
+        }
+        if (score > bestScore) {
+          bestScore = score;
+          bestProject = proj;
+        }
+      }
+
+      let suggestedProjectId: string | null = null;
+      let suggestedProjectName: string | null = null;
+      if (bestProject) {
+        mockCaptureProjectLinks.set(cap.id, new Set<string>([bestProject.id]));
+        suggestedProjectId = bestProject.id;
+        suggestedProjectName = bestProject.name;
+      }
+
+      // 4. Move Unsorted to Meetings / Journal / Recordings
+      let suggestedArea: string | null = null;
+      let appliedOrganization = false;
+      if (cap.area === "Unsorted") {
+        let targetArea: Area;
+        if (
+          cap.captureKind === "Capture-Meeting" ||
+          cap.speakers.length >= 2
+        ) {
+          targetArea = "Meetings";
+        } else if (
+          /\b(journal|reflection|diary|tagebuch|braindump)\b/i.test(corpusLower)
+        ) {
+          targetArea = "Journal";
+        } else {
+          targetArea = "Recordings";
+        }
+        cap.area = targetArea;
+        cap.suggestedDestination = null;
+        recomputeWorkspaceCounts();
+        suggestedArea = targetArea;
+        appliedOrganization = true;
+      }
+
+      return {
+        captureId: cap.id,
+        addedTags,
+        suggestedProjectId,
+        suggestedProjectName,
+        suggestedArea,
+        appliedOrganization,
+      };
+    },
+    buildNotionReadyMarkdown: async (captureId) => {
+      const cap = captures.find((c) => c.id === captureId);
+      if (!cap) throw new Error(`Capture '${captureId}' not found`);
+
+      // HARD PRIVACY INVARIANT: Strictly excludes `mockPrivateNotes`.
+      const openCommitments = mockCommitments.filter(
+        (c) => c.captureId === captureId && c.status === "open"
+      );
+
+      const dateStr = cap.recordedAt.slice(0, 10);
+      const areaDisplay =
+        cap.subArea && cap.subArea.trim()
+          ? `${cap.area} / ${cap.subArea.trim()}`
+          : cap.area;
+      const speakersDisplay =
+        cap.speakers.length > 0
+          ? cap.speakers
+              .map((s) => s.name.trim())
+              .filter(Boolean)
+              .join(", ") || "Self"
+          : "Self";
+
+      const metaParts = [
+        `**Date:** ${dateStr}`,
+        `**Duration:** ${formatDurationMs(cap.durationMs)}`,
+        `**Area:** ${areaDisplay}`,
+        `**Speakers:** ${speakersDisplay}`,
+      ];
+      if (cap.tags.length > 0) {
+        metaParts.push(
+          `**Tags:** ${cap.tags.map((t) => `#${t}`).join(" ")}`
+        );
+      }
+
+      const mdParts: string[] = [
+        `# ${cap.title}`,
+        "",
+        `> ${metaParts.join(" · ")}`,
+        "",
+        "## Summary & Key Points",
+        "",
+      ];
+
+      let wroteSummary = false;
+      const latestPolish = cap.polishOutputs[0];
+      if (latestPolish) {
+        const summaryTrim = latestPolish.summary.trim();
+        const contentTrim = latestPolish.contentMd.trim();
+        if (summaryTrim) {
+          mdParts.push(summaryTrim, "");
+          wroteSummary = true;
+        }
+        if (contentTrim && contentTrim !== summaryTrim) {
+          mdParts.push(contentTrim, "");
+          wroteSummary = true;
+        }
+      }
+      const notesTrim = (cap.meetingNotesMd ?? "").trim();
+      if (notesTrim) {
+        if (wroteSummary) {
+          mdParts.push("### Meeting Notes", "");
+        }
+        mdParts.push(notesTrim, "");
+        wroteSummary = true;
+      }
+      if (!wroteSummary) {
+        mdParts.push("_No summary or notes captured yet._", "");
+      }
+
+      mdParts.push("## Action Items & Commitments", "");
+      const seenActionTexts = new Set<string>();
+      const actionLines: string[] = [];
+
+      for (const c of openCommitments) {
+        const text = c.text.trim();
+        if (!text) continue;
+        seenActionTexts.add(text.toLowerCase());
+        const ownerTrim = c.ownerName.trim();
+        const badge =
+          c.direction === "i_owe"
+            ? "I owe"
+            : c.direction === "they_owe"
+              ? ownerTrim
+                ? `They owe · ${ownerTrim}`
+                : "They owe"
+              : ownerTrim || "Owner";
+        const ts = `@${formatDurationMs(c.sourceMs)}`;
+        const duePart = c.deadlineAt ? c.deadlineAt.slice(0, 10) : null;
+        const suffix = duePart ? ` (Due ${duePart} · ${ts})` : ` (${ts})`;
+        actionLines.push(`- [ ] **[${badge}]** ${text}${suffix}`);
+      }
+
+      for (const t of cap.tasks) {
+        if (t.done) continue;
+        const text = t.text.trim();
+        if (!text || seenActionTexts.has(text.toLowerCase())) continue;
+        seenActionTexts.add(text.toLowerCase());
+        const badge = t.owner?.trim() || "Owner";
+        const ts = `@${formatDurationMs(t.sourceMs)}`;
+        actionLines.push(`- [ ] **[${badge}]** ${text} (${ts})`);
+      }
+
+      if (actionLines.length > 0) {
+        mdParts.push(...actionLines, "");
+      } else {
+        mdParts.push("_No open action items or commitments._", "");
+      }
+
+      mdParts.push("## Transcript", "");
+      const speakerById = new Map(cap.speakers.map((s) => [s.id, s.name]));
+      const transcriptLines: string[] = [];
+      for (const blk of cap.blocks) {
+        const text = blk.text.trim();
+        if (!text) continue;
+        const spk =
+          (blk.speakerId && speakerById.get(blk.speakerId)?.trim()) ||
+          "Speaker";
+        transcriptLines.push(
+          `**[${formatDurationMs(blk.startMs)}] ${spk}:** ${text}`,
+          ""
+        );
+      }
+      if (transcriptLines.length > 0) {
+        mdParts.push(...transcriptLines);
+      } else {
+        mdParts.push("_No transcript blocks recorded._", "");
+      }
+
+      const slug =
+        cap.title
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-+|-+$/g, "")
+          .slice(0, 64) || cap.id;
+
+      return {
+        captureId: cap.id,
+        title: cap.title,
+        filename: `${slug}-notion.md`,
+        markdown: mdParts.join("\n"),
+        notionNewPageUrl: "https://www.notion.so/new",
+        excludedPrivateNotes: true,
+      };
     },
     setTrayRecordingState: async () => {},
     subscribeGlobalTriggers: async () => () => {},

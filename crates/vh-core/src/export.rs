@@ -1,7 +1,7 @@
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -29,6 +29,17 @@ pub struct WorkspaceExportReport {
     pub dest_dir: String,
     pub workspace_index_path: String,
     pub captures: Vec<ExportedCaptureFiles>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotionReadyExport {
+    pub capture_id: String,
+    pub title: String,
+    pub filename: String,
+    pub markdown: String,
+    pub notion_new_page_url: String,
+    pub excluded_private_notes: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -102,6 +113,14 @@ fn format_mm_ss(ms: i64) -> String {
     let mins = total_sec / 60;
     let secs = total_sec % 60;
     format!("{mins:02}:{secs:02}")
+}
+
+fn format_notion_date(recorded_at: &str) -> String {
+    if let Ok(dt) = DateTime::parse_from_rfc3339(recorded_at) {
+        dt.with_timezone(&Utc).format("%Y-%m-%d %H:%M").to_string()
+    } else {
+        recorded_at.trim().to_string()
+    }
 }
 
 fn escape_yaml_str(s: &str) -> String {
@@ -450,5 +469,367 @@ impl VhService {
             workspace_index_path: ws_index_path.to_string_lossy().into_owned(),
             captures: exported_captures,
         })
+    }
+
+    /// Builds a 1-click Notion-optimized Markdown export for a capture.
+    /// HARD PRIVACY INVARIANT: Never reads `capture_private_notes`.
+    pub fn build_notion_ready_markdown(
+        &self,
+        capture_id: &str,
+        now: DateTime<Utc>,
+    ) -> VhResult<NotionReadyExport> {
+        let detail = self.get_capture_detail(capture_id, now)?;
+        let open_commitments: Vec<_> = self
+            .list_commitments(&detail.workspace_id, now)?
+            .into_iter()
+            .filter(|c| c.capture_id.as_deref() == Some(capture_id) && c.status == "open")
+            .collect();
+
+        let mut md = String::new();
+        md.push_str(&format!("# {}\n\n", detail.title));
+
+        // Callout metadata line
+        let area_display = match &detail.sub_area {
+            Some(sub) if !sub.trim().is_empty() => format!("{} / {}", detail.area, sub.trim()),
+            _ => detail.area.to_string(),
+        };
+        let speakers_display = if detail.speakers.is_empty() {
+            "Self".to_string()
+        } else {
+            detail
+                .speakers
+                .iter()
+                .map(|s| s.name.trim())
+                .filter(|n| !n.is_empty())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let mut meta_parts = vec![
+            format!("**Date:** {}", format_notion_date(&detail.recorded_at)),
+            format!("**Duration:** {}", format_mm_ss(detail.duration_ms)),
+            format!("**Area:** {area_display}"),
+            format!("**Speakers:** {speakers_display}"),
+        ];
+        if !detail.tags.is_empty() {
+            let hash_tags = detail
+                .tags
+                .iter()
+                .map(|t| format!("#{t}"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            meta_parts.push(format!("**Tags:** {hash_tags}"));
+        }
+        md.push_str(&format!("> {}\n\n", meta_parts.join(" · ")));
+
+        // Summary & Key Points
+        md.push_str("## Summary & Key Points\n\n");
+        let mut wrote_summary = false;
+        if let Some(latest_polish) = detail.polish_outputs.first() {
+            let summary_trim = latest_polish.summary.trim();
+            let content_trim = latest_polish.content_md.trim();
+            if !summary_trim.is_empty() {
+                md.push_str(summary_trim);
+                md.push_str("\n\n");
+                wrote_summary = true;
+            }
+            if !content_trim.is_empty() && content_trim != summary_trim {
+                md.push_str(content_trim);
+                md.push_str("\n\n");
+                wrote_summary = true;
+            }
+        }
+        let notes_trim = detail.meeting_notes_md.trim();
+        if !notes_trim.is_empty() {
+            if wrote_summary {
+                md.push_str("### Meeting Notes\n\n");
+            }
+            md.push_str(notes_trim);
+            md.push_str("\n\n");
+            wrote_summary = true;
+        }
+        if !wrote_summary {
+            md.push_str("_No summary or notes captured yet._\n\n");
+        }
+
+        // Action Items & Commitments (Notion interactive To-Do checkboxes)
+        md.push_str("## Action Items & Commitments\n\n");
+        let mut seen_action_texts: HashSet<String> = HashSet::new();
+        let mut wrote_actions = false;
+
+        for c in &open_commitments {
+            let text = c.text.trim();
+            if text.is_empty() {
+                continue;
+            }
+            seen_action_texts.insert(text.to_lowercase());
+            let owner_trim = c.owner_name.trim();
+            let badge = match c.direction.as_str() {
+                "i_owe" => "I owe".to_string(),
+                "they_owe" => {
+                    if !owner_trim.is_empty() {
+                        format!("They owe · {owner_trim}")
+                    } else {
+                        "They owe".to_string()
+                    }
+                }
+                _ => {
+                    if !owner_trim.is_empty() {
+                        owner_trim.to_string()
+                    } else {
+                        "Owner".to_string()
+                    }
+                }
+            };
+            let ts = format!("@{}", format_mm_ss(c.source_ms));
+            let suffix = match c.deadline_at.as_deref().and_then(|d| d.get(0..10)) {
+                Some(due) => format!(" (Due {due} · {ts})"),
+                None => format!(" ({ts})"),
+            };
+            md.push_str(&format!("- [ ] **[{badge}]** {text}{suffix}\n"));
+            wrote_actions = true;
+        }
+
+        for task in detail.tasks.iter().filter(|t| !t.done) {
+            let text = task.text.trim();
+            if text.is_empty() || !seen_action_texts.insert(text.to_lowercase()) {
+                continue;
+            }
+            let badge = task
+                .owner
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Owner");
+            let ts = format!("@{}", format_mm_ss(task.source_ms));
+            md.push_str(&format!("- [ ] **[{badge}]** {text} ({ts})\n"));
+            wrote_actions = true;
+        }
+
+        if !wrote_actions {
+            md.push_str("_No open action items or commitments._\n");
+        }
+        md.push('\n');
+
+        // Transcript
+        md.push_str("## Transcript\n\n");
+        let speaker_by_id: HashMap<&str, &str> = detail
+            .speakers
+            .iter()
+            .map(|s| (s.id.as_str(), s.name.as_str()))
+            .collect();
+        let mut wrote_blocks = false;
+        for blk in &detail.blocks {
+            let text = blk.text.trim();
+            if text.is_empty() {
+                continue;
+            }
+            let spk = blk
+                .speaker_id
+                .as_deref()
+                .and_then(|sid| speaker_by_id.get(sid).copied())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Speaker");
+            md.push_str(&format!(
+                "**[{}] {}:** {}\n\n",
+                format_mm_ss(blk.start_ms),
+                spk,
+                text
+            ));
+            wrote_blocks = true;
+        }
+        if !wrote_blocks {
+            md.push_str("_No transcript blocks recorded._\n");
+        }
+
+        let filename = format!("{}-notion.md", slugify_title(&detail.title, &detail.id));
+
+        Ok(NotionReadyExport {
+            capture_id: detail.id,
+            title: detail.title,
+            filename,
+            markdown: md,
+            notion_new_page_url: "https://www.notion.so/new".to_string(),
+            excluded_private_notes: true,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hub::UpsertCommitmentInput;
+    use crate::models::{Area, MediaType, NewBlockInput, NewCaptureInput, NewSpeakerInput};
+    use chrono::TimeZone;
+    use tempfile::TempDir;
+
+    #[test]
+    fn build_notion_ready_markdown_formats_structure_and_excludes_private_notes() {
+        let dir = TempDir::new().unwrap();
+        let now = Utc.with_ymd_and_hms(2026, 12, 28, 10, 0, 0).unwrap();
+        let svc = VhService::open(dir.path().join("archive.db"), dir.path().join("cfg")).unwrap();
+        let ws = svc.create_workspace("Consulting", now).unwrap();
+
+        let cap = svc
+            .create_capture(
+                NewCaptureInput {
+                    workspace_id: ws.id.clone(),
+                    title: "Q4 Architecture & Pricing Sync".into(),
+                    capture_kind: CaptureKind::CaptureMeeting,
+                    area: Some(Area::Meetings),
+                    sub_area: Some("Work".into()),
+                    folder: Some("Client Alpha".into()),
+                    pinned: false,
+                    media_type: MediaType::Audio,
+                    media_storage_kind: MediaStorageKind::Managed,
+                    media_path: None,
+                    source_label: "PipeWire".into(),
+                    asr_model: "parakeet-ultra-Q8_0".into(),
+                    duration_ms: 1_800_000,
+                    waveform_peaks_20hz: vec![],
+                    tags: vec!["architecture".into(), "pricing".into()],
+                    speakers: vec![
+                        NewSpeakerInput {
+                            slot_id: "spk-you".into(),
+                            name: "You".into(),
+                            is_self: true,
+                            color_var: "--spk-you".into(),
+                            talk_ms: Some(900_000),
+                        },
+                        NewSpeakerInput {
+                            slot_id: "spk-1".into(),
+                            name: "Lea Weber".into(),
+                            is_self: false,
+                            color_var: "--spk-1".into(),
+                            talk_ms: Some(900_000),
+                        },
+                    ],
+                    blocks: vec![
+                        NewBlockInput {
+                            start_ms: 12_000,
+                            end_ms: 25_000,
+                            speaker_slot_id: Some("spk-you".into()),
+                            text: "I will send the updated pricing proposal by Thursday.".into(),
+                        },
+                        NewBlockInput {
+                            start_ms: 45_000,
+                            end_ms: 60_000,
+                            speaker_slot_id: Some("spk-1".into()),
+                            text: "Great, we will confirm the rollout schedule on our side.".into(),
+                        },
+                    ],
+                    suggested_destination: None,
+                    recorded_at: Some(now.to_rfc3339()),
+                },
+                now,
+            )
+            .unwrap();
+
+        svc.update_capture_meeting_notes(&cap.id, "- Confirm SLA tier for enterprise rollout")
+            .unwrap();
+
+        svc.ensure_builtin_profiles(now).unwrap();
+        svc.persist_polish_result(
+            &ws.id,
+            &cap.id,
+            &cap.title,
+            cap.duration_ms,
+            "prof-meeting-distill",
+            "Meeting Distill",
+            "local",
+            "test-model",
+            100,
+            crate::polish::ParsedPolishPayload {
+                summary: "Aligned on Q4 architecture milestones and pricing structure.".into(),
+                content_md: "- Keep SQLite WAL backend\n- Target Q4 launch".into(),
+                tasks: vec![],
+                memory_cards: vec![],
+            },
+            now,
+        )
+        .unwrap();
+
+        svc.upsert_commitment(
+            UpsertCommitmentInput {
+                workspace_id: ws.id.clone(),
+                capture_id: Some(cap.id.clone()),
+                project_id: None,
+                person_id: None,
+                direction: Some("i_owe".into()),
+                text: "Send updated pricing proposal".into(),
+                owner_name: Some("You".into()),
+                evidence_quote: None,
+                source_ms: Some(12_000),
+                deadline_at: Some("2026-12-31T17:00:00Z".into()),
+                due_hint: None,
+            },
+            now,
+        )
+        .unwrap();
+
+        let done_commitment = svc
+            .upsert_commitment(
+                UpsertCommitmentInput {
+                    workspace_id: ws.id.clone(),
+                    capture_id: Some(cap.id.clone()),
+                    project_id: None,
+                    person_id: None,
+                    direction: Some("they_owe".into()),
+                    text: "Already finished item".into(),
+                    owner_name: Some("Lea Weber".into()),
+                    evidence_quote: None,
+                    source_ms: Some(20_000),
+                    deadline_at: None,
+                    due_hint: None,
+                },
+                now,
+            )
+            .unwrap();
+        svc.update_commitment_status(&done_commitment.id, "done", None, now)
+            .unwrap();
+
+        // Plant confidential private note that MUST NEVER appear in Notion export
+        svc.upsert_private_note(
+            &cap.id,
+            "PRIVATE_FIREWALL_SENTINEL: floor rate is 115 EUR/h, never reveal to client",
+            now,
+        )
+        .unwrap();
+
+        let export = svc.build_notion_ready_markdown(&cap.id, now).unwrap();
+        assert_eq!(export.capture_id, cap.id);
+        assert_eq!(export.title, "Q4 Architecture & Pricing Sync");
+        assert_eq!(export.filename, "q4-architecture-pricing-sync-notion.md");
+        assert_eq!(export.notion_new_page_url, "https://www.notion.so/new");
+        assert!(export.excluded_private_notes);
+
+        // Verify Notion-ready Markdown sections & structure
+        assert!(export.markdown.contains("# Q4 Architecture & Pricing Sync"));
+        assert!(export.markdown.contains(
+            "> **Date:** 2026-12-28 10:00 · **Duration:** 30:00 · **Area:** Meetings / Work · **Speakers:** You, Lea Weber · **Tags:** #architecture #pricing"
+        ));
+        assert!(export.markdown.contains("## Summary & Key Points"));
+        assert!(export
+            .markdown
+            .contains("Aligned on Q4 architecture milestones and pricing structure."));
+        assert!(export
+            .markdown
+            .contains("Confirm SLA tier for enterprise rollout"));
+        assert!(export.markdown.contains("## Action Items & Commitments"));
+        assert!(export
+            .markdown
+            .contains("- [ ] **[I owe]** Send updated pricing proposal (Due 2026-12-31 · @00:12)"));
+        assert!(!export.markdown.contains("Already finished item"));
+        assert!(export.markdown.contains("## Transcript"));
+        assert!(export
+            .markdown
+            .contains("**[00:12] You:** I will send the updated pricing proposal by Thursday."));
+        assert!(export
+            .markdown
+            .contains("**[00:45] Lea Weber:** Great, we will confirm the rollout schedule on our side."));
+
+        // Hard privacy firewall check
+        assert!(!export.markdown.contains("PRIVATE_FIREWALL_SENTINEL"));
+        assert!(!export.markdown.contains("115 EUR/h"));
     }
 }

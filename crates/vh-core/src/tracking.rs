@@ -5,11 +5,12 @@ use chrono::{DateTime, Utc};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 use crate::error::{VhError, VhResult};
 use crate::llm::{canonical_provider_id, find_provider_preset, strip_reasoning_think_tags};
-use crate::models::CaptureDetail;
+use crate::models::{Area, CaptureDetail, CaptureKind};
 use crate::service::VhService;
 use crate::traits::{LlmCompletionRequest, LlmProvider};
 
@@ -100,6 +101,17 @@ pub struct WorkspaceTrackingSnapshot {
     pub settings: TrackingSettings,
     pub active_capture_insight: Option<CaptureAnalysisInsight>,
     pub project_tracks: Vec<ProjectTrackSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoTagClassificationReport {
+    pub capture_id: String,
+    pub added_tags: Vec<String>,
+    pub suggested_project_id: Option<String>,
+    pub suggested_project_name: Option<String>,
+    pub suggested_area: Option<String>,
+    pub applied_organization: bool,
 }
 
 impl VhService {
@@ -681,6 +693,149 @@ impl VhService {
             format!("{}:{}", resp.provider_id, resp.model),
         ))
     }
+
+    /// Local zero-LLM auto-tagging, project matching, and `Unsorted` area classification.
+    /// HARD PRIVACY INVARIANT: Uses `get_capture_detail` only and NEVER reads `capture_private_notes`.
+    pub fn auto_tag_and_classify_capture(
+        &self,
+        capture_id: &str,
+        now: DateTime<Utc>,
+    ) -> VhResult<AutoTagClassificationReport> {
+        let detail = self.get_capture_detail(capture_id, now)?;
+
+        let mut corpus_parts: Vec<&str> = Vec::with_capacity(detail.blocks.len() + 2);
+        if !detail.title.trim().is_empty() {
+            corpus_parts.push(detail.title.as_str());
+        }
+        if !detail.meeting_notes_md.trim().is_empty() {
+            corpus_parts.push(detail.meeting_notes_md.as_str());
+        }
+        for blk in &detail.blocks {
+            if !blk.text.trim().is_empty() {
+                corpus_parts.push(blk.text.as_str());
+            }
+        }
+        let corpus = corpus_parts.join("\n");
+        let corpus_lower = corpus.to_lowercase();
+
+        // Step 1: Auto-Tagging (prioritize existing workspace tags, then up to 3 topic tags; cap at 4 new tags)
+        let mut existing_capture_tags: HashSet<String> = detail
+            .tags
+            .iter()
+            .map(|t| t.trim().to_lowercase())
+            .filter(|t| !t.is_empty())
+            .collect();
+
+        let workspace_tags = self.list_workspace_tags(&detail.workspace_id)?;
+        let mut candidates: Vec<String> = Vec::new();
+
+        for ws_tag in &workspace_tags {
+            let norm = ws_tag.trim().to_lowercase();
+            if norm.is_empty() || existing_capture_tags.contains(&norm) {
+                continue;
+            }
+            if contains_whole_phrase(&corpus_lower, &norm) {
+                existing_capture_tags.insert(norm.clone());
+                candidates.push(norm);
+                if candidates.len() >= 4 {
+                    break;
+                }
+            }
+        }
+
+        if candidates.len() < 4 {
+            let mut extracted_topics = 0usize;
+            for &concept in KNOWN_TOPIC_CONCEPTS {
+                if extracted_topics >= 3 || candidates.len() >= 4 {
+                    break;
+                }
+                if existing_capture_tags.contains(concept) {
+                    continue;
+                }
+                if contains_whole_phrase(&corpus_lower, concept) {
+                    existing_capture_tags.insert(concept.to_string());
+                    candidates.push(concept.to_string());
+                    extracted_topics += 1;
+                }
+            }
+
+            if extracted_topics < 3 && candidates.len() < 4 {
+                for token in extract_distinctive_recurring_tokens(&corpus) {
+                    if extracted_topics >= 3 || candidates.len() >= 4 {
+                        break;
+                    }
+                    if existing_capture_tags.contains(&token) {
+                        continue;
+                    }
+                    existing_capture_tags.insert(token.clone());
+                    candidates.push(token);
+                    extracted_topics += 1;
+                }
+            }
+        }
+
+        let mut added_tags = Vec::with_capacity(candidates.len());
+        for tag in candidates {
+            self.attach_tag(capture_id, &tag)?;
+            added_tags.push(tag);
+        }
+
+        // Step 2: Auto-Project Matching
+        let hub = self.get_workspace_hub(&detail.workspace_id, now)?;
+        let title_lower = detail.title.to_lowercase();
+        let notes_lower = detail.meeting_notes_md.to_lowercase();
+
+        let matched_project = hub
+            .projects
+            .iter()
+            .filter_map(|proj| {
+                let score =
+                    score_project_match(&proj.name, &title_lower, &notes_lower, &corpus_lower);
+                (score > 0).then_some((score, proj))
+            })
+            .max_by(|(sa, pa), (sb, pb)| sa.cmp(sb).then_with(|| pb.name.cmp(&pa.name)))
+            .map(|(_, proj)| proj);
+
+        let (suggested_project_id, suggested_project_name) = match matched_project {
+            Some(proj) => {
+                self.link_capture_to_project(capture_id, &proj.id)?;
+                (Some(proj.id.clone()), Some(proj.name.clone()))
+            }
+            None => (None, None),
+        };
+
+        // Step 3: Auto-Area Classification for `Unsorted`
+        let mut suggested_area: Option<String> = None;
+        let mut applied_organization = false;
+        if detail.area == Area::Unsorted {
+            let target_area = if detail.capture_kind == CaptureKind::CaptureMeeting
+                || detail.speakers.len() >= 2
+            {
+                Some(Area::Meetings)
+            } else if is_journal_corpus(&corpus_lower) {
+                Some(Area::Journal)
+            } else if detail.duration_ms >= 30_000 {
+                Some(Area::Recordings)
+            } else {
+                None
+            };
+
+            if let Some(area) = target_area {
+                self.update_capture_organization(capture_id, area, None, detail.folder.clone())?;
+                suggested_area = Some(area.as_str().to_string());
+                applied_organization = true;
+            }
+        }
+
+        Ok(AutoTagClassificationReport {
+            capture_id: detail.id,
+            added_tags,
+            suggested_project_id,
+            suggested_project_name,
+            suggested_area,
+            applied_organization,
+        })
+    }
 }
 
 fn analyze_transcript_locally(
@@ -905,5 +1060,559 @@ fn truncate_summary(raw: &str, max_chars: usize) -> String {
     } else {
         let prefix: String = cleaned.chars().take(max_chars.saturating_sub(1)).collect();
         format!("{prefix}…")
+    }
+}
+
+const KNOWN_TOPIC_CONCEPTS: &[&str] = &[
+    "pipewire",
+    "wayland",
+    "architecture",
+    "pricing",
+    "roadmap",
+    "onboarding",
+    "design",
+    "release",
+    "podcast",
+    "recap",
+    "security",
+    "vulkan",
+    "notion",
+    "calendar",
+    "budget",
+    "hiring",
+    "customer",
+];
+
+const JOURNAL_KEYWORDS: &[&str] = &[
+    "journal",
+    "braindump",
+    "brain dump",
+    "reflection",
+    "diary",
+    "tagebuch",
+    "reflexion",
+];
+
+fn contains_whole_phrase(haystack_lower: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() || haystack_lower.len() < needle_lower.len() {
+        return false;
+    }
+    let mut offset = 0;
+    while let Some(rel) = haystack_lower[offset..].find(needle_lower) {
+        let start = offset + rel;
+        let end = start + needle_lower.len();
+        let before_ok = haystack_lower[..start]
+            .chars()
+            .next_back()
+            .map(|c| !c.is_alphanumeric())
+            .unwrap_or(true);
+        let after_ok = haystack_lower[end..]
+            .chars()
+            .next()
+            .map(|c| !c.is_alphanumeric())
+            .unwrap_or(true);
+        if before_ok && after_ok {
+            return true;
+        }
+        let step = haystack_lower[start..]
+            .chars()
+            .next()
+            .map(char::len_utf8)
+            .unwrap_or(1);
+        offset = start + step;
+    }
+    false
+}
+
+fn is_journal_corpus(corpus_lower: &str) -> bool {
+    JOURNAL_KEYWORDS
+        .iter()
+        .any(|kw| contains_whole_phrase(corpus_lower, kw))
+}
+
+fn is_stopword(lower: &str) -> bool {
+    matches!(
+        lower,
+        // English stopwords & generic meeting filler
+        "about" | "above" | "actually" | "after" | "again" | "against" | "almost" | "alone"
+            | "along" | "already" | "always" | "among" | "another" | "around" | "audio"
+            | "basically" | "because" | "before" | "being" | "below" | "between" | "cannot"
+            | "capture" | "could" | "definitely" | "doing" | "during" | "either" | "enough"
+            | "every" | "first" | "found" | "going" | "great" | "having" | "hello" | "however"
+            | "instead" | "later" | "least" | "maybe" | "meeting" | "might" | "month" | "never"
+            | "notes" | "nothing" | "often" | "other" | "others" | "people" | "please" | "point"
+            | "pretty" | "probably" | "really" | "recording" | "right" | "second" | "session"
+            | "should" | "since" | "small" | "something" | "sometimes" | "speaker" | "start"
+            | "still" | "summary" | "thank" | "thanks" | "their" | "there" | "these" | "thing"
+            | "things" | "think" | "third" | "those" | "though" | "three" | "through" | "today"
+            | "tomorrow" | "totally" | "transcript" | "under" | "until" | "using" | "voice"
+            | "wanted" | "where" | "which" | "while" | "within" | "without" | "working"
+            | "would" | "write" | "years" | "yesterday" | "youre"
+            // German stopwords & generic meeting filler
+            | "allem" | "allen" | "aller" | "alles" | "andere" | "anderen" | "anderer" | "anders"
+            | "beide" | "bereits" | "besser" | "bleiben" | "dabei" | "dadurch" | "dafür"
+            | "dagegen" | "daher" | "damit" | "danach" | "danke" | "daran" | "darauf" | "daraus"
+            | "darin" | "darüber" | "darum" | "davon" | "deine" | "deinem" | "deinen" | "deiner"
+            | "denen" | "deren" | "deshalb" | "dessen" | "diese" | "diesem" | "diesen" | "dieser"
+            | "dieses" | "durch" | "eigentlich" | "einem" | "einen" | "einer" | "eines"
+            | "einige" | "einigen" | "einmal" | "endet" | "etwas" | "falls" | "finden" | "folge"
+            | "fragen" | "ganze" | "geben" | "gegen" | "gehen" | "genau" | "gerade" | "gerne"
+            | "gestern" | "gleich" | "guten" | "haben" | "hatte" | "hatten" | "heute" | "hinter"
+            | "ihnen" | "ihrem" | "ihren" | "ihrer" | "immer" | "indem" | "irgendwie" | "jedem"
+            | "jeden" | "jeder" | "jedes" | "jedoch" | "jetzt" | "kannst" | "keine" | "keinem"
+            | "keinen" | "keiner" | "kleine" | "kommen" | "kommt" | "können" | "könnte"
+            | "konnte" | "lange" | "lassen" | "leider" | "letzte" | "machen" | "macht" | "meine"
+            | "meinem" | "meinen" | "meiner" | "morgen" | "müssen" | "müsste" | "musste"
+            | "nächste" | "nächsten" | "natürlich" | "neben" | "neuen" | "neuer" | "nicht"
+            | "nichts" | "recht" | "richtig" | "sagen" | "schon" | "seine" | "seinem" | "seinen"
+            | "seiner" | "selbst" | "sicher" | "sieht" | "sobald" | "sofort" | "sogar" | "solche"
+            | "sollen" | "sollte" | "sondern" | "sonst" | "sowie" | "später" | "statt" | "steht"
+            | "super" | "trotz" | "unser" | "unsere" | "unseren" | "unter" | "viele" | "vielen"
+            | "vielleicht" | "vorher" | "während" | "waren" | "warum" | "weder" | "wegen"
+            | "weiter" | "weitere" | "welche" | "welchen" | "welcher" | "wenig" | "weniger"
+            | "werde" | "werden" | "wieder" | "wirklich" | "wissen" | "woche" | "wochen"
+            | "woher" | "wohin" | "wollen" | "wollte" | "wurde" | "wurden" | "würde" | "würden"
+            | "ziemlich" | "zuerst" | "zurück" | "zusammen" | "zwischen"
+            // Project-generic words
+            | "project" | "projekt" | "client" | "kunde"
+    )
+}
+
+fn extract_distinctive_recurring_tokens(corpus: &str) -> Vec<String> {
+    let mut counts: HashMap<String, (usize, bool)> = HashMap::new();
+
+    for raw in corpus.split(|c: char| !c.is_alphanumeric() && c != '-') {
+        let token = raw.trim_matches('-');
+        let char_count = token.chars().count();
+        if !(5..=28).contains(&char_count) {
+            continue;
+        }
+        let alpha_count = token.chars().filter(|c| c.is_alphabetic()).count();
+        if alpha_count * 2 < char_count {
+            continue;
+        }
+        let lower = token.to_lowercase();
+        if is_stopword(&lower) {
+            continue;
+        }
+        let is_capitalized = token
+            .chars()
+            .next()
+            .map(|c| c.is_uppercase())
+            .unwrap_or(false);
+        let entry = counts.entry(lower).or_insert((0, false));
+        entry.0 += 1;
+        entry.1 |= is_capitalized;
+    }
+
+    let mut ranked: Vec<(String, usize, bool)> = counts
+        .into_iter()
+        .filter(|(_, (cnt, _))| *cnt >= 2)
+        .map(|(tok, (cnt, cap))| (tok, cnt, cap))
+        .collect();
+
+    ranked.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| b.2.cmp(&a.2))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+
+    ranked.into_iter().map(|(tok, _, _)| tok).collect()
+}
+
+fn score_project_match(
+    project_name: &str,
+    title_lower: &str,
+    notes_lower: &str,
+    corpus_lower: &str,
+) -> usize {
+    let proj_lower = project_name.trim().to_lowercase();
+    if proj_lower.is_empty() {
+        return 0;
+    }
+
+    let direct_match = |haystack: &str| -> bool {
+        if proj_lower.chars().count() <= 3 {
+            contains_whole_phrase(haystack, &proj_lower)
+        } else {
+            haystack.contains(&proj_lower)
+        }
+    };
+
+    if direct_match(title_lower) {
+        return 100 + proj_lower.len();
+    }
+    if direct_match(notes_lower) {
+        return 80 + proj_lower.len();
+    }
+    if direct_match(corpus_lower) {
+        return 60 + proj_lower.len();
+    }
+
+    // Fallback: >= 2 distinctive tokens from the project name present in the corpus
+    let mut matched_tokens = 0usize;
+    let mut matched_chars = 0usize;
+    let mut seen: HashSet<&str> = HashSet::new();
+    for tok in proj_lower.split(|c: char| !c.is_alphanumeric()) {
+        if tok.chars().count() < 3 || is_stopword(tok) || !seen.insert(tok) {
+            continue;
+        }
+        if contains_whole_phrase(corpus_lower, tok) {
+            matched_tokens += 1;
+            matched_chars += tok.len();
+        }
+    }
+    if matched_tokens >= 2 {
+        30 + matched_tokens * 10 + matched_chars
+    } else {
+        0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hub::UpsertProjectInput;
+    use crate::models::{
+        MediaStorageKind, MediaType, NewBlockInput, NewCaptureInput, NewSpeakerInput,
+    };
+    use chrono::TimeZone;
+    use tempfile::TempDir;
+
+    fn make_capture_input(
+        workspace_id: &str,
+        title: &str,
+        capture_kind: CaptureKind,
+        area: Area,
+        duration_ms: i64,
+        tags: Vec<String>,
+        speakers: Vec<NewSpeakerInput>,
+        blocks: Vec<NewBlockInput>,
+        now: DateTime<Utc>,
+    ) -> NewCaptureInput {
+        NewCaptureInput {
+            workspace_id: workspace_id.to_string(),
+            title: title.to_string(),
+            capture_kind,
+            area: Some(area),
+            sub_area: None,
+            folder: None,
+            pinned: false,
+            media_type: MediaType::Audio,
+            media_storage_kind: MediaStorageKind::Managed,
+            media_path: None,
+            source_label: "PipeWire".into(),
+            asr_model: "parakeet-ultra-Q8_0".into(),
+            duration_ms,
+            waveform_peaks_20hz: vec![],
+            tags,
+            speakers,
+            blocks,
+            suggested_destination: None,
+            recorded_at: Some(now.to_rfc3339()),
+        }
+    }
+
+    #[test]
+    fn auto_tag_prioritizes_existing_workspace_tags_and_extracts_topic_tags() {
+        let dir = TempDir::new().unwrap();
+        let now = Utc.with_ymd_and_hms(2026, 12, 28, 10, 0, 0).unwrap();
+        let svc = VhService::open(dir.path().join("archive.db"), dir.path().join("cfg")).unwrap();
+        let ws = svc.create_workspace("Engineering", now).unwrap();
+
+        // Seed an existing workspace tag via an earlier capture
+        svc.create_capture(
+            make_capture_input(
+                &ws.id,
+                "Prior Sync",
+                CaptureKind::CaptureSingle,
+                Area::Recordings,
+                40_000,
+                vec!["acmecorp".into(), "unrelated-tag".into()],
+                vec![],
+                vec![],
+                now,
+            ),
+            now,
+        )
+        .unwrap();
+
+        let cap = svc
+            .create_capture(
+                make_capture_input(
+                    &ws.id,
+                    "AcmeCorp PipeWire Roadmap Review",
+                    CaptureKind::CaptureSingle,
+                    Area::Recordings,
+                    60_000,
+                    vec![],
+                    vec![],
+                    vec![
+                        NewBlockInput {
+                            start_ms: 0,
+                            end_ms: 5000,
+                            speaker_slot_id: None,
+                            text: "We really should discuss Kubernetes deployment with AcmeCorp today."
+                                .into(),
+                        },
+                        NewBlockInput {
+                            start_ms: 5000,
+                            end_ms: 10_000,
+                            speaker_slot_id: None,
+                            text: "Our Kubernetes clusters need PipeWire audio routing on the roadmap."
+                                .into(),
+                        },
+                    ],
+                    now,
+                ),
+                now,
+            )
+            .unwrap();
+
+        let report = svc.auto_tag_and_classify_capture(&cap.id, now).unwrap();
+        assert_eq!(report.capture_id, cap.id);
+        assert!(!report.applied_organization);
+        assert!(report.added_tags.len() <= 4);
+        // Existing workspace tag must be prioritized first
+        assert_eq!(report.added_tags.first().map(String::as_str), Some("acmecorp"));
+        // Topic concepts and distinctive recurring noun extracted
+        assert!(report.added_tags.contains(&"pipewire".to_string()));
+        assert!(report.added_tags.contains(&"roadmap".to_string()));
+        assert!(report.added_tags.contains(&"kubernetes".to_string()));
+        assert!(!report.added_tags.contains(&"unrelated-tag".to_string()));
+        assert!(!report.added_tags.contains(&"really".to_string()));
+
+        // Persisted on capture detail
+        let reloaded = svc.get_capture_detail(&cap.id, now).unwrap();
+        assert!(reloaded.tags.contains(&"acmecorp".to_string()));
+        assert!(reloaded.tags.contains(&"kubernetes".to_string()));
+    }
+
+    #[test]
+    fn auto_classify_links_project_and_organizes_unsorted_captures() {
+        let dir = TempDir::new().unwrap();
+        let now = Utc.with_ymd_and_hms(2026, 12, 28, 10, 0, 0).unwrap();
+        let svc = VhService::open(dir.path().join("archive.db"), dir.path().join("cfg")).unwrap();
+        let ws = svc.create_workspace("Product", now).unwrap();
+
+        let proj = svc
+            .upsert_project(
+                UpsertProjectInput {
+                    workspace_id: ws.id.clone(),
+                    name: "Aurora Billing Platform".into(),
+                    description: None,
+                    status: None,
+                    rolling_brief: None,
+                },
+                now,
+            )
+            .unwrap();
+
+        // 1. Unsorted CaptureMeeting matching project via >=2 distinctive tokens -> Meetings + linked
+        let meeting_cap = svc
+            .create_capture(
+                make_capture_input(
+                    &ws.id,
+                    "Aurora Rollout & Billing Readiness",
+                    CaptureKind::CaptureMeeting,
+                    Area::Unsorted,
+                    120_000,
+                    vec![],
+                    vec![
+                        NewSpeakerInput {
+                            slot_id: "spk-you".into(),
+                            name: "You".into(),
+                            is_self: true,
+                            color_var: "--spk-you".into(),
+                            talk_ms: Some(60_000),
+                        },
+                        NewSpeakerInput {
+                            slot_id: "spk-1".into(),
+                            name: "Mina".into(),
+                            is_self: false,
+                            color_var: "--spk-1".into(),
+                            talk_ms: Some(60_000),
+                        },
+                    ],
+                    vec![NewBlockInput {
+                        start_ms: 0,
+                        end_ms: 5000,
+                        speaker_slot_id: Some("spk-you".into()),
+                        text: "Finalizing the Aurora billing pricing tiers.".into(),
+                    }],
+                    now,
+                ),
+                now,
+            )
+            .unwrap();
+
+        let report = svc.auto_tag_and_classify_capture(&meeting_cap.id, now).unwrap();
+        assert_eq!(report.suggested_project_id.as_deref(), Some(proj.id.as_str()));
+        assert_eq!(
+            report.suggested_project_name.as_deref(),
+            Some("Aurora Billing Platform")
+        );
+        assert_eq!(report.suggested_area.as_deref(), Some("Meetings"));
+        assert!(report.applied_organization);
+
+        let updated_meeting = svc.get_capture_detail(&meeting_cap.id, now).unwrap();
+        assert_eq!(updated_meeting.area, Area::Meetings);
+
+        let hub = svc.get_workspace_hub(&ws.id, now).unwrap();
+        let linked_proj = hub.projects.iter().find(|p| p.id == proj.id).unwrap();
+        assert!(linked_proj.capture_ids.contains(&meeting_cap.id));
+
+        // 2. Unsorted CaptureSingle mentioning journal/reflection -> Journal
+        let journal_cap = svc
+            .create_capture(
+                make_capture_input(
+                    &ws.id,
+                    "Evening Reflection",
+                    CaptureKind::CaptureSingle,
+                    Area::Unsorted,
+                    15_000,
+                    vec![],
+                    vec![],
+                    vec![NewBlockInput {
+                        start_ms: 0,
+                        end_ms: 5000,
+                        speaker_slot_id: None,
+                        text: "Quick braindump for my personal diary.".into(),
+                    }],
+                    now,
+                ),
+                now,
+            )
+            .unwrap();
+
+        let journal_report = svc.auto_tag_and_classify_capture(&journal_cap.id, now).unwrap();
+        assert_eq!(journal_report.suggested_area.as_deref(), Some("Journal"));
+        assert!(journal_report.applied_organization);
+        assert_eq!(
+            svc.get_capture_detail(&journal_cap.id, now).unwrap().area,
+            Area::Journal
+        );
+
+        // 3. Unsorted CaptureSingle >= 30s without journal cues -> Recordings
+        let rec_cap = svc
+            .create_capture(
+                make_capture_input(
+                    &ws.id,
+                    "Voice Memo Walking",
+                    CaptureKind::CaptureSingle,
+                    Area::Unsorted,
+                    45_000,
+                    vec![],
+                    vec![],
+                    vec![NewBlockInput {
+                        start_ms: 0,
+                        end_ms: 5000,
+                        speaker_slot_id: None,
+                        text: "Remember to pick up groceries.".into(),
+                    }],
+                    now,
+                ),
+                now,
+            )
+            .unwrap();
+
+        let rec_report = svc.auto_tag_and_classify_capture(&rec_cap.id, now).unwrap();
+        assert_eq!(rec_report.suggested_area.as_deref(), Some("Recordings"));
+        assert!(rec_report.applied_organization);
+        assert_eq!(
+            svc.get_capture_detail(&rec_cap.id, now).unwrap().area,
+            Area::Recordings
+        );
+    }
+
+    #[test]
+    fn auto_tag_and_classify_strictly_honors_private_notes_firewall() {
+        let dir = TempDir::new().unwrap();
+        let now = Utc.with_ymd_and_hms(2026, 12, 28, 10, 0, 0).unwrap();
+        let svc = VhService::open(dir.path().join("archive.db"), dir.path().join("cfg")).unwrap();
+        let ws = svc.create_workspace("Confidential WS", now).unwrap();
+
+        // Seed existing workspace tag + project that will ONLY appear inside private notes
+        svc.create_capture(
+            make_capture_input(
+                &ws.id,
+                "Tag Seed",
+                CaptureKind::CaptureSingle,
+                Area::Recordings,
+                10_000,
+                vec!["topsecret-tag".into()],
+                vec![],
+                vec![],
+                now,
+            ),
+            now,
+        )
+        .unwrap();
+
+        let secret_proj = svc
+            .upsert_project(
+                UpsertProjectInput {
+                    workspace_id: ws.id.clone(),
+                    name: "Project ShadowVault".into(),
+                    description: None,
+                    status: None,
+                    rolling_brief: None,
+                },
+                now,
+            )
+            .unwrap();
+
+        let cap = svc
+            .create_capture(
+                make_capture_input(
+                    &ws.id,
+                    "Quick Check-in",
+                    CaptureKind::CaptureSingle,
+                    Area::Unsorted,
+                    10_000,
+                    vec![],
+                    vec![],
+                    vec![NewBlockInput {
+                        start_ms: 0,
+                        end_ms: 4000,
+                        speaker_slot_id: None,
+                        text: "Just checking in briefly.".into(),
+                    }],
+                    now,
+                ),
+                now,
+            )
+            .unwrap();
+
+        // Plant tag, topic keywords, recurring distinctive noun, journal cue, and project name ONLY in private notes
+        svc.upsert_private_note(
+            &cap.id,
+            "CONFIDENTIAL topsecret-tag PipeWire Vulkan Architecture Project ShadowVault journal diary QuantumFlux QuantumFlux",
+            now,
+        )
+        .unwrap();
+
+        let report = svc.auto_tag_and_classify_capture(&cap.id, now).unwrap();
+        assert!(
+            report.added_tags.is_empty(),
+            "private notes leaked into added_tags: {:?}",
+            report.added_tags
+        );
+        assert_eq!(report.suggested_project_id, None);
+        assert_eq!(report.suggested_project_name, None);
+        assert_eq!(report.suggested_area, None);
+        assert!(!report.applied_organization);
+
+        let reloaded = svc.get_capture_detail(&cap.id, now).unwrap();
+        assert!(reloaded.tags.is_empty());
+        assert_eq!(reloaded.area, Area::Unsorted);
+
+        let hub = svc.get_workspace_hub(&ws.id, now).unwrap();
+        let proj_after = hub
+            .projects
+            .iter()
+            .find(|p| p.id == secret_proj.id)
+            .unwrap();
+        assert!(proj_after.capture_ids.is_empty());
     }
 }

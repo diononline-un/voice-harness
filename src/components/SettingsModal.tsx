@@ -65,6 +65,7 @@ export type SettingsTab =
 
 export interface SettingsModalProps {
   open: boolean;
+  inline?: boolean;
   initialTab: SettingsTab;
   onClose: () => void;
   workspaces: WorkspaceSummary[];
@@ -181,6 +182,14 @@ export interface SettingsModalProps {
   ) => Promise<WorkspaceContextSource>;
   onRemoveContextSource?: (sourceId: string) => Promise<void>;
 }
+
+const SETTINGS_TABS: ReadonlyArray<readonly [SettingsTab, string]> = [
+  ["models", "Models"],
+  ["skills", "Skills & Memory"],
+  ["calendar", "Calendars"],
+  ["connectors", "Connectors"],
+  ["appearance", "Audio & Look"],
+];
 
 const PASTE_SHORTCUT_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
   { value: "ctrl_v", label: "Ctrl+V" },
@@ -315,6 +324,7 @@ function GlassSwitch({
 
 export function SettingsModal({
   open,
+  inline = false,
   initialTab,
   onClose,
   workspaces,
@@ -545,66 +555,31 @@ export function SettingsModal({
     }
   };
 
-  return (
-    <div
-      className="vh-modal-backdrop"
-      role="presentation"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+  const renderTabs = () => (
+    <nav
+      className={inline ? "vh-settings-tabs vh-settings-rail" : "vh-settings-tabs"}
+      aria-label="Settings sections"
     >
-      <div
-        className="vh-settings-sheet"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Settings"
-      >
-        <header className="vh-settings-header">
-          <h2>Settings</h2>
-          <button
-            type="button"
-            className="vh-icon-pill"
-            onClick={onClose}
-            aria-label="Close settings"
-            title="Close"
-          >
-            <IconClose size={16} />
-          </button>
-        </header>
+      {SETTINGS_TABS.map(([id, label]) => (
+        <button
+          key={id}
+          type="button"
+          className={`vh-seg-pill ${tab === id ? "is-active" : ""}`}
+          onClick={() => setTab(id)}
+        >
+          <span>{label}</span>
+          {id === "skills" && combinedSkillsPendingCount > 0 && (
+            <span className="vh-rec-badge num">
+              {combinedSkillsPendingCount}
+            </span>
+          )}
+        </button>
+      ))}
+    </nav>
+  );
 
-        <nav className="vh-settings-tabs" aria-label="Settings sections">
-          {(
-            [
-              ["models", "Models"],
-              ["skills", "Skills"],
-              ["calendar", "Calendars"],
-              ["connectors", "Connectors"],
-              ["appearance", "Audio & Look"],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              className={`vh-seg-pill ${tab === id ? "is-active" : ""}`}
-              onClick={() => setTab(id)}
-            >
-              <span>{label}</span>
-              {id === "skills" && combinedSkillsPendingCount > 0 && (
-                <span className="vh-rec-badge num">
-                  {combinedSkillsPendingCount}
-                </span>
-              )}
-            </button>
-          ))}
-        </nav>
-
-        {notice && (
-          <div className="vh-settings-notice" role="status">
-            {notice}
-          </div>
-        )}
-
-        <div className="vh-settings-body">
+  const settingsContent = (
+    <>
           {tab === "models" && (
             <div className="vh-settings-stack">
               {localLlmStatus && onApplySetupProfile && (
@@ -758,7 +733,7 @@ export function SettingsModal({
                   {runtimeInstalled ? (
                     <button
                       type="button"
-                      className="vh-pill-btn vh-magnetic"
+                      className="vh-pill-btn"
                       disabled={busyId === "warmup"}
                       onClick={() =>
                         void runAction(
@@ -773,7 +748,7 @@ export function SettingsModal({
                   ) : (
                     <button
                       type="button"
-                      className="vh-pill-btn vh-pill-btn-primary vh-magnetic"
+                      className="vh-pill-btn vh-pill-btn-primary"
                       disabled={busyId === "runtime"}
                       onClick={() =>
                         void runAction(
@@ -1293,7 +1268,7 @@ export function SettingsModal({
                   <div className="vh-inline-actions">
                     <button
                       type="submit"
-                      className="vh-pill-btn vh-pill-btn-primary vh-magnetic"
+                      className="vh-pill-btn vh-pill-btn-primary"
                       disabled={busyId === "gcal-ics" || busyId === "gcal-api" || !googleInput.trim()}
                     >
                       Connect Google
@@ -1385,7 +1360,7 @@ export function SettingsModal({
                   <div className="vh-inline-actions">
                     <button
                       type="submit"
-                      className="vh-pill-btn vh-pill-btn-primary vh-magnetic"
+                      className="vh-pill-btn vh-pill-btn-primary"
                       disabled={
                         busyId === "outlook-ics" ||
                         busyId === "outlook-api" ||
@@ -1452,7 +1427,7 @@ export function SettingsModal({
                   />
                   <button
                     type="submit"
-                    className="vh-pill-btn vh-magnetic"
+                    className="vh-pill-btn"
                     disabled={busyId === "add-ics" || !icsUrl.trim()}
                   >
                     Add Feed
@@ -1489,7 +1464,7 @@ export function SettingsModal({
                   />
                   <button
                     type="button"
-                    className="vh-pill-btn vh-magnetic"
+                    className="vh-pill-btn"
                     onClick={() => icsFileRef.current?.click()}
                   >
                     Choose .ics File
@@ -1504,7 +1479,7 @@ export function SettingsModal({
                 />
                 <button
                   type="button"
-                  className="vh-pill-btn vh-magnetic"
+                  className="vh-pill-btn"
                   disabled={busyId === "imp-ics" || !rawIcs.trim()}
                   onClick={() =>
                     void runAction(
@@ -1640,7 +1615,7 @@ export function SettingsModal({
                   <div className="vh-inline-actions">
                     <button
                       type="submit"
-                      className="vh-pill-btn vh-pill-btn-primary vh-magnetic"
+                      className="vh-pill-btn vh-pill-btn-primary"
                       disabled={busyId === "notion-save"}
                     >
                       Save Notion
@@ -1648,7 +1623,7 @@ export function SettingsModal({
                     {notionConfig?.hasApiKey && (
                       <button
                         type="button"
-                        className="vh-pill-btn vh-magnetic"
+                        className="vh-pill-btn"
                         disabled={busyId === "notion-test"}
                         onClick={() =>
                           void runAction(
@@ -1709,7 +1684,7 @@ export function SettingsModal({
                   </div>
                   <button
                     type="button"
-                    className="vh-pill-btn vh-pill-btn-primary vh-magnetic"
+                    className="vh-pill-btn vh-pill-btn-primary"
                     disabled={busyId === "mcp"}
                     onClick={() =>
                       void runAction(
@@ -1767,7 +1742,7 @@ export function SettingsModal({
                   <div className="vh-inline-actions">
                     <button
                       type="submit"
-                      className="vh-pill-btn vh-magnetic"
+                      className="vh-pill-btn"
                       disabled={!llmKeyInput.trim()}
                     >
                       Save Key
@@ -2010,7 +1985,7 @@ export function SettingsModal({
                     <button
                       key={themeKey}
                       type="button"
-                      className={`vh-pill-btn vh-magnetic ${
+                      className={`vh-pill-btn ${
                         appearance.theme === themeKey ? "vh-pill-btn-primary" : ""
                       }`}
                       onClick={() =>
@@ -2038,7 +2013,7 @@ export function SettingsModal({
                     <button
                       key={acc}
                       type="button"
-                      className={`vh-pill-btn vh-magnetic ${
+                      className={`vh-pill-btn ${
                         appearance.accent === acc ? "vh-pill-btn-primary" : ""
                       }`}
                       onClick={() =>
@@ -2307,6 +2282,90 @@ export function SettingsModal({
                     }
                   />
                 </div>
+
+                <div className="vh-setting-row">
+                  <div className="vh-setting-copy">
+                    <h3 className="vh-setting-heading">
+                      Minimize to system tray on close
+                    </h3>
+                    <p className="vh-muted-copy">
+                      Keep Voice Harness running quietly in the tray when you close the window.
+                    </p>
+                  </div>
+                  <GlassSwitch
+                    checked={capturePrefs.minimizeToTrayOnClose ?? true}
+                    label="Minimize to system tray on close"
+                    onChange={(next) =>
+                      void runAction(
+                        "pref-minimize-tray",
+                        () =>
+                          onUpdateCapturePrefs({
+                            ...capturePrefs,
+                            minimizeToTrayOnClose: next,
+                          }),
+                        next
+                          ? "Minimize to system tray on close enabled."
+                          : "Minimize to system tray on close disabled."
+                      )
+                    }
+                  />
+                </div>
+
+                <div className="vh-setting-row">
+                  <div className="vh-setting-copy">
+                    <h3 className="vh-setting-heading">
+                      Launch Voice Harness at login
+                    </h3>
+                    <p className="vh-muted-copy">
+                      Start minimized to tray automatically when you log in (<code>--start-hidden</code>).
+                    </p>
+                  </div>
+                  <GlassSwitch
+                    checked={capturePrefs.launchAtLogin ?? false}
+                    label="Launch Voice Harness at login"
+                    onChange={(next) =>
+                      void runAction(
+                        "pref-launch-login",
+                        () =>
+                          onUpdateCapturePrefs({
+                            ...capturePrefs,
+                            launchAtLogin: next,
+                          }),
+                        next
+                          ? "Launch Voice Harness at login enabled."
+                          : "Launch Voice Harness at login disabled."
+                      )
+                    }
+                  />
+                </div>
+
+                <div className="vh-setting-row">
+                  <div className="vh-setting-copy">
+                    <h3 className="vh-setting-heading">
+                      Auto-tag &amp; auto-classify after transcription
+                    </h3>
+                    <p className="vh-muted-copy">
+                      Automatically assign topic tags, match projects, and sort Unsorted recordings.
+                    </p>
+                  </div>
+                  <GlassSwitch
+                    checked={capturePrefs.autoTagOnTranscribe ?? true}
+                    label="Auto-tag & auto-classify after transcription"
+                    onChange={(next) =>
+                      void runAction(
+                        "pref-auto-tag",
+                        () =>
+                          onUpdateCapturePrefs({
+                            ...capturePrefs,
+                            autoTagOnTranscribe: next,
+                          }),
+                        next
+                          ? "Auto-tag & auto-classify after transcription enabled."
+                          : "Auto-tag & auto-classify after transcription disabled."
+                      )
+                    }
+                  />
+                </div>
               </div>
 
               {listenerConfig && onUpdateListenerConfig && (
@@ -2421,7 +2480,7 @@ export function SettingsModal({
                   </div>
                   <button
                     type="button"
-                    className="vh-pill-btn vh-magnetic"
+                    className="vh-pill-btn"
                     disabled={busyId === "ret-sweep"}
                     onClick={() =>
                       void runAction(
@@ -2624,7 +2683,7 @@ export function SettingsModal({
                     <div className="vh-setting-copy">
                       <h3 className="vh-setting-heading">App Updates</h3>
                       <p className="vh-muted-copy">
-                        <strong className="num">v{localUpdateInfo?.currentVersion ?? "1.8.0"}</strong>
+                        <strong className="num">v{localUpdateInfo?.currentVersion ?? "1.9.0"}</strong>
                         {localUpdateInfo
                           ? ` · ${localUpdateInfo.installChannel} · Latest v${localUpdateInfo.latestVersion}`
                           : " · GitHub Releases"}
@@ -2833,7 +2892,7 @@ export function SettingsModal({
                     />
                     <button
                       type="submit"
-                      className="vh-pill-btn vh-magnetic"
+                      className="vh-pill-btn"
                       disabled={!newWsName.trim() || busyId === "new-ws"}
                     >
                       Create
@@ -2843,7 +2902,85 @@ export function SettingsModal({
               )}
             </div>
           )}
+    </>
+  );
+
+  if (inline) {
+    return (
+      <section
+        className="vh-settings-mainframe"
+        role="dialog"
+        aria-label="Settings"
+      >
+        <header className="vh-settings-header">
+          <div>
+            <h2>Settings</h2>
+            <p className="vh-muted-copy">
+              Models, skills, calendars, connectors, and desktop behavior.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="vh-icon-pill"
+            onClick={onClose}
+            aria-label="Close settings"
+            title="Close"
+          >
+            <IconClose size={16} />
+          </button>
+        </header>
+
+        <div className="vh-settings-mainframe-layout">
+          {renderTabs()}
+          <div className="vh-settings-body vh-settings-main">
+            {notice && (
+              <div className="vh-settings-notice" role="status">
+                {notice}
+              </div>
+            )}
+            {settingsContent}
+          </div>
         </div>
+      </section>
+    );
+  }
+
+  return (
+    <div
+      className="vh-modal-backdrop"
+      role="presentation"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        className="vh-settings-sheet"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Settings"
+      >
+        <header className="vh-settings-header">
+          <h2>Settings</h2>
+          <button
+            type="button"
+            className="vh-icon-pill"
+            onClick={onClose}
+            aria-label="Close settings"
+            title="Close"
+          >
+            <IconClose size={16} />
+          </button>
+        </header>
+
+        {renderTabs()}
+
+        {notice && (
+          <div className="vh-settings-notice" role="status">
+            {notice}
+          </div>
+        )}
+
+        <div className="vh-settings-body">{settingsContent}</div>
       </div>
     </div>
   );

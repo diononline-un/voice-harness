@@ -2,6 +2,7 @@
 
 use std::env;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::menu::MenuBuilder;
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager};
@@ -14,7 +15,6 @@ use std::{
         net::{UnixListener, UnixStream},
     },
     path::Path,
-    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 
@@ -23,12 +23,114 @@ pub const GLOBAL_RECORDING_TOGGLE_EVENT: &str = "vh://global-recording-toggle";
 pub const GLOBAL_RECORDING_CANCEL_EVENT: &str = "vh://global-recording-cancel";
 pub const TRAY_ID: &str = "vh-main-tray";
 
+const TRAY_BRAND_ICON: tauri::image::Image<'static> =
+    tauri::include_image!("icons/128x128.png");
+
+static MINIMIZE_TO_TRAY_ON_CLOSE: AtomicBool = AtomicBool::new(true);
+static QUITTING_APP: AtomicBool = AtomicBool::new(false);
+
 #[cfg(unix)]
 static SOCKET_OWNED: AtomicBool = AtomicBool::new(false);
 #[cfg(unix)]
 static SIGUSR2_FLAG: AtomicBool = AtomicBool::new(false);
 #[cfg(unix)]
 static SIGUSR2_INSTALLED: AtomicBool = AtomicBool::new(false);
+
+pub fn set_minimize_to_tray_on_close(enabled: bool) {
+    MINIMIZE_TO_TRAY_ON_CLOSE.store(enabled, Ordering::Release);
+}
+
+pub fn should_hide_on_window_close() -> bool {
+    MINIMIZE_TO_TRAY_ON_CLOSE.load(Ordering::Acquire) && !QUITTING_APP.load(Ordering::Acquire)
+}
+
+pub fn mark_app_quitting() {
+    QUITTING_APP.store(true, Ordering::Release);
+}
+
+pub fn render_linux_autostart_desktop_entry(exec_path: &str) -> String {
+    let trimmed = exec_path.trim();
+    let exec_token = if trimmed.is_empty() {
+        "voice-harness".to_string()
+    } else if trimmed.chars().any(|c| c.is_whitespace() || c == '"') {
+        let escaped = trimmed.replace('\\', "\\\\").replace('"', "\\\"");
+        format!("\"{escaped}\"")
+    } else {
+        trimmed.to_string()
+    };
+    format!(
+        "[Desktop Entry]\n\
+         Type=Application\n\
+         Version=1.0\n\
+         Name=Voice Harness\n\
+         Comment=Local-first AI voice capture, transcription, and archive\n\
+         Exec={exec_token} --start-hidden\n\
+         Icon=voice-harness\n\
+         Terminal=false\n\
+         Categories=AudioVideo;Audio;Utility;\n\
+         StartupNotify=false\n\
+         X-GNOME-Autostart-enabled=true\n"
+    )
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn resolve_linux_autostart_entry_path(
+    xdg_config_home: Option<&str>,
+    home_dir: Option<&str>,
+) -> Result<PathBuf, String> {
+    let config_root = xdg_config_home
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            home_dir
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|h| PathBuf::from(h).join(".config"))
+        })
+        .ok_or_else(|| "Neither XDG_CONFIG_HOME nor HOME is set".to_string())?;
+    Ok(config_root.join("autostart").join("voice-harness.desktop"))
+}
+
+pub fn sync_linux_login_autostart(enabled: bool) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        let xdg_cfg = env::var("XDG_CONFIG_HOME").ok();
+        let home = env::var("HOME").ok();
+        let desktop_path =
+            resolve_linux_autostart_entry_path(xdg_cfg.as_deref(), home.as_deref())?;
+
+        if enabled {
+            let exec_path = env::var("APPIMAGE")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    env::current_exe()
+                        .ok()
+                        .map(|p| p.to_string_lossy().into_owned())
+                })
+                .unwrap_or_else(|| "voice-harness".to_string());
+            if let Some(parent) = desktop_path.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("Failed to create autostart directory: {e}"))?;
+            }
+            let content = render_linux_autostart_desktop_entry(&exec_path);
+            std::fs::write(&desktop_path, content)
+                .map_err(|e| format!("Failed to write autostart desktop entry: {e}"))?;
+        } else if let Err(e) = std::fs::remove_file(&desktop_path) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                return Err(format!("Failed to remove autostart desktop entry: {e}"));
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = enabled;
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CliControlCommand {
@@ -247,21 +349,32 @@ pub fn tray_tooltip_for_state(state: &str) -> &'static str {
 pub fn setup_system_tray(app: &tauri::App) -> tauri::Result<()> {
     let menu = MenuBuilder::new(app)
         .text("show", "Show Voice Harness")
-        .text("toggle_dictate", "Toggle Dictate")
         .separator()
-        .text("quit", "Quit")
+        .text("record_meeting", "Record Meeting")
+        .text("toggle_dictate", "Dictate")
+        .text("stop_recording", "Stop Recording")
+        .separator()
+        .text("quit", "Quit Voice Harness")
         .build()?;
 
-    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
+    TrayIconBuilder::with_id(TRAY_ID)
+        .icon(TRAY_BRAND_ICON)
         .menu(&menu)
         .tooltip(tray_tooltip_for_state("idle"))
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => show_main_window(app),
+            "record_meeting" => {
+                let _ = app.emit(GLOBAL_RECORDING_TOGGLE_EVENT, ());
+            }
             "toggle_dictate" => {
                 let _ = app.emit(GLOBAL_DICTATE_TOGGLE_EVENT, ());
             }
+            "stop_recording" => {
+                let _ = app.emit(GLOBAL_RECORDING_CANCEL_EVENT, ());
+            }
             "quit" => {
+                mark_app_quitting();
                 cleanup_control_socket();
                 app.exit(0);
             }
@@ -276,13 +389,8 @@ pub fn setup_system_tray(app: &tauri::App) -> tauri::Result<()> {
             {
                 toggle_or_show_main_window(tray.app_handle());
             }
-        });
-
-    if let Some(icon) = app.default_window_icon().cloned() {
-        builder = builder.icon(icon);
-    }
-
-    builder.build(app)?;
+        })
+        .build(app)?;
     Ok(())
 }
 
@@ -351,6 +459,46 @@ mod tests {
         assert_eq!(
             server.join().unwrap(),
             vec![CliControlCommand::ToggleDictate, CliControlCommand::Show]
+        );
+    }
+
+    #[test]
+    fn should_hide_on_window_close_respects_pref_and_quitting_flag() {
+        QUITTING_APP.store(false, Ordering::Release);
+        set_minimize_to_tray_on_close(true);
+        assert!(should_hide_on_window_close());
+
+        set_minimize_to_tray_on_close(false);
+        assert!(!should_hide_on_window_close());
+
+        set_minimize_to_tray_on_close(true);
+        mark_app_quitting();
+        assert!(!should_hide_on_window_close());
+
+        // Restore process-wide defaults so sibling tests are unaffected.
+        QUITTING_APP.store(false, Ordering::Release);
+        set_minimize_to_tray_on_close(true);
+    }
+
+    #[test]
+    fn render_linux_autostart_desktop_entry_formats_exec_and_metadata() {
+        let entry = render_linux_autostart_desktop_entry("/usr/bin/voice-harness");
+        assert!(entry.contains("[Desktop Entry]"));
+        assert!(entry.contains("Name=Voice Harness"));
+        assert!(entry.contains("Icon=voice-harness"));
+        assert!(entry.contains("Exec=/usr/bin/voice-harness --start-hidden"));
+        assert!(entry.contains("X-GNOME-Autostart-enabled=true"));
+
+        let spaced = render_linux_autostart_desktop_entry("/home/dion/My Apps/Voice Harness.AppImage");
+        assert!(spaced.contains("Exec=\"/home/dion/My Apps/Voice Harness.AppImage\" --start-hidden"));
+
+        assert_eq!(
+            resolve_linux_autostart_entry_path(Some("/tmp/xdg-cfg"), Some("/home/dion")).unwrap(),
+            PathBuf::from("/tmp/xdg-cfg/autostart/voice-harness.desktop")
+        );
+        assert_eq!(
+            resolve_linux_autostart_entry_path(None, Some("/home/dion")).unwrap(),
+            PathBuf::from("/home/dion/.config/autostart/voice-harness.desktop")
         );
     }
 }

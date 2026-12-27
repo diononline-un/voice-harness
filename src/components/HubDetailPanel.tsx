@@ -79,6 +79,34 @@ function formatMinutes(ms: number): string {
   return rem > 0 ? `${h}h ${rem}m` : `${h}h`;
 }
 
+function formatDurationClock(ms: number): string {
+  const totalSec = Math.max(0, Math.round(ms / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${mins}:${String(secs).padStart(2, "0")}`;
+}
+
+function formatTimelineDate(iso: string | undefined): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
+  const months = [
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec",
+  ];
+  return `${months[d.getUTCMonth()]} ${d.getUTCDate()}`;
+}
+
 export function HubDetailPanel({
   project,
   person,
@@ -266,17 +294,60 @@ export function HubDetailPanel({
     ? [person.roleOrOrg?.trim(), person.email?.trim()].filter(Boolean)
     : [];
 
+  const linkedCaptures = captureIds
+    .map((cid) => ({ id: cid, capture: capturesById[cid] ?? null }))
+    .sort((a, b) => {
+      const ta = a.capture?.recordedAt ?? "";
+      const tb = b.capture?.recordedAt ?? "";
+      return tb.localeCompare(ta);
+    });
+
+  const personTopics = person
+    ? Array.from(
+        new Set(
+          linkedCaptures.flatMap((entry) => entry.capture?.tags ?? [])
+        )
+      ).slice(0, 12)
+    : [];
+
+  const participantNames = project?.personNames ?? [];
+  const recurringTopics = project ? project.recurringTopics : personTopics;
+  const totalMeetingMs = project
+    ? project.totalMeetingMs
+    : person!.totalMeetingMs;
+  const openIOweCount = project
+    ? project.openIOweCount
+    : person!.openIOweCount;
+  const openTheyOweCount = project
+    ? project.openTheyOweCount
+    : person!.openTheyOweCount;
+  const deferredTotal = project
+    ? project.deferredTotal
+    : person!.deferredCount;
+
   return (
     <section
-      className="vh-hub-detail-card"
+      className="vh-hub-workspace"
       aria-label={isProject ? `Project ${title}` : `Person ${title}`}
     >
-      <header className="vh-hub-detail-header">
-        <div>
-          <span className="vh-micro-label">
-            {isProject ? "Project" : "Person"}
-          </span>
-          <h3 className="vh-hub-detail-title">{title}</h3>
+      {/* Top workspace header bar */}
+      <header className="vh-hub-workspace-header">
+        <div className="vh-hub-workspace-identity">
+          <div className="vh-hub-workspace-kicker">
+            <span className="vh-micro-label">
+              {isProject ? "Project Workspace" : "Person Workspace"}
+            </span>
+            {project?.status && (
+              <span className="vh-meta-pill">
+                {formatProjectStatusLabel(project.status)}
+              </span>
+            )}
+            <span className="vh-meta-pill num">
+              {meetingCount} {meetingCount === 1 ? "meeting" : "meetings"} ·{" "}
+              {formatMinutes(totalMeetingMs)}
+            </span>
+          </div>
+          <h3 className="vh-hub-workspace-title">{title}</h3>
           {person && !editing && personMetaParts.length > 0 && (
             <p className="vh-muted-copy">{personMetaParts.join(" · ")}</p>
           )}
@@ -324,7 +395,7 @@ export function HubDetailPanel({
       )}
 
       {editing && person && onUpdatePerson && (
-        <form className="vh-hub-subblock" onSubmit={handleSavePerson}>
+        <form className="vh-hub-subblock vh-hub-workspace-edit" onSubmit={handleSavePerson}>
           <label className="vh-field-stack">
             <span className="vh-micro-label">Role / Org</span>
             <input
@@ -379,7 +450,7 @@ export function HubDetailPanel({
       )}
 
       {editing && project && onUpdateProject && (
-        <form className="vh-hub-subblock" onSubmit={handleSaveProject}>
+        <form className="vh-hub-subblock vh-hub-workspace-edit" onSubmit={handleSaveProject}>
           <div className="vh-field-stack">
             <span className="vh-micro-label">Status</span>
             <GlassSelect
@@ -431,185 +502,221 @@ export function HubDetailPanel({
         </form>
       )}
 
-      <div className="vh-hub-metrics-row">
-        {project?.status && (
-          <span className="vh-meta-pill">
-            {formatProjectStatusLabel(project.status)}
-          </span>
-        )}
-        <span className="vh-meta-pill num">
-          {meetingCount} {meetingCount === 1 ? "meeting" : "meetings"} ·{" "}
-          {formatMinutes(
-            project ? project.totalMeetingMs : person!.totalMeetingMs
+      {/* Responsive 2-column workspace canvas */}
+      <div className="vh-hub-workspace-grid">
+        {/* Left column: Rolling Brief / Person Notes + Linked Notes Timeline */}
+        <div className="vh-hub-workspace-col vh-hub-workspace-main">
+          {project && !editing && (
+            <div className="vh-hub-workspace-section vh-hub-subblock">
+              <span className="vh-micro-label">Rolling Brief</span>
+              {project.rollingBrief?.trim() ? (
+                <p className="vh-hub-brief-copy" style={{ whiteSpace: "pre-wrap" }}>
+                  {project.rollingBrief}
+                </p>
+              ) : (
+                <p className="vh-muted-copy">
+                  No rolling brief yet. Use Refresh Brief or Edit to summarize recent decisions and open threads.
+                </p>
+              )}
+            </div>
           )}
-        </span>
-        <span className="vh-dir-badge is-i-owe num">
-          I owe: {project ? project.openIOweCount : person!.openIOweCount}
-        </span>
-        <span className="vh-dir-badge is-they-owe num">
-          They owe:{" "}
-          {project ? project.openTheyOweCount : person!.openTheyOweCount}
-        </span>
-        {(project ? project.deferredTotal : person!.deferredCount) > 0 && (
-          <span className="vh-deferred-pill num">
-            Deferred: {project ? project.deferredTotal : person!.deferredCount}
-          </span>
-        )}
-      </div>
 
-      {person && !editing && person.notes?.trim() && (
-        <div className="vh-hub-subblock">
-          <span className="vh-micro-label">Notes</span>
-          <p className="vh-muted-copy" style={{ whiteSpace: "pre-wrap" }}>
-            {person.notes}
-          </p>
-        </div>
-      )}
+          {person && !editing && (
+            <div className="vh-hub-workspace-section vh-hub-subblock">
+              <span className="vh-micro-label">Person Notes</span>
+              {person.notes?.trim() ? (
+                <p className="vh-hub-brief-copy" style={{ whiteSpace: "pre-wrap" }}>
+                  {person.notes}
+                </p>
+              ) : (
+                <p className="vh-muted-copy">
+                  No notes recorded yet. Click Edit to capture background, preferences, or context.
+                </p>
+              )}
+            </div>
+          )}
 
-      {project && !editing && project.rollingBrief?.trim() && (
-        <div className="vh-hub-subblock">
-          <span className="vh-micro-label">Rolling Brief</span>
-          <p className="vh-muted-copy" style={{ whiteSpace: "pre-wrap" }}>
-            {project.rollingBrief}
-          </p>
-        </div>
-      )}
+          {project?.asyncCandidateNotice && (
+            <div className="vh-async-notice" role="note">
+              <strong>Meeting cadence note:</strong>{" "}
+              {project.asyncCandidateNotice}
+            </div>
+          )}
 
-      {project?.asyncCandidateNotice && (
-        <div className="vh-async-notice" role="note">
-          <strong>Meeting cadence note:</strong> {project.asyncCandidateNotice}
-        </div>
-      )}
-
-      {project && project.recurringTopics.length > 0 && (
-        <div className="vh-hub-topics-row">
-          <span className="vh-micro-label">Recurring topics</span>
-          {project.recurringTopics.map((topic) => (
-            <span key={topic} className="vh-meta-pill">
-              #{topic}
+          {/* Linked Notes Timeline */}
+          <div className="vh-hub-workspace-section vh-hub-subblock">
+            <span className="vh-micro-label">
+              Linked Notes ({linkedCaptures.length})
             </span>
-          ))}
-        </div>
-      )}
-
-      {/* Open Commitments for this Project or Person */}
-      <div className="vh-hub-subblock">
-        <span className="vh-micro-label">
-          Open Commitments ({relevantCommitments.length})
-        </span>
-        {relevantCommitments.length === 0 ? (
-          <p className="vh-muted-copy">No open commitments tracked yet.</p>
-        ) : (
-          <div className="vh-commitment-list">
-            {relevantCommitments.map((c) => (
-              <div key={c.id} className="vh-commitment-row">
-                <div className="vh-commitment-main">
-                  <div className="vh-commitment-badges">
-                    <span
-                      className={`vh-dir-badge ${
-                        c.direction === "i_owe"
-                          ? "is-i-owe"
-                          : c.direction === "they_owe"
-                            ? "is-they-owe"
-                            : "is-mutual"
-                      }`}
-                    >
-                      {c.direction === "i_owe"
-                        ? "I owe"
-                        : c.direction === "they_owe"
-                          ? "They owe"
-                          : "Mutual"}
+            {linkedCaptures.length === 0 ? (
+              <p className="vh-muted-copy">
+                {isProject
+                  ? "No notes linked yet. Drag a note onto this project in the sidebar or select it from the note header."
+                  : "No meetings or notes linked to this person yet."}
+              </p>
+            ) : (
+              <div className="vh-hub-timeline">
+                {linkedCaptures.map(({ id: cid, capture: cap }) => (
+                  <button
+                    key={cid}
+                    type="button"
+                    className="vh-hub-timeline-item"
+                    onClick={() => onOpenCapture(cid)}
+                  >
+                    <span className="vh-hub-timeline-date num">
+                      {formatTimelineDate(cap?.recordedAt)}
                     </span>
-                    {c.deadlineAt && (
-                      <span className="vh-deadline-pill num">
-                        Due {c.deadlineAt.slice(0, 10)}
-                      </span>
-                    )}
-                    {c.timesDeferred > 0 && (
-                      <span className="vh-deferred-pill num">
-                        Deferred ×{c.timesDeferred}
-                      </span>
-                    )}
-                  </div>
-                  <p className="vh-commitment-text">{c.text}</p>
-                </div>
-                <div className="vh-commitment-actions">
-                  <button
-                    type="button"
-                    className="vh-pill-btn"
-                    onClick={() => void handleMarkDone(c.id)}
-                  >
-                    Done
+                    <span className="vh-hub-timeline-title">
+                      {cap?.title ?? cid}
+                    </span>
+                    <span className="vh-hub-timeline-duration num">
+                      {cap ? formatDurationClock(cap.durationMs) : "—"}
+                    </span>
                   </button>
-                  <button
-                    type="button"
-                    className="vh-ghost-pill"
-                    onClick={() => void handleDefer(c.id)}
-                  >
-                    Defer
-                  </button>
-                </div>
+                ))}
               </div>
-            ))}
-          </div>
-        )}
-
-        <form className="vh-hub-add-form" onSubmit={handleSubmit}>
-          <GlassSelect
-            value={newDir}
-            options={DIRECTION_OPTIONS}
-            ariaLabel="Commitment direction"
-            onChange={setNewDir}
-          />
-          <input
-            type="text"
-            className="vh-pill-input"
-            placeholder="Add commitment (e.g. Send proposal by Thursday)"
-            value={newText}
-            onChange={(e) => setNewText(e.target.value)}
-            aria-label="New commitment text"
-          />
-          <input
-            type="text"
-            className="vh-pill-input vh-due-input"
-            placeholder="Due (e.g. tomorrow / Fri)"
-            value={newDue}
-            onChange={(e) => setNewDue(e.target.value)}
-            aria-label="Commitment due hint"
-          />
-          <button
-            type="submit"
-            className="vh-pill-btn vh-pill-btn-primary"
-            disabled={submitting || !newText.trim()}
-          >
-            Add
-          </button>
-        </form>
-      </div>
-
-      {/* Linked Meetings / Notes */}
-      {captureIds.length > 0 && (
-        <div className="vh-hub-subblock">
-          <span className="vh-micro-label">
-            Linked Notes ({captureIds.length})
-          </span>
-          <div className="vh-hub-capture-chips">
-            {captureIds.map((cid) => {
-              const cap = capturesById[cid];
-              return (
-                <button
-                  key={cid}
-                  type="button"
-                  className="vh-pill-btn"
-                  onClick={() => onOpenCapture(cid)}
-                >
-                  {cap?.title ?? cid}
-                </button>
-              );
-            })}
+            )}
           </div>
         </div>
-      )}
+
+        {/* Right column: Open Debts & Commitments + Participants / Recurring Topics */}
+        <div className="vh-hub-workspace-col vh-hub-workspace-side">
+          <div className="vh-hub-workspace-section vh-hub-subblock">
+            <div className="vh-hub-section-head">
+              <span className="vh-micro-label">
+                Open Debts &amp; Commitments ({relevantCommitments.length})
+              </span>
+              <div className="vh-hub-metrics-row">
+                <span className="vh-dir-badge is-i-owe num">
+                  I owe: {openIOweCount}
+                </span>
+                <span className="vh-dir-badge is-they-owe num">
+                  They owe: {openTheyOweCount}
+                </span>
+                {deferredTotal > 0 && (
+                  <span className="vh-deferred-pill num">
+                    Deferred: {deferredTotal}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {relevantCommitments.length === 0 ? (
+              <p className="vh-muted-copy">No open commitments tracked yet.</p>
+            ) : (
+              <div className="vh-commitment-list">
+                {relevantCommitments.map((c) => (
+                  <div key={c.id} className="vh-commitment-row">
+                    <div className="vh-commitment-main">
+                      <div className="vh-commitment-badges">
+                        <span
+                          className={`vh-dir-badge ${
+                            c.direction === "i_owe"
+                              ? "is-i-owe"
+                              : c.direction === "they_owe"
+                                ? "is-they-owe"
+                                : "is-mutual"
+                          }`}
+                        >
+                          {c.direction === "i_owe"
+                            ? "I owe"
+                            : c.direction === "they_owe"
+                              ? "They owe"
+                              : "Mutual"}
+                        </span>
+                        {c.deadlineAt && (
+                          <span className="vh-deadline-pill num">
+                            Due {c.deadlineAt.slice(0, 10)}
+                          </span>
+                        )}
+                        {c.timesDeferred > 0 && (
+                          <span className="vh-deferred-pill num">
+                            Deferred ×{c.timesDeferred}
+                          </span>
+                        )}
+                      </div>
+                      <p className="vh-commitment-text">{c.text}</p>
+                    </div>
+                    <div className="vh-commitment-actions">
+                      <button
+                        type="button"
+                        className="vh-pill-btn"
+                        onClick={() => void handleMarkDone(c.id)}
+                      >
+                        Done
+                      </button>
+                      <button
+                        type="button"
+                        className="vh-ghost-pill"
+                        onClick={() => void handleDefer(c.id)}
+                      >
+                        Defer
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <form className="vh-hub-add-form" onSubmit={handleSubmit}>
+              <GlassSelect
+                value={newDir}
+                options={DIRECTION_OPTIONS}
+                ariaLabel="Commitment direction"
+                onChange={setNewDir}
+              />
+              <input
+                type="text"
+                className="vh-pill-input"
+                placeholder="Add commitment (e.g. Send proposal by Thursday)"
+                value={newText}
+                onChange={(e) => setNewText(e.target.value)}
+                aria-label="New commitment text"
+              />
+              <input
+                type="text"
+                className="vh-pill-input vh-due-input"
+                placeholder="Due (e.g. tomorrow / Fri)"
+                value={newDue}
+                onChange={(e) => setNewDue(e.target.value)}
+                aria-label="Commitment due hint"
+              />
+              <button
+                type="submit"
+                className="vh-pill-btn vh-pill-btn-primary"
+                disabled={submitting || !newText.trim()}
+              >
+                Add
+              </button>
+            </form>
+          </div>
+
+          {(participantNames.length > 0 || recurringTopics.length > 0) && (
+            <div className="vh-hub-workspace-section vh-hub-subblock">
+              {participantNames.length > 0 && (
+                <div className="vh-hub-topics-row">
+                  <span className="vh-micro-label">Participants</span>
+                  {participantNames.map((name) => (
+                    <span key={name} className="vh-meta-pill">
+                      {name}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {recurringTopics.length > 0 && (
+                <div className="vh-hub-topics-row">
+                  <span className="vh-micro-label">Recurring topics</span>
+                  {recurringTopics.map((topic) => (
+                    <span key={topic} className="vh-meta-pill">
+                      #{topic}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
     </section>
   );
 }

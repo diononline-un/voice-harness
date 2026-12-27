@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
@@ -1198,5 +1198,157 @@ describe("Voice Harness v1.2 Minimal Glassy Experience", () => {
       expect(autoWrapSwitch).toHaveAttribute("aria-checked", "true");
     });
     expect(container.querySelector("select")).toBeNull();
+  });
+
+  it("renders Settings inline inside the mainframe (zero modal backdrop, zero native <select>) and toggles tray, autostart, and auto-tag prefs", async () => {
+    const user = userEvent.setup();
+    const client = createInMemoryIpcClient();
+    const { container } = render(<App client={client} initialView="home" />);
+
+    await screen.findByRole("heading", { name: "Voice Harness" });
+    await user.click(screen.getByRole("button", { name: "Open Settings" }));
+
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    expect(container.querySelector(".vh-settings-mainframe")).toBeInTheDocument();
+    expect(container.querySelector(".vh-modal-backdrop")).toBeNull();
+    expect(dialog.querySelector("select")).toBeNull();
+
+    await user.click(
+      within(dialog).getByRole("button", { name: "Audio & Look" })
+    );
+
+    const traySwitch = await within(dialog).findByRole("switch", {
+      name: /Minimize to system tray on close/i,
+    });
+    const prevTray = traySwitch.getAttribute("aria-checked");
+    await user.click(traySwitch);
+    await waitFor(() => {
+      expect(traySwitch).toHaveAttribute(
+        "aria-checked",
+        prevTray === "true" ? "false" : "true"
+      );
+    });
+
+    const autostartSwitch = await within(dialog).findByRole("switch", {
+      name: /Launch Voice Harness at login/i,
+    });
+    const prevAuto = autostartSwitch.getAttribute("aria-checked");
+    await user.click(autostartSwitch);
+    await waitFor(() => {
+      expect(autostartSwitch).toHaveAttribute(
+        "aria-checked",
+        prevAuto === "true" ? "false" : "true"
+      );
+    });
+
+    const autoTagSwitch = await within(dialog).findByRole("switch", {
+      name: /Auto-tag & auto-classify after transcription/i,
+    });
+    const prevTag = autoTagSwitch.getAttribute("aria-checked");
+    await user.click(autoTagSwitch);
+    await waitFor(() => {
+      expect(autoTagSwitch).toHaveAttribute(
+        "aria-checked",
+        prevTag === "true" ? "false" : "true"
+      );
+    });
+
+    expect(container.querySelector("select")).toBeNull();
+    // Closing inline Settings opened from Home returns cleanly to Home
+    await user.click(within(dialog).getByRole("button", { name: "Close settings" }));
+    expect(
+      await screen.findByRole("heading", { name: "Voice Harness" })
+    ).toBeInTheDocument();
+  });
+
+  it("opens custom Glassy Note Context Menu on sidebar right-click (Auto-Tag & Classify, inline new tag, project assignment) and suppresses raw browser Reload", async () => {
+    const user = userEvent.setup();
+    const client = createInMemoryIpcClient();
+    const autoTagSpy = vi.spyOn(client, "autoTagAndClassifyCapture");
+    render(<App client={client} initialView="notes" />);
+
+    const sidebar = await screen.findByRole("complementary", {
+      name: "Library navigation",
+    });
+
+    // Global contextmenu suppression on non-input surfaces
+    const rawCtxEvent = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+    });
+    document.body.dispatchEvent(rawCtxEvent);
+    expect(rawCtxEvent.defaultPrevented).toBe(true);
+
+    // Right-click a sidebar note row to open the custom Glassy Note Context Menu
+    const noteRow = sidebar.querySelector(".vh-tree-item") as HTMLElement | null;
+    expect(noteRow).not.toBeNull();
+    fireEvent.contextMenu(noteRow!);
+
+    const ctxMenu = await waitFor(() => {
+      const el = document.querySelector(".vh-context-menu") as HTMLElement | null;
+      expect(el).not.toBeNull();
+      return el!;
+    });
+
+    // Verify inline new tag input and project assignment section are present
+    const tagInput = ctxMenu.querySelector("input");
+    expect(tagInput).not.toBeNull();
+    expect(ctxMenu.textContent).toMatch(/Project/i);
+
+    // Click Auto-Tag & Classify action
+    const autoTagAction = within(ctxMenu).getByText(/Auto-Tag & Classify/i);
+    await user.click(autoTagAction);
+    await waitFor(() => {
+      expect(autoTagSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(
+      await screen.findByText(/Tagged & organized note/i)
+    ).toBeInTheDocument();
+  });
+
+  it("offers Copy Notion-Ready Markdown & Open Notion in Export modal and excludes Private Notes", async () => {
+    const user = userEvent.setup();
+    const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
+    const client = createInMemoryIpcClient();
+    const notionMdSpy = vi.spyOn(client, "buildNotionReadyMarkdown");
+
+    try {
+      render(<App client={client} initialView="notes" />);
+
+      await screen.findByRole("tablist", { name: "Note view lenses" });
+
+      // Save a Private Note to verify it is excluded from Notion-ready Markdown
+      await user.click(screen.getByRole("tab", { name: /Private/i }));
+      const privateArea = await screen.findByLabelText("Private scratchpad notes");
+      await user.click(privateArea);
+      await user.type(privateArea, "PRIVATE_NOTION_FIREWALL_SECRET");
+      await user.click(screen.getByRole("button", { name: "Save Private Note" }));
+
+      // Open Export modal via Note overflow menu
+      await user.click(
+        screen.getByRole("button", { name: "Note actions and deletion" })
+      );
+      await user.click(
+        await screen.findByRole("menuitem", { name: /Export Markdown \/ Audio/i })
+      );
+
+      const exportDialog = await screen.findByRole("dialog", {
+        name: "Export archive",
+      });
+      const notionBtn = within(exportDialog).getByRole("button", {
+        name: /Copy Notion-Ready Markdown & Open Notion/i,
+      });
+      expect(notionBtn).toBeInTheDocument();
+
+      await user.click(notionBtn);
+      await waitFor(() => {
+        expect(notionMdSpy).toHaveBeenCalledTimes(1);
+      });
+      const exportResult = await notionMdSpy.mock.results[0].value;
+      expect(exportResult.excludedPrivateNotes).toBe(true);
+      expect(exportResult.markdown).not.toContain("PRIVATE_NOTION_FIREWALL_SECRET");
+    } finally {
+      openSpy.mockRestore();
+    }
   });
 });

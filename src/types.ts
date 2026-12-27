@@ -1015,6 +1015,9 @@ export interface CaptureWorkbenchPrefs {
   autoPasteDictation?: boolean;
   pasteShortcutStyle?: "ctrl_v" | "ctrl_shift_v" | "shift_insert" | (string & {});
   autoWrapMeetings?: boolean;
+  minimizeToTrayOnClose?: boolean;
+  launchAtLogin?: boolean;
+  autoTagOnTranscribe?: boolean;
 }
 
 export type NotionParentKind = "page" | "database";
@@ -1647,6 +1650,24 @@ export interface SkillGlossaryApplyReport {
   appliedSkillIds: string[];
   blocksHealed: number;
   totalReplacements: number;
+}
+
+export interface AutoTagClassificationReport {
+  captureId: string;
+  addedTags: string[];
+  suggestedProjectId: string | null;
+  suggestedProjectName: string | null;
+  suggestedArea: string | null;
+  appliedOrganization: boolean;
+}
+
+export interface NotionReadyExport {
+  captureId: string;
+  title: string;
+  filename: string;
+  markdown: string;
+  notionNewPageUrl: string;
+  excludedPrivateNotes: boolean;
 }
 
 

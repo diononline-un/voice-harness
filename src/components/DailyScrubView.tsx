@@ -3,8 +3,9 @@ import type {
   CommitmentItem,
   DailyScrubSnapshot,
   PreCallBrief,
+  RitualKind,
 } from "../types";
-import { IconBrief, IconRadio } from "./Icons";
+import { IconBrief, IconCalendar, IconMoon, IconRadio } from "./Icons";
 
 export interface DailyScrubViewProps {
   scrub: DailyScrubSnapshot | null;
@@ -13,6 +14,8 @@ export interface DailyScrubViewProps {
   onStartMeetingForEvent: (title: string) => void;
   onMarkCommitmentDone: (commitmentId: string) => Promise<void>;
   onDeferCommitment: (commitmentId: string) => Promise<void>;
+  onPushCommitmentToCalendar?: (commitmentId: string) => Promise<void>;
+  onOpenRitual?: (kind: RitualKind) => void;
   onRefresh: () => Promise<void>;
 }
 
@@ -44,6 +47,8 @@ export function DailyScrubView({
   onStartMeetingForEvent,
   onMarkCommitmentDone,
   onDeferCommitment,
+  onPushCommitmentToCalendar,
+  onOpenRitual,
   onRefresh,
 }: DailyScrubViewProps): React.ReactElement {
   const openCommitments = allCommitments.filter((c) => c.status === "open");
@@ -106,6 +111,17 @@ export function DailyScrubView({
           )}
         </div>
         <div className="vh-commitment-actions">
+          {onPushCommitmentToCalendar && (
+            <button
+              type="button"
+              className="vh-ghost-pill"
+              onClick={() => void onPushCommitmentToCalendar(item.id)}
+              title="Push deadline reminder to Google/Outlook Calendar or .ics"
+            >
+              <IconCalendar size={12} />
+              <span>Calendar</span>
+            </button>
+          )}
           <button
             type="button"
             className="vh-pill-btn"
@@ -138,13 +154,34 @@ export function DailyScrubView({
             Open commitments, deferred follow-ups, and pre-call context compiled locally from your meetings.
           </p>
         </div>
-        <button
-          type="button"
-          className="vh-pill-btn"
-          onClick={() => void onRefresh()}
-        >
-          Refresh Brief
-        </button>
+        <div className="vh-inline-actions">
+          {onOpenRitual && (
+            <>
+              <button
+                type="button"
+                className="vh-pill-btn"
+                onClick={() => onOpenRitual("morning_braindump")}
+              >
+                Morning Braindump
+              </button>
+              <button
+                type="button"
+                className="vh-ghost-pill"
+                onClick={() => onOpenRitual("evening_shutdown")}
+              >
+                <IconMoon size={13} />
+                <span>Speak it down</span>
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            className="vh-ghost-pill"
+            onClick={() => void onRefresh()}
+          >
+            Refresh
+          </button>
+        </div>
       </header>
 
       {/* Objective Meeting Time & Commitment Counters */}

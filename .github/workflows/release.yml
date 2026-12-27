@@ -1,0 +1,80 @@
+name: Release Voice Harness
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish-linux:
+    name: Build & Publish Linux Release
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux Tauri & Audio dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libpipewire-0.3-dev \
+            libclang-dev \
+            libopus-dev \
+            libsecret-1-dev \
+            patchelf \
+            rpm
+
+      - name: Install frontend dependencies & verify
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm test
+          pnpm build
+          python3 check-design.py --root .
+
+      - name: Verify Rust workspace
+        run: cargo test --workspace -q
+
+      - name: Build Tauri v2 Linux bundles (.AppImage, .deb, .rpm) & publish GitHub Release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: "Voice Harness ${{ github.ref_name }}"
+          releaseBody: |
+            ## Voice Harness ${{ github.ref_name }}
+
+            Local-first AI voice capture, transcription, and post-processing archive.
+
+            ### Linux Install / Update
+            - **AppImage (1-Click In-App Update):** Download `*.AppImage`, `chmod +x`, and run.
+            - **Debian / Ubuntu:** `sudo apt install ./voice-harness_*.deb`
+            - **Fedora / openSUSE:** `sudo dnf install ./voice-harness-*.rpm`
+          releaseDraft: false
+          prerelease: false
+          args: "--features custom-protocol"

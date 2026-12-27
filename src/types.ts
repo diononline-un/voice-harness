@@ -1238,8 +1238,11 @@ export interface CuratedLocalLlmModel {
   localPath: string | null;
 }
 
+export type SetupProfileMode = "local_only" | "hybrid" | "cloud_api";
+
 export interface LocalLlmConfig {
   enabled: boolean;
+  setupProfile?: SetupProfileMode;
   selectedModelId: string;
   preferGpuVulkan: boolean;
   ctxSize: number;
@@ -1262,5 +1265,196 @@ export interface PseudonymizeResult {
   sanitizedText: string;
   replacements: Array<[string, string]>;
 }
+
+// ============================================================================
+// v1.6 — GitHub Release Updater, Review Mode & Self-Coaching, Morning/Evening
+// Rituals + Calendar Deadline Push, GitHub Context & Voicey Companion
+// ============================================================================
+
+export type LinuxInstallChannel =
+  | "app_image"
+  | "deb"
+  | "rpm"
+  | "arch_or_source";
+
+export interface AppUpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  updateAvailable: boolean;
+  releaseName: string;
+  releaseUrl: string;
+  releaseNotes: string;
+  publishedAt: string | null;
+  installChannel: LinuxInstallChannel;
+  assetName: string | null;
+  assetDownloadUrl: string | null;
+  assetSizeBytes: number | null;
+  linuxUpdateCommand: string;
+  checkedAt: string;
+}
+
+export interface DownloadedUpdateBundle {
+  version: string;
+  filePath: string;
+  bytesDownloaded: number;
+  installChannel: LinuxInstallChannel;
+  nextStepMessage: string;
+  appliedInPlace: boolean;
+}
+
+export interface RitualAndReviewConfig {
+  reviewDays: string[];
+  morningBraindumpEnabled: boolean;
+  morningBraindumpTime: string;
+  eveningShutdownEnabled: boolean;
+  eveningShutdownTime: string;
+  privateCoachingEnabled: boolean;
+  privateToneMirrorEnabled: boolean;
+  autoPushDeadlinesToCalendar: boolean;
+}
+
+export interface FillerWordHit {
+  word: string;
+  count: number;
+  exampleCaptureId: string;
+  exampleCaptureTitle: string;
+  exampleExcerpt: string;
+  sourceMs: number;
+}
+
+export interface FillerWordReport {
+  totalSpokenWords: number;
+  totalFillerCount: number;
+  fillerRatePer100WordsTenths: number;
+  topFillers: FillerWordHit[];
+  hedgingPhraseCount: number;
+}
+
+export interface PrepContradictionHint {
+  captureId: string;
+  captureTitle: string;
+  sourceMs: number;
+  spokenPhrase: string;
+  priorCaptureId: string;
+  priorCaptureTitle: string;
+  sharedTopic: string;
+}
+
+export interface MeetingToneItem {
+  captureId: string;
+  title: string;
+  recordedAt: string;
+  tone: "constructive" | "neutral" | "high_friction" | (string & {});
+  signalSummary: string;
+}
+
+export interface LowParticipationMeeting {
+  captureId: string;
+  title: string;
+  recordedAt: string;
+  durationMs: number;
+  selfTalkPercent: number;
+  openCommitmentsCount: number;
+}
+
+export interface WeeklyReviewSnapshot {
+  workspaceId: string;
+  periodDays: number;
+  generatedAt: string;
+  totalMeetings: number;
+  totalMeetingMs: number;
+  lowParticipationMeetings: LowParticipationMeeting[];
+  zeroOutcomeMeetingsCount: number;
+  followUpResolvedCount: number;
+  recurringTopics: string[];
+  fillerReport: FillerWordReport;
+  prepContradictions: PrepContradictionHint[];
+  toneItems: MeetingToneItem[];
+  highFrictionCount: number;
+  constructiveCount: number;
+  personalSummary: string;
+}
+
+export type RitualKind = "morning_braindump" | "evening_shutdown";
+
+export interface RitualEntryRecord {
+  id: string;
+  workspaceId: string;
+  kind: RitualKind | (string & {});
+  captureId: string | null;
+  rawText: string;
+  extractedCommitmentCount: number;
+  createdAt: string;
+}
+
+export interface SubmitRitualResult {
+  entry: RitualEntryRecord;
+  createdCommitments: CommitmentItem[];
+}
+
+export interface CalendarDeadlinePushResult {
+  commitmentId: string;
+  provider: "google_calendar" | "outlook_calendar" | "ics_export" | (string & {});
+  externalEventId: string;
+  eventUrl: string | null;
+  icsContent: string | null;
+  message: string;
+}
+
+export interface LinkedGitHubRepo {
+  id: string;
+  workspaceId: string;
+  projectId: string | null;
+  ownerRepo: string;
+  defaultBranch: string;
+  enabled: boolean;
+  lastSyncedAt: string | null;
+  cachedItemCount: number;
+}
+
+export interface GitHubCachedItem {
+  id: string;
+  workspaceId: string;
+  repoId: string;
+  ownerRepo: string;
+  itemKind: "issue" | "pr" | (string & {});
+  number: number;
+  title: string;
+  state: string;
+  authorLogin: string;
+  assignees: string[];
+  reviewers: string[];
+  labels: string[];
+  htmlUrl: string;
+  updatedAt: string;
+}
+
+export interface GitHubContextSnapshot {
+  workspaceId: string;
+  hasToken: boolean;
+  ghCliAvailable: boolean;
+  repos: LinkedGitHubRepo[];
+  items: GitHubCachedItem[];
+}
+
+export interface LiveContextCard {
+  cardKey: string;
+  kind: "github_pr" | "github_issue" | "commitment" | "past_note" | (string & {});
+  title: string;
+  subtitle: string;
+  reason: string;
+  url: string | null;
+  captureId: string | null;
+  confidence: number;
+}
+
+export interface VoiceyCompanionPrefs {
+  enabled: boolean;
+  liveContextPopups: boolean;
+  reactToCursor: boolean;
+  companionName: string;
+  niriWindowRuleSnippet: string;
+}
+
 
 

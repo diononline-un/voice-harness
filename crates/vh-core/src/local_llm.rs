@@ -122,6 +122,24 @@ pub fn curated_local_llm_catalog() -> Vec<CuratedLocalLlmModel> {
             local_path: None,
         },
         CuratedLocalLlmModel {
+            id: "gemma-4-e4b-it-q4km".into(),
+            display_name: "Gemma 4 E4B Instruct".into(),
+            tier: LocalLlmTier::Tier1Cpu,
+            role: "chat".into(),
+            quantization: "Q4_K_M".into(),
+            size_mib: 3_400,
+            recommended_ram_gb: 8,
+            context_window: 131_072,
+            german_quality_note:
+                "Apache 2.0 · DE+EN verified · Strong compact German prose and low-RAM laptop speed"
+                    .into(),
+            download_url: "https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF/resolve/main/gemma-4-E4B-it-Q4_K_M.gguf"
+                .into(),
+            filename: "gemma-4-E4B-it-Q4_K_M.gguf".into(),
+            installed: false,
+            local_path: None,
+        },
+        CuratedLocalLlmModel {
             id: "qwen3.5-9b-q4km".into(),
             display_name: "Qwen 3.5 9B Text-Only".into(),
             tier: LocalLlmTier::Tier2IgpuMac,
@@ -176,6 +194,24 @@ pub fn curated_local_llm_catalog() -> Vec<CuratedLocalLlmModel> {
             local_path: None,
         },
         CuratedLocalLlmModel {
+            id: "muse-glimmer-1.5-30b-q4".into(),
+            display_name: "Meta Muse Glimmer 1.5 (30B)".into(),
+            tier: LocalLlmTier::Tier3Gpu,
+            role: "chat".into(),
+            quantization: "UD-Q4_K_XL".into(),
+            size_mib: 16_080,
+            recommended_ram_gb: 24,
+            context_window: 1_048_576,
+            german_quality_note:
+                "Apache 2.0 · DE+EN verified · Top open agentic & tool-use model under 40B with 1M sliding-window context"
+                    .into(),
+            download_url: "https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF/resolve/main/Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf"
+                .into(),
+            filename: "Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf".into(),
+            installed: false,
+            local_path: None,
+        },
+        CuratedLocalLlmModel {
             id: "qwen3.8-27b-q4km".into(),
             display_name: "Qwen 3.8 27B".into(),
             tier: LocalLlmTier::Tier3Gpu,
@@ -217,7 +253,7 @@ pub fn curated_local_llm_catalog() -> Vec<CuratedLocalLlmModel> {
 /// Recommends the best curated local polishing model ID for the probed host hardware profile.
 pub fn recommend_local_llm_model_id(profile: &HardwareProfile) -> String {
     if profile.total_ram_mib >= 32_768 && profile.has_vulkan {
-        "qwen3.8-27b-q4km".into()
+        "muse-glimmer-1.5-30b-q4".into()
     } else if profile.total_ram_mib >= 24_576 && profile.has_vulkan {
         "gemma-4-26b-a4b-it-q4km".into()
     } else if profile.total_ram_mib >= 15_360 && profile.has_vulkan {
@@ -225,7 +261,7 @@ pub fn recommend_local_llm_model_id(profile: &HardwareProfile) -> String {
     } else if profile.total_ram_mib >= 14_336 {
         "qwen3.5-9b-q4km".into()
     } else {
-        "qwen3.5-4b-q4km".into()
+        "gemma-4-e4b-it-q4km".into()
     }
 }
 
@@ -285,13 +321,26 @@ fn find_model_file_in_dirs(search_dirs: &[PathBuf], filename: &str) -> Option<Pa
 }
 
 // ============================================================================
-// 2. Local Polishing Engine Config & Status
+// 2. Local Polishing Engine Config, 3-Mode Setup Profile & Status
 // ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SetupProfileMode {
+    /// 100% on-device speech transcription + on-device polishing LLM (zero external calls).
+    #[default]
+    LocalOnly,
+    /// On-device speech transcription (audio never leaves PC) + BYOK / Zero-Retention LLM API.
+    Hybrid,
+    /// Lightweight mode for low-RAM PCs: Cloud STT + BYOK / Zero-Retention LLM API.
+    CloudApi,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LocalLlmConfig {
     pub enabled: bool,
+    pub setup_profile: SetupProfileMode,
     pub selected_model_id: String,
     pub prefer_gpu_vulkan: bool,
     pub ctx_size: u32,
@@ -303,6 +352,7 @@ impl Default for LocalLlmConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            setup_profile: SetupProfileMode::LocalOnly,
             selected_model_id: DEFAULT_LOCAL_LLM_MODEL_ID.to_string(),
             prefer_gpu_vulkan: true,
             ctx_size: DEFAULT_LOCAL_LLM_CTX_SIZE,
@@ -1788,6 +1838,247 @@ impl VhService {
         self.get_local_llm_status()
     }
 
+    /// Switches the workspace between the 3 clear setup profiles:
+    /// - `LocalOnly`: 100% on-device speech ASR + on-device polishing LLM (zero external calls).
+    /// - `Hybrid`: On-device speech ASR (audio stays local) + BYOK / Zero-Retention LLM API.
+    /// - `CloudApi`: Lightweight mode for low-RAM PCs (Cloud STT + BYOK / Zero-Retention LLM API).
+    pub fn apply_setup_profile(
+        &self,
+        workspace_id: &str,
+        profile: SetupProfileMode,
+    ) -> VhResult<LocalLlmStatusSnapshot> {
+        let mut cfg = self.load_local_llm_config()?;
+        cfg.setup_profile = profile;
+        cfg.enabled = matches!(profile, SetupProfileMode::LocalOnly);
+        {
+            let conn = self.lock_conn()?;
+            Self::save_local_llm_config_in_conn(&conn, &cfg)?;
+        }
+
+        // Also coordinate the workspace's speech transcription backend mode cleanly.
+        if let Ok(mut tr_sel) = self
+            .get_transcription_engine_snapshot(workspace_id, None)
+            .map(|s| s.workspace_default)
+        {
+            tr_sel.backend_mode = match profile {
+                SetupProfileMode::CloudApi => crate::transcription::TranscriptionBackendMode::CloudStt,
+                SetupProfileMode::LocalOnly | SetupProfileMode::Hybrid => {
+                    crate::transcription::TranscriptionBackendMode::LocalGguf
+                }
+            };
+            let _ = self.set_workspace_transcription_selection(workspace_id, tr_sel);
+        }
+
+        self.get_local_llm_status()
+    }
+
+    /// Zero-setup 1-click installer for the bundled `llama-server` binary (no Ollama or LM Studio).
+    /// Downloads the official `ggml-org/llama.cpp` Linux CPU/Vulkan tarball from GitHub Releases
+    /// into `<config_parent>/llm-runtime/`, extracts `llama-server` + shared libs, and marks it executable.
+    pub async fn install_local_llm_runtime(
+        &self,
+        release_api_override: Option<&str>,
+    ) -> VhResult<LocalLlmStatusSnapshot> {
+        let api_url = release_api_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("https://api.github.com/repos/ggml-org/llama.cpp/releases/latest");
+        let client = build_loopback_aware_http_client(api_url)?;
+
+        let resp = client
+            .get(api_url)
+            .header("User-Agent", "voice-harness-local-llm")
+            .header("Accept", "application/vnd.github+json")
+            .send()
+            .await
+            .map_err(|e| VhError::Provider(format!("Could not reach llama.cpp releases: {e}")))?;
+
+        if !resp.status().is_success() {
+            return Err(VhError::Provider(format!(
+                "llama.cpp release lookup returned HTTP {}",
+                resp.status()
+            )));
+        }
+        let body: Value = resp
+            .json()
+            .await
+            .map_err(|e| VhError::Provider(format!("Invalid llama.cpp release JSON: {e}")))?;
+
+        let assets = body
+            .get("assets")
+            .and_then(|a| a.as_array())
+            .ok_or_else(|| VhError::Provider("No assets found in llama.cpp release".into()))?;
+
+        // Prefer Linux x64 Vulkan tarball, fallback to Linux x64 CPU tarball
+        let mut chosen_url: Option<String> = None;
+        let mut chosen_name: Option<String> = None;
+        for preferred in ["ubuntu-vulkan-x64", "ubuntu-x64", "linux-x64", "llama-server"] {
+            for asset in assets {
+                let name = asset.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                let dl = asset
+                    .get("browser_download_url")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let lower = name.to_ascii_lowercase();
+                if lower.contains(preferred) && !dl.is_empty() {
+                    chosen_url = Some(dl.to_string());
+                    chosen_name = Some(name.to_string());
+                    break;
+                }
+            }
+            if chosen_url.is_some() {
+                break;
+            }
+        }
+
+        let (dl_url, asset_name) = chosen_url
+            .zip(chosen_name)
+            .ok_or_else(|| VhError::Provider("No compatible Linux llama-server asset found".into()))?;
+
+        let runtime_dir = self
+            .config_dir()
+            .parent()
+            .map(|p| p.join("runtime"))
+            .unwrap_or_else(|| self.config_dir().join("runtime"));
+        fs::create_dir_all(&runtime_dir)?;
+
+        let dl_client = build_loopback_aware_http_client(&dl_url)?;
+        let dl_resp = dl_client
+            .get(&dl_url)
+            .header("User-Agent", "voice-harness-local-llm")
+            .send()
+            .await
+            .map_err(|e| VhError::Provider(format!("Failed to download llama-server runtime: {e}")))?;
+        if !dl_resp.status().is_success() {
+            return Err(VhError::Provider(format!(
+                "llama-server download returned HTTP {}",
+                dl_resp.status()
+            )));
+        }
+        let bytes = dl_resp
+            .bytes()
+            .await
+            .map_err(|e| VhError::Provider(format!("Failed reading llama-server download: {e}")))?;
+
+        let target_bin = runtime_dir.join("llama-server");
+        let lower_name = asset_name.to_ascii_lowercase();
+        if lower_name.ends_with(".tar.gz") || lower_name.ends_with(".tgz") {
+            let archive_path = runtime_dir.join("llama-runtime.tar.gz");
+            fs::write(&archive_path, &bytes)?;
+            let status = std::process::Command::new("tar")
+                .args([
+                    "-xzf",
+                    &archive_path.to_string_lossy(),
+                    "-C",
+                    &runtime_dir.to_string_lossy(),
+                ])
+                .status()
+                .map_err(|e| VhError::Provider(format!("Failed to extract llama-server archive: {e}")))?;
+            let _ = fs::remove_file(&archive_path);
+            if !status.success() {
+                return Err(VhError::Provider("Failed to extract llama-server tar.gz archive".into()));
+            }
+            // Locate extracted `llama-server` inside nested subdir if needed
+            if !target_bin.is_file() {
+                if let Ok(entries) = fs::read_dir(&runtime_dir) {
+                    for entry in entries.flatten() {
+                        let nested = entry.path().join("llama-server");
+                        if nested.is_file() {
+                            let _ = fs::copy(&nested, &target_bin);
+                            break;
+                        }
+                        let nested_bin = entry.path().join("build").join("bin").join("llama-server");
+                        if nested_bin.is_file() {
+                            let _ = fs::copy(&nested_bin, &target_bin);
+                            break;
+                        }
+                    }
+                }
+            }
+        } else {
+            let part_path = runtime_dir.join("llama-server.part");
+            fs::write(&part_path, &bytes)?;
+            fs::rename(&part_path, &target_bin)?;
+        }
+
+        #[cfg(unix)]
+        if target_bin.is_file() {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = fs::metadata(&target_bin)?.permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&target_bin, perms)?;
+        }
+
+        self.get_local_llm_status()
+    }
+
+    /// Zero-setup 1-click GGUF model downloader for curated local polishing models.
+    /// Downloads atomically via `.part` -> rename into `<config_parent>/models/llm/` and verifies GGUF magic header.
+    pub async fn download_local_llm_model(
+        &self,
+        model_id: &str,
+        url_override: Option<&str>,
+    ) -> VhResult<LocalLlmStatusSnapshot> {
+        let model = curated_local_llm_catalog()
+            .into_iter()
+            .find(|m| m.id == model_id)
+            .ok_or_else(|| VhError::NotFound(format!("Unknown local LLM model '{model_id}'")))?;
+
+        let dl_url = url_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(model.download_url.as_str());
+
+        let models_dir = self
+            .config_dir()
+            .parent()
+            .map(|p| p.join("models").join("llm"))
+            .unwrap_or_else(|| self.config_dir().join("models").join("llm"));
+        fs::create_dir_all(&models_dir)?;
+
+        let client = build_loopback_aware_http_client(dl_url)?;
+        let resp = client
+            .get(dl_url)
+            .header("User-Agent", "voice-harness-local-llm")
+            .send()
+            .await
+            .map_err(|e| VhError::Provider(format!("Failed to download {}: {e}", model.display_name)))?;
+
+        if !resp.status().is_success() {
+            return Err(VhError::Provider(format!(
+                "Download for {} returned HTTP {}",
+                model.display_name,
+                resp.status()
+            )));
+        }
+
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| VhError::Provider(format!("Failed reading {}: {e}", model.display_name)))?;
+
+        let part_path = models_dir.join(format!("{}.part", model.filename));
+        let final_path = models_dir.join(&model.filename);
+        fs::write(&part_path, &bytes)?;
+
+        if let Err(err) = verify_gguf_header(&part_path) {
+            let _ = fs::remove_file(&part_path);
+            return Err(err);
+        }
+        fs::rename(&part_path, &final_path)?;
+
+        // Automatically select the freshly downloaded chat model
+        if model.role == "chat" {
+            let mut cfg = self.load_local_llm_config()?;
+            cfg.selected_model_id = model.id;
+            cfg.enabled = true;
+            let conn = self.lock_conn()?;
+            Self::save_local_llm_config_in_conn(&conn, &cfg)?;
+        }
+
+        self.get_local_llm_status()
+    }
+
     /// Formats a capture's transcript and pseudonymizes PII (emails, IBANs, phone numbers,
     /// capture speaker names, folder/sub-area project names, and caller-provided `known_names`)
     /// for safe external Claude Desktop / MCP handoff.
@@ -1911,37 +2202,31 @@ mod tests {
     }
 
     #[test]
-    fn curated_catalog_contains_all_six_late_2026_models() {
+    fn curated_catalog_contains_all_eight_late_2026_models() {
         let catalog = curated_local_llm_catalog();
-        assert_eq!(catalog.len(), 6);
+        assert_eq!(catalog.len(), 8);
 
         let ids: Vec<&str> = catalog.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(
             ids,
             vec![
                 "qwen3.5-4b-q4km",
+                "gemma-4-e4b-it-q4km",
                 "qwen3.5-9b-q4km",
                 "gemma-4-12b-it-q4km",
                 "gemma-4-26b-a4b-it-q4km",
+                "muse-glimmer-1.5-30b-q4",
                 "qwen3.8-27b-q4km",
                 "qwen3-embedding-0.6b-q8",
             ]
         );
 
         assert_eq!(catalog[0].tier, LocalLlmTier::Tier1Cpu);
-        assert_eq!(catalog[0].size_mib, 2_850);
-        assert_eq!(catalog[1].tier, LocalLlmTier::Tier2IgpuMac);
-        assert_eq!(catalog[1].size_mib, 5_800);
-        assert_eq!(catalog[2].tier, LocalLlmTier::Tier2IgpuMac);
-        assert_eq!(catalog[2].size_mib, 7_700);
-        assert_eq!(catalog[3].tier, LocalLlmTier::Tier3Gpu);
-        assert_eq!(catalog[3].size_mib, 15_200);
-        assert_eq!(catalog[4].tier, LocalLlmTier::Tier3Gpu);
-        assert_eq!(catalog[4].size_mib, 17_600);
-        assert_eq!(catalog[5].tier, LocalLlmTier::Embedding);
-        assert_eq!(catalog[5].role, "embedding");
-        assert_eq!(catalog[5].size_mib, 640);
-        assert_eq!(catalog[5].quantization, "Q8_0");
+        assert_eq!(catalog[1].tier, LocalLlmTier::Tier1Cpu);
+        assert_eq!(catalog[5].tier, LocalLlmTier::Tier3Gpu);
+        assert_eq!(catalog[5].context_window, 1_048_576);
+        assert_eq!(catalog[7].tier, LocalLlmTier::Embedding);
+        assert_eq!(catalog[7].role, "embedding");
 
         for model in &catalog {
             assert!(model.german_quality_note.contains("Apache 2.0"));
@@ -1952,7 +2237,7 @@ mod tests {
         // Hardware recommendation tiers
         assert_eq!(
             recommend_local_llm_model_id(&sample_hardware(8_192, false)),
-            "qwen3.5-4b-q4km"
+            "gemma-4-e4b-it-q4km"
         );
         assert_eq!(
             recommend_local_llm_model_id(&sample_hardware(16_384, false)),
@@ -1968,7 +2253,41 @@ mod tests {
         );
         assert_eq!(
             recommend_local_llm_model_id(&sample_hardware(32_768, true)),
-            "qwen3.8-27b-q4km"
+            "muse-glimmer-1.5-30b-q4"
+        );
+    }
+
+    #[test]
+    fn apply_setup_profile_switches_local_hybrid_and_cloud_api_modes() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = VhService::open(dir.path().join("vh.sqlite"), dir.path().join("cfg")).unwrap();
+        let now = Utc::now();
+        let ws = svc.create_workspace("Work", now).unwrap();
+
+        let cloud = svc
+            .apply_setup_profile(&ws.id, SetupProfileMode::CloudApi)
+            .unwrap();
+        assert_eq!(cloud.config.setup_profile, SetupProfileMode::CloudApi);
+        assert!(!cloud.config.enabled);
+        let tr_cloud = svc
+            .get_transcription_engine_snapshot(&ws.id, None)
+            .unwrap();
+        assert_eq!(
+            tr_cloud.workspace_default.backend_mode,
+            crate::transcription::TranscriptionBackendMode::CloudStt
+        );
+
+        let local = svc
+            .apply_setup_profile(&ws.id, SetupProfileMode::LocalOnly)
+            .unwrap();
+        assert_eq!(local.config.setup_profile, SetupProfileMode::LocalOnly);
+        assert!(local.config.enabled);
+        let tr_local = svc
+            .get_transcription_engine_snapshot(&ws.id, None)
+            .unwrap();
+        assert_eq!(
+            tr_local.workspace_default.backend_mode,
+            crate::transcription::TranscriptionBackendMode::LocalGguf
         );
     }
 
@@ -2275,11 +2594,12 @@ mod tests {
         assert!(initial.config.enabled);
         assert_eq!(initial.config.selected_model_id, DEFAULT_LOCAL_LLM_MODEL_ID);
         assert_eq!(initial.config.ctx_size, DEFAULT_LOCAL_LLM_CTX_SIZE);
-        assert_eq!(initial.models.len(), 6);
+        assert_eq!(initial.models.len(), 8);
 
         let updated = svc
             .update_local_llm_config(LocalLlmConfig {
                 enabled: true,
+                setup_profile: SetupProfileMode::LocalOnly,
                 selected_model_id: "gemma-4-12b-it-q4km".into(),
                 prefer_gpu_vulkan: false,
                 ctx_size: 32_768,

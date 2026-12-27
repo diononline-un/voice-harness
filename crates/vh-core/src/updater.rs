@@ -1,0 +1,1089 @@
+//! GitHub Release Update Checker & Linux 1-Click Update Helper.
+//!
+//! Queries GitHub Releases for `diononline-un/voice-harness`, detects the active Linux
+//! installation channel (`AppImage`, `.deb`, `.rpm`, or Arch/source), selects the matching
+//! release asset, and downloads update bundles atomically into `<config_dir>/updates/`.
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use tokio::io::AsyncWriteExt;
+
+use crate::error::{VhError, VhResult};
+use crate::service::VhService;
+use crate::transcription::catalog::build_loopback_aware_http_client;
+
+pub const DEFAULT_GITHUB_REPO: &str = "diononline-un/voice-harness";
+pub const CURRENT_APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+const DEFAULT_GITHUB_API_BASE: &str = "https://api.github.com";
+const UPDATER_USER_AGENT: &str = "voice-harness-updater";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinuxInstallChannel {
+    AppImage,
+    Deb,
+    Rpm,
+    ArchOrSource,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUpdateInfo {
+    pub current_version: String,
+    pub latest_version: String,
+    pub update_available: bool,
+    pub release_name: String,
+    pub release_url: String,
+    pub release_notes: String,
+    pub published_at: Option<String>,
+    pub install_channel: LinuxInstallChannel,
+    pub asset_name: Option<String>,
+    pub asset_download_url: Option<String>,
+    pub asset_size_bytes: Option<u64>,
+    pub linux_update_command: String,
+    pub checked_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadedUpdateBundle {
+    pub version: String,
+    pub file_path: String,
+    pub bytes_downloaded: u64,
+    pub install_channel: LinuxInstallChannel,
+    pub next_step_message: String,
+    pub applied_in_place: bool,
+}
+
+/// Parses a SemVer string into `(major, minor, patch)`, stripping an optional leading
+/// `v`/`V` and ignoring any pre-release (`-...`) or build metadata (`+...`) suffix.
+pub fn parse_semver_tuple(raw: &str) -> Option<(u64, u64, u64)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let without_v = trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed);
+    let core = without_v.split(['-', '+']).next()?;
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next()?.parse::<u64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+fn has_prerelease_suffix(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    let without_v = trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed);
+    let without_build = without_v.split('+').next().unwrap_or(without_v);
+    without_build.contains('-')
+}
+
+fn normalize_version_display(raw: &str) -> String {
+    let trimmed = raw.trim();
+    trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed)
+        .to_string()
+}
+
+/// Returns `true` when `latest` represents a strictly newer SemVer version than `current`.
+///
+/// For equal `(major, minor, patch)` tuples, a stable release (no `-...` pre-release tag)
+/// is considered newer than a pre-release build (e.g. `1.6.0-rc1` -> `1.6.0`).
+pub fn is_newer_version(current: &str, latest: &str) -> bool {
+    let (Some(cur), Some(lat)) = (parse_semver_tuple(current), parse_semver_tuple(latest)) else {
+        return false;
+    };
+    if lat != cur {
+        return lat > cur;
+    }
+    has_prerelease_suffix(current) && !has_prerelease_suffix(latest)
+}
+
+fn detect_linux_install_channel_from(
+    appimage_env: Option<&str>,
+    current_exe: Option<&Path>,
+    has_debian_version: bool,
+    has_rpm_release: bool,
+) -> LinuxInstallChannel {
+    if appimage_env
+        .map(|value| !value.trim().is_empty())
+        .unwrap_or(false)
+    {
+        return LinuxInstallChannel::AppImage;
+    }
+
+    let exe_under_usr = current_exe
+        .map(|exe| exe.starts_with("/usr"))
+        .unwrap_or(false);
+
+    if exe_under_usr && has_debian_version {
+        return LinuxInstallChannel::Deb;
+    }
+
+    if exe_under_usr && has_rpm_release {
+        return LinuxInstallChannel::Rpm;
+    }
+
+    LinuxInstallChannel::ArchOrSource
+}
+
+/// Detects the Linux packaging channel used by the running executable.
+pub fn detect_linux_install_channel() -> LinuxInstallChannel {
+    let appimage_env = std::env::var("APPIMAGE").ok();
+    let current_exe = std::env::current_exe().ok();
+    let has_debian_version = Path::new("/etc/debian_version").exists();
+    let has_rpm_release =
+        Path::new("/etc/fedora-release").exists() || Path::new("/etc/redhat-release").exists();
+
+    detect_linux_install_channel_from(
+        appimage_env.as_deref(),
+        current_exe.as_deref(),
+        has_debian_version,
+        has_rpm_release,
+    )
+}
+
+fn asset_has_extension(name: &str, ext_lower: &str) -> bool {
+    name.trim().to_ascii_lowercase().ends_with(ext_lower)
+}
+
+/// Selects the best GitHub release asset `(name, download_url, size_bytes)` for `channel`.
+///
+/// Picks `.AppImage` for `AppImage`, `.deb` for `Deb`, and `.rpm` for `Rpm`, falling back
+/// to `.AppImage` and then `.deb` when an exact channel asset is unavailable.
+pub fn select_release_asset_for_channel(
+    assets: &[(String, String, u64)],
+    channel: LinuxInstallChannel,
+) -> Option<(String, String, u64)> {
+    let preferred_exts: &[&str] = match channel {
+        LinuxInstallChannel::AppImage => &[".appimage", ".deb"],
+        LinuxInstallChannel::Deb => &[".deb", ".appimage"],
+        LinuxInstallChannel::Rpm => &[".rpm", ".appimage", ".deb"],
+        LinuxInstallChannel::ArchOrSource => &[".appimage", ".deb"],
+    };
+
+    for ext in preferred_exts {
+        if let Some(found) = assets
+            .iter()
+            .find(|(name, url, _)| !url.trim().is_empty() && asset_has_extension(name, ext))
+        {
+            return Some(found.clone());
+        }
+    }
+
+    None
+}
+
+fn shell_quote(arg: &str) -> String {
+    if !arg.is_empty()
+        && arg.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-' | b'+' | b'~')
+        })
+    {
+        return arg.to_string();
+    }
+    let escaped = arg.replace('\'', "'\\''");
+    format!("'{escaped}'")
+}
+
+fn format_local_target_path(
+    asset_name: Option<&str>,
+    downloaded_path: Option<&str>,
+    default_filename: &str,
+) -> String {
+    if let Some(path) = downloaded_path.map(str::trim).filter(|s| !s.is_empty()) {
+        if path.starts_with('/') || path.starts_with("./") || path.starts_with("../") {
+            return shell_quote(path);
+        }
+        return shell_quote(&format!("./{path}"));
+    }
+
+    let name = asset_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default_filename);
+    if name.starts_with('/') || name.starts_with("./") || name.starts_with("../") {
+        shell_quote(name)
+    } else {
+        shell_quote(&format!("./{name}"))
+    }
+}
+
+/// Builds a ready-to-run Linux shell command for installing or launching the release asset.
+pub fn build_linux_update_command(
+    channel: LinuxInstallChannel,
+    asset_name: Option<&str>,
+    downloaded_path: Option<&str>,
+) -> String {
+    match channel {
+        LinuxInstallChannel::AppImage => {
+            let target =
+                format_local_target_path(asset_name, downloaded_path, "voice-harness.AppImage");
+            format!("chmod +x {target} && {target}")
+        }
+        LinuxInstallChannel::Deb => {
+            let target = format_local_target_path(asset_name, downloaded_path, "voice-harness.deb");
+            format!("sudo apt install -y {target}")
+        }
+        LinuxInstallChannel::Rpm => {
+            let target = format_local_target_path(asset_name, downloaded_path, "voice-harness.rpm");
+            format!("sudo dnf install -y {target}")
+        }
+        LinuxInstallChannel::ArchOrSource => {
+            let candidate = downloaded_path
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| asset_name.map(str::trim).filter(|s| !s.is_empty()));
+            if let Some(name) = candidate {
+                if asset_has_extension(name, ".appimage") {
+                    let target = format_local_target_path(
+                        asset_name,
+                        downloaded_path,
+                        "voice-harness.AppImage",
+                    );
+                    return format!("chmod +x {target} && {target}");
+                }
+            }
+            "git pull --ff-only && cargo build --release".to_string()
+        }
+    }
+}
+
+/// Parses a GitHub Releases API JSON payload (`/repos/{owner}/{repo}/releases/latest`)
+/// into a normalized [`AppUpdateInfo`] structure.
+pub fn parse_github_release_json(
+    body: &serde_json::Value,
+    current_version: &str,
+    channel: LinuxInstallChannel,
+    now: DateTime<Utc>,
+) -> VhResult<AppUpdateInfo> {
+    let tag_name = body
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            VhError::Provider("GitHub release payload is missing a valid 'tag_name' field".into())
+        })?;
+
+    let latest_version = normalize_version_display(tag_name);
+    let normalized_current = normalize_version_display(current_version);
+    let update_available = is_newer_version(&normalized_current, &latest_version);
+
+    let release_name = body
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| tag_name.to_string());
+
+    let release_url = body
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            format!("https://github.com/{DEFAULT_GITHUB_REPO}/releases/tag/{tag_name}")
+        });
+
+    let release_notes = body
+        .get("body")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+
+    let published_at = body
+        .get("published_at")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let assets: Vec<(String, String, u64)> = body
+        .get("assets")
+        .and_then(|v| v.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let name = item.get("name")?.as_str()?.trim();
+                    let url = item.get("browser_download_url")?.as_str()?.trim();
+                    if name.is_empty() || url.is_empty() {
+                        return None;
+                    }
+                    let size = item.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
+                    Some((name.to_string(), url.to_string(), size))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let selected = select_release_asset_for_channel(&assets, channel);
+    let (asset_name, asset_download_url, asset_size_bytes) = match selected {
+        Some((name, url, size)) => (Some(name), Some(url), Some(size)),
+        None => (None, None, None),
+    };
+
+    let linux_update_command = build_linux_update_command(channel, asset_name.as_deref(), None);
+
+    Ok(AppUpdateInfo {
+        current_version: normalized_current,
+        latest_version,
+        update_available,
+        release_name,
+        release_url,
+        release_notes,
+        published_at,
+        install_channel: channel,
+        asset_name,
+        asset_download_url,
+        asset_size_bytes,
+        linux_update_command,
+        checked_at: now.to_rfc3339(),
+    })
+}
+
+fn sanitize_asset_filename(asset_name: Option<&str>, download_url: &str) -> VhResult<String> {
+    let raw = asset_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            download_url
+                .split('?')
+                .next()
+                .and_then(|u| u.rsplit('/').next())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .ok_or_else(|| VhError::Validation("Update asset is missing a valid filename".into()))?;
+
+    if raw.contains('/') || raw.contains('\\') || raw == "." || raw == ".." {
+        return Err(VhError::Validation(format!(
+            "Unsafe update asset filename '{raw}'"
+        )));
+    }
+
+    let file_name = Path::new(raw)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty() && *s != "." && *s != "..")
+        .ok_or_else(|| VhError::Validation(format!("Unsafe update asset filename '{raw}'")))?;
+
+    Ok(file_name.to_string())
+}
+
+#[cfg(unix)]
+async fn set_executable_permissions(path: &Path) -> VhResult<()> {
+    use std::os::unix::fs::PermissionsExt;
+    tokio::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).await?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+async fn set_executable_permissions(_path: &Path) -> VhResult<()> {
+    Ok(())
+}
+
+async fn try_apply_appimage_in_place(downloaded_path: &Path, target_appimage: &Path) -> bool {
+    let Ok(meta) = tokio::fs::metadata(target_appimage).await else {
+        return false;
+    };
+    if !meta.is_file() || meta.permissions().readonly() {
+        return false;
+    }
+    let Some(parent) = target_appimage.parent() else {
+        return false;
+    };
+    let Some(file_name) = target_appimage.file_name().and_then(|s| s.to_str()) else {
+        return false;
+    };
+
+    let staged_path = parent.join(format!(".{file_name}.vh-update.part"));
+    if tokio::fs::copy(downloaded_path, &staged_path)
+        .await
+        .is_err()
+    {
+        let _ = tokio::fs::remove_file(&staged_path).await;
+        return false;
+    }
+
+    if set_executable_permissions(&staged_path).await.is_err() {
+        let _ = tokio::fs::remove_file(&staged_path).await;
+        return false;
+    }
+
+    if tokio::fs::rename(&staged_path, target_appimage)
+        .await
+        .is_err()
+    {
+        let _ = tokio::fs::remove_file(&staged_path).await;
+        return false;
+    }
+
+    true
+}
+
+async fn finalize_downloaded_bundle(
+    info: &AppUpdateInfo,
+    final_path: &Path,
+    safe_name: &str,
+    bytes_downloaded: u64,
+    appimage_target: Option<&Path>,
+) -> DownloadedUpdateBundle {
+    let final_path_str = final_path.to_string_lossy().into_owned();
+
+    if info.install_channel == LinuxInstallChannel::AppImage
+        && asset_has_extension(safe_name, ".appimage")
+    {
+        if let Some(target_appimage) = appimage_target {
+            if try_apply_appimage_in_place(final_path, target_appimage).await {
+                let target_str = target_appimage.to_string_lossy().into_owned();
+                return DownloadedUpdateBundle {
+                    version: info.latest_version.clone(),
+                    file_path: target_str.clone(),
+                    bytes_downloaded,
+                    install_channel: info.install_channel,
+                    next_step_message: format!(
+                        "Updated AppImage in place at {target_str}. Restart Voice Harness to launch v{}.",
+                        info.latest_version
+                    ),
+                    applied_in_place: true,
+                };
+            }
+
+            let target_str = target_appimage.to_string_lossy();
+            let swap_cmd = format!(
+                "mv {} {} && {}",
+                shell_quote(&final_path_str),
+                shell_quote(&target_str),
+                shell_quote(&target_str)
+            );
+            return DownloadedUpdateBundle {
+                version: info.latest_version.clone(),
+                file_path: final_path_str,
+                bytes_downloaded,
+                install_channel: info.install_channel,
+                next_step_message: format!(
+                    "Downloaded v{} to {}. Could not overwrite {} in place; swap manually with: {swap_cmd}",
+                    info.latest_version,
+                    final_path.display(),
+                    target_appimage.display()
+                ),
+                applied_in_place: false,
+            };
+        }
+    }
+
+    let install_cmd =
+        build_linux_update_command(info.install_channel, Some(safe_name), Some(&final_path_str));
+    let next_step_message = format!(
+        "Downloaded v{} to {}. Install or launch with: {install_cmd}",
+        info.latest_version, final_path_str
+    );
+
+    DownloadedUpdateBundle {
+        version: info.latest_version.clone(),
+        file_path: final_path_str,
+        bytes_downloaded,
+        install_channel: info.install_channel,
+        next_step_message,
+        applied_in_place: false,
+    }
+}
+
+impl VhService {
+    /// Checks GitHub Releases (`{base}/repos/diononline-un/voice-harness/releases/latest`)
+    /// for a newer Voice Harness version.
+    ///
+    /// When the repository has no published releases yet (HTTP 404), returns a clean
+    /// [`AppUpdateInfo`] with `update_available: false` instead of an error.
+    pub async fn check_for_app_update(
+        &self,
+        api_base_override: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> VhResult<AppUpdateInfo> {
+        let base = api_base_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(DEFAULT_GITHUB_API_BASE)
+            .trim_end_matches('/');
+        let url = format!("{base}/repos/{DEFAULT_GITHUB_REPO}/releases/latest");
+        let channel = detect_linux_install_channel();
+
+        let client = build_loopback_aware_http_client(&url)?;
+        let resp = client
+            .get(&url)
+            .header("User-Agent", UPDATER_USER_AGENT)
+            .header("Accept", "application/vnd.github+json")
+            .send()
+            .await
+            .map_err(|e| {
+                VhError::Provider(format!("Update check request failed for '{url}': {e}"))
+            })?;
+
+        let status = resp.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(AppUpdateInfo {
+                current_version: CURRENT_APP_VERSION.to_string(),
+                latest_version: CURRENT_APP_VERSION.to_string(),
+                update_available: false,
+                release_name: format!("v{CURRENT_APP_VERSION}"),
+                release_url: format!("https://github.com/{DEFAULT_GITHUB_REPO}/releases"),
+                release_notes: "No GitHub releases published yet.".to_string(),
+                published_at: None,
+                install_channel: channel,
+                asset_name: None,
+                asset_download_url: None,
+                asset_size_bytes: None,
+                linux_update_command: build_linux_update_command(channel, None, None),
+                checked_at: now.to_rfc3339(),
+            });
+        }
+
+        if !status.is_success() {
+            return Err(VhError::Provider(format!(
+                "GitHub update check returned HTTP {status} for '{url}'"
+            )));
+        }
+
+        let payload: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| VhError::Provider(format!("Failed to decode GitHub release JSON: {e}")))?;
+
+        parse_github_release_json(&payload, CURRENT_APP_VERSION, channel, now)
+    }
+
+    /// Downloads the release asset described by `info` atomically (`.part` -> rename) into
+    /// `<config_dir>/updates/<asset_name>`, sets `0755` permissions on Unix for `.AppImage`
+    /// assets, and optionally updates a writable `APPIMAGE` target in place.
+    pub async fn download_app_update_asset(
+        &self,
+        info: &AppUpdateInfo,
+    ) -> VhResult<DownloadedUpdateBundle> {
+        let download_url = info
+            .asset_download_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                VhError::Validation(
+                    "No downloadable release asset URL is available for this update".into(),
+                )
+            })?;
+
+        let safe_name = sanitize_asset_filename(info.asset_name.as_deref(), download_url)?;
+        let updates_dir = self.config_dir().join("updates");
+        tokio::fs::create_dir_all(&updates_dir).await?;
+
+        let final_path = updates_dir.join(&safe_name);
+        let part_path = updates_dir.join(format!("{safe_name}.part"));
+
+        let client = build_loopback_aware_http_client(download_url)?;
+        let mut resp = client
+            .get(download_url)
+            .header("User-Agent", UPDATER_USER_AGENT)
+            .header("Accept", "application/octet-stream")
+            .send()
+            .await
+            .map_err(|e| {
+                VhError::Provider(format!(
+                    "Update bundle download request failed for '{download_url}': {e}"
+                ))
+            })?;
+
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(VhError::Provider(format!(
+                "Update bundle download returned HTTP {status} for '{download_url}'"
+            )));
+        }
+
+        let mut file = tokio::fs::File::create(&part_path).await?;
+        let mut bytes_downloaded: u64 = 0;
+
+        loop {
+            match resp.chunk().await {
+                Ok(Some(chunk)) => {
+                    if let Err(err) = file.write_all(&chunk).await {
+                        drop(file);
+                        let _ = tokio::fs::remove_file(&part_path).await;
+                        return Err(err.into());
+                    }
+                    bytes_downloaded = bytes_downloaded.saturating_add(chunk.len() as u64);
+                }
+                Ok(None) => break,
+                Err(err) => {
+                    drop(file);
+                    let _ = tokio::fs::remove_file(&part_path).await;
+                    return Err(VhError::Provider(format!(
+                        "Update bundle download stream interrupted: {err}"
+                    )));
+                }
+            }
+        }
+
+        file.flush().await?;
+        drop(file);
+
+        if bytes_downloaded == 0 {
+            let _ = tokio::fs::remove_file(&part_path).await;
+            return Err(VhError::Provider(
+                "Downloaded update bundle was empty (0 bytes)".into(),
+            ));
+        }
+
+        tokio::fs::rename(&part_path, &final_path).await?;
+
+        if asset_has_extension(&safe_name, ".appimage") {
+            set_executable_permissions(&final_path).await?;
+        }
+
+        let appimage_target = std::env::var("APPIMAGE")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+
+        Ok(finalize_downloaded_bundle(
+            info,
+            &final_path,
+            &safe_name,
+            bytes_downloaded,
+            appimage_target.as_deref(),
+        )
+        .await)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+    use tempfile::TempDir;
+    use tokio::io::AsyncReadExt;
+    use tokio::net::TcpListener;
+
+    async fn spawn_one_shot_http_server(
+        status_line: &'static str,
+        content_type: &'static str,
+        body: Vec<u8>,
+    ) -> (String, tokio::task::JoinHandle<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://{addr}");
+
+        let handle = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut req_bytes = Vec::with_capacity(1024);
+            let mut chunk = [0_u8; 1024];
+            loop {
+                let n = socket.read(&mut chunk).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                req_bytes.extend_from_slice(&chunk[..n]);
+                if req_bytes.windows(4).any(|w| w == b"\r\n\r\n") || req_bytes.len() >= 16_384 {
+                    break;
+                }
+            }
+            let req_text = String::from_utf8_lossy(&req_bytes).into_owned();
+
+            let header = format!(
+                "HTTP/1.1 {status_line}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            socket.write_all(header.as_bytes()).await.unwrap();
+            socket.write_all(&body).await.unwrap();
+            let _ = socket.shutdown().await;
+            req_text
+        });
+
+        (base_url, handle)
+    }
+
+    #[test]
+    fn semver_parsing_and_comparison_handles_prefixes_and_prereleases() {
+        assert_eq!(parse_semver_tuple("v1.6.0"), Some((1, 6, 0)));
+        assert_eq!(parse_semver_tuple("V1.6.0"), Some((1, 6, 0)));
+        assert_eq!(parse_semver_tuple("1.5.9"), Some((1, 5, 9)));
+        assert_eq!(parse_semver_tuple("1.6.0-rc1"), Some((1, 6, 0)));
+        assert_eq!(
+            parse_semver_tuple("v2.3.4-beta.2+build.99"),
+            Some((2, 3, 4))
+        );
+        assert_eq!(parse_semver_tuple(""), None);
+        assert_eq!(parse_semver_tuple("1.6"), None);
+        assert_eq!(parse_semver_tuple("1.6.0.1"), None);
+        assert_eq!(parse_semver_tuple("not-a-version"), None);
+
+        assert!(is_newer_version("1.5.9", "v1.6.0"));
+        assert!(!is_newer_version("1.6.0", "1.6.0"));
+        assert!(!is_newer_version("1.6.0", "v1.6.0"));
+        assert!(!is_newer_version("1.6.0", "1.5.9"));
+        assert!(!is_newer_version("1.6.0", "1.6.0-rc1"));
+        assert!(is_newer_version("1.6.0-rc1", "1.6.0"));
+        assert!(is_newer_version("1.5.9", "1.6.0-rc1"));
+        assert!(!is_newer_version("1.6.0-rc1", "1.6.0-rc1"));
+        assert!(!is_newer_version("bad", "1.6.0"));
+    }
+
+    #[test]
+    fn detects_linux_install_channels_from_environment_and_paths() {
+        assert_eq!(
+            detect_linux_install_channel_from(
+                Some("/opt/VoiceHarness.AppImage"),
+                Some(Path::new("/usr/bin/voice-harness")),
+                true,
+                true
+            ),
+            LinuxInstallChannel::AppImage
+        );
+        assert_eq!(
+            detect_linux_install_channel_from(
+                None,
+                Some(Path::new("/usr/bin/voice-harness")),
+                true,
+                false
+            ),
+            LinuxInstallChannel::Deb
+        );
+        assert_eq!(
+            detect_linux_install_channel_from(
+                None,
+                Some(Path::new("/usr/bin/voice-harness")),
+                false,
+                true
+            ),
+            LinuxInstallChannel::Rpm
+        );
+        assert_eq!(
+            detect_linux_install_channel_from(
+                None,
+                Some(Path::new("/home/user/target/release/voice-harness")),
+                true,
+                true
+            ),
+            LinuxInstallChannel::ArchOrSource
+        );
+        assert_eq!(
+            detect_linux_install_channel_from(
+                None,
+                Some(Path::new("/usr/bin/voice-harness")),
+                false,
+                false
+            ),
+            LinuxInstallChannel::ArchOrSource
+        );
+    }
+
+    #[test]
+    fn selects_expected_release_asset_for_each_channel_with_fallbacks() {
+        let full_assets = vec![
+            (
+                "voice-harness_1.7.0_amd64.AppImage.sig".to_string(),
+                "https://example.test/appimage.sig".to_string(),
+                256,
+            ),
+            (
+                "voice-harness_1.7.0_amd64.AppImage".to_string(),
+                "https://example.test/voice-harness.AppImage".to_string(),
+                42_000_000,
+            ),
+            (
+                "voice-harness_1.7.0_amd64.deb".to_string(),
+                "https://example.test/voice-harness.deb".to_string(),
+                18_000_000,
+            ),
+            (
+                "voice-harness-1.7.0-1.x86_64.rpm".to_string(),
+                "https://example.test/voice-harness.rpm".to_string(),
+                19_000_000,
+            ),
+        ];
+
+        assert_eq!(
+            select_release_asset_for_channel(&full_assets, LinuxInstallChannel::AppImage)
+                .map(|a| a.0),
+            Some("voice-harness_1.7.0_amd64.AppImage".to_string())
+        );
+        assert_eq!(
+            select_release_asset_for_channel(&full_assets, LinuxInstallChannel::Deb).map(|a| a.0),
+            Some("voice-harness_1.7.0_amd64.deb".to_string())
+        );
+        assert_eq!(
+            select_release_asset_for_channel(&full_assets, LinuxInstallChannel::Rpm).map(|a| a.0),
+            Some("voice-harness-1.7.0-1.x86_64.rpm".to_string())
+        );
+        assert_eq!(
+            select_release_asset_for_channel(&full_assets, LinuxInstallChannel::ArchOrSource)
+                .map(|a| a.0),
+            Some("voice-harness_1.7.0_amd64.AppImage".to_string())
+        );
+
+        let deb_only = vec![(
+            "voice-harness_1.7.0_amd64.deb".to_string(),
+            "https://example.test/voice-harness.deb".to_string(),
+            18_000_000,
+        )];
+        assert_eq!(
+            select_release_asset_for_channel(&deb_only, LinuxInstallChannel::Rpm).map(|a| a.0),
+            Some("voice-harness_1.7.0_amd64.deb".to_string())
+        );
+        assert_eq!(
+            select_release_asset_for_channel(&deb_only, LinuxInstallChannel::AppImage).map(|a| a.0),
+            Some("voice-harness_1.7.0_amd64.deb".to_string())
+        );
+        assert_eq!(
+            select_release_asset_for_channel(&[], LinuxInstallChannel::Deb),
+            None
+        );
+    }
+
+    #[test]
+    fn builds_channel_specific_linux_update_commands() {
+        assert_eq!(
+            build_linux_update_command(
+                LinuxInstallChannel::AppImage,
+                Some("voice-harness_1.7.0_amd64.AppImage"),
+                None
+            ),
+            "chmod +x ./voice-harness_1.7.0_amd64.AppImage && ./voice-harness_1.7.0_amd64.AppImage"
+        );
+        assert_eq!(
+            build_linux_update_command(
+                LinuxInstallChannel::Deb,
+                Some("voice-harness_1.7.0_amd64.deb"),
+                Some("/tmp/my updates/voice-harness_1.7.0_amd64.deb")
+            ),
+            "sudo apt install -y '/tmp/my updates/voice-harness_1.7.0_amd64.deb'"
+        );
+        assert_eq!(
+            build_linux_update_command(
+                LinuxInstallChannel::Rpm,
+                Some("voice-harness-1.7.0-1.x86_64.rpm"),
+                None
+            ),
+            "sudo dnf install -y ./voice-harness-1.7.0-1.x86_64.rpm"
+        );
+        assert_eq!(
+            build_linux_update_command(LinuxInstallChannel::ArchOrSource, None, None),
+            "git pull --ff-only && cargo build --release"
+        );
+    }
+
+    #[test]
+    fn parses_github_release_json_and_roundtrips_serde() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 26, 23, 0, 0).unwrap();
+        let payload = serde_json::json!({
+            "tag_name": "v1.7.0",
+            "name": "Voice Harness v1.7.0",
+            "html_url": "https://github.com/diononline-un/voice-harness/releases/tag/v1.7.0",
+            "body": "Added Linux updater and archive export improvements.",
+            "published_at": "2026-12-26T22:30:00Z",
+            "assets": [
+                {
+                    "name": "voice-harness_1.7.0_amd64.AppImage",
+                    "browser_download_url": "https://github.com/diononline-un/voice-harness/releases/download/v1.7.0/voice-harness_1.7.0_amd64.AppImage",
+                    "size": 52428800
+                },
+                {
+                    "name": "voice-harness_1.7.0_amd64.deb",
+                    "browser_download_url": "https://github.com/diononline-un/voice-harness/releases/download/v1.7.0/voice-harness_1.7.0_amd64.deb",
+                    "size": 21000000
+                }
+            ]
+        });
+
+        let info = parse_github_release_json(&payload, "1.6.0", LinuxInstallChannel::Deb, now)
+            .expect("valid release payload");
+
+        assert_eq!(info.current_version, "1.6.0");
+        assert_eq!(info.latest_version, "1.7.0");
+        assert!(info.update_available);
+        assert_eq!(info.release_name, "Voice Harness v1.7.0");
+        assert_eq!(info.install_channel, LinuxInstallChannel::Deb);
+        assert_eq!(
+            info.asset_name.as_deref(),
+            Some("voice-harness_1.7.0_amd64.deb")
+        );
+        assert_eq!(info.asset_size_bytes, Some(21_000_000));
+        assert_eq!(
+            info.linux_update_command,
+            "sudo apt install -y ./voice-harness_1.7.0_amd64.deb"
+        );
+        assert_eq!(info.checked_at, now.to_rfc3339());
+
+        let serialized = serde_json::to_string(&info).unwrap();
+        assert!(serialized.contains("\"updateAvailable\":true"));
+        assert!(serialized.contains("\"installChannel\":\"deb\""));
+        let deserialized: AppUpdateInfo = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(deserialized, info);
+    }
+
+    #[tokio::test]
+    async fn check_for_app_update_handles_newer_release_over_loopback() {
+        let dir = TempDir::new().unwrap();
+        let svc = VhService::open(dir.path().join("vh.sqlite"), dir.path().join("cfg")).unwrap();
+        let now = Utc.with_ymd_and_hms(2026, 12, 26, 23, 15, 0).unwrap();
+
+        let body = serde_json::json!({
+            "tag_name": "v9.9.9",
+            "name": "Voice Harness v9.9.9",
+            "html_url": "https://github.com/diononline-un/voice-harness/releases/tag/v9.9.9",
+            "body": "Major milestone build.",
+            "published_at": "2026-12-26T23:00:00Z",
+            "assets": [
+                {
+                    "name": "voice-harness_9.9.9_amd64.AppImage",
+                    "browser_download_url": "https://example.test/voice-harness_9.9.9_amd64.AppImage",
+                    "size": 1024
+                }
+            ]
+        })
+        .to_string()
+        .into_bytes();
+
+        let (base_url, server_handle) =
+            spawn_one_shot_http_server("200 OK", "application/json", body).await;
+
+        let info = svc
+            .check_for_app_update(Some(&base_url), now)
+            .await
+            .expect("update check should succeed");
+
+        let req_text = server_handle.await.unwrap();
+        let req_lower = req_text.to_ascii_lowercase();
+        assert!(req_text.starts_with(&format!(
+            "GET /repos/{DEFAULT_GITHUB_REPO}/releases/latest HTTP/"
+        )));
+        assert!(req_lower.contains("user-agent: voice-harness-updater"));
+        assert!(req_lower.contains("accept: application/vnd.github+json"));
+
+        assert_eq!(info.current_version, CURRENT_APP_VERSION);
+        assert_eq!(info.latest_version, "9.9.9");
+        assert!(info.update_available);
+        assert_eq!(
+            info.asset_name.as_deref(),
+            Some("voice-harness_9.9.9_amd64.AppImage")
+        );
+        assert_eq!(info.checked_at, now.to_rfc3339());
+    }
+
+    #[tokio::test]
+    async fn check_for_app_update_handles_404_no_releases_gracefully() {
+        let dir = TempDir::new().unwrap();
+        let svc = VhService::open(dir.path().join("vh.sqlite"), dir.path().join("cfg")).unwrap();
+        let now = Utc.with_ymd_and_hms(2026, 12, 26, 23, 20, 0).unwrap();
+
+        let body = serde_json::json!({ "message": "Not Found" })
+            .to_string()
+            .into_bytes();
+        let (base_url, server_handle) =
+            spawn_one_shot_http_server("404 Not Found", "application/json", body).await;
+
+        let info = svc
+            .check_for_app_update(Some(&base_url), now)
+            .await
+            .expect("404 should return clean no-release info");
+
+        let _ = server_handle.await.unwrap();
+        assert_eq!(info.current_version, CURRENT_APP_VERSION);
+        assert_eq!(info.latest_version, CURRENT_APP_VERSION);
+        assert!(!info.update_available);
+        assert_eq!(info.release_notes, "No GitHub releases published yet.");
+        assert!(info.asset_download_url.is_none());
+        assert_eq!(info.checked_at, now.to_rfc3339());
+    }
+
+    #[tokio::test]
+    async fn download_app_update_asset_downloads_atomically_and_sets_permissions() {
+        let dir = TempDir::new().unwrap();
+        let cfg_dir = dir.path().join("cfg");
+        let svc = VhService::open(dir.path().join("vh.sqlite"), &cfg_dir).unwrap();
+
+        let payload = b"#!/bin/sh\necho voice-harness-appimage-v9.9.9\n".to_vec();
+        let (base_url, server_handle) =
+            spawn_one_shot_http_server("200 OK", "application/octet-stream", payload.clone()).await;
+
+        let asset_name = "voice-harness_9.9.9_amd64.AppImage".to_string();
+        let info = AppUpdateInfo {
+            current_version: CURRENT_APP_VERSION.to_string(),
+            latest_version: "9.9.9".to_string(),
+            update_available: true,
+            release_name: "Voice Harness v9.9.9".to_string(),
+            release_url: format!("https://github.com/{DEFAULT_GITHUB_REPO}/releases/tag/v9.9.9"),
+            release_notes: "Test build".to_string(),
+            published_at: None,
+            install_channel: LinuxInstallChannel::AppImage,
+            asset_name: Some(asset_name.clone()),
+            asset_download_url: Some(format!("{base_url}/{asset_name}")),
+            asset_size_bytes: Some(payload.len() as u64),
+            linux_update_command: build_linux_update_command(
+                LinuxInstallChannel::AppImage,
+                Some(&asset_name),
+                None,
+            ),
+            checked_at: Utc::now().to_rfc3339(),
+        };
+
+        let bundle = svc
+            .download_app_update_asset(&info)
+            .await
+            .expect("bundle download should succeed");
+
+        let _ = server_handle.await.unwrap();
+        let expected_path = cfg_dir.join("updates").join(&asset_name);
+        let part_path = cfg_dir.join("updates").join(format!("{asset_name}.part"));
+
+        assert!(expected_path.is_file());
+        assert!(!part_path.exists());
+        assert_eq!(std::fs::read(&expected_path).unwrap(), payload);
+        assert_eq!(bundle.version, "9.9.9");
+        assert_eq!(bundle.bytes_downloaded, payload.len() as u64);
+        assert_eq!(bundle.file_path, expected_path.to_string_lossy());
+        assert!(!bundle.applied_in_place);
+        assert!(bundle.next_step_message.contains(&bundle.file_path));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&expected_path)
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o755);
+        }
+
+        // Verify in-place AppImage swap helper against a writable temp target.
+        let installed_appimage = dir.path().join("VoiceHarness.AppImage");
+        std::fs::write(&installed_appimage, b"old-binary").unwrap();
+        let swapped = finalize_downloaded_bundle(
+            &info,
+            &expected_path,
+            &asset_name,
+            payload.len() as u64,
+            Some(&installed_appimage),
+        )
+        .await;
+        assert!(swapped.applied_in_place);
+        assert_eq!(swapped.file_path, installed_appimage.to_string_lossy());
+        assert_eq!(std::fs::read(&installed_appimage).unwrap(), payload);
+    }
+}

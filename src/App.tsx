@@ -4,6 +4,7 @@ import { DailyScrubView } from "./components/DailyScrubView";
 import { ExportModal } from "./components/ExportModal";
 import { HubDetailPanel } from "./components/HubDetailPanel";
 import {
+  IconBarChart,
   IconBell,
   IconBrief,
   IconCalendar,
@@ -25,14 +26,18 @@ import { ImportMediaModal } from "./components/ImportMediaModal";
 import { MinimalCalendarView } from "./components/MinimalCalendarView";
 import { MinimalSidebar } from "./components/MinimalSidebar";
 import { PlayerWaveform } from "./components/PlayerWaveform";
+import { ReviewView } from "./components/ReviewView";
+import { RitualModal } from "./components/RitualModal";
 import { SearchModal } from "./components/SearchModal";
 import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
 import { SpeakerBar } from "./components/SpeakerBar";
 import { TranscriptSurface } from "./components/TranscriptSurface";
+import { VoiceyOverlay } from "./components/VoiceyOverlay";
 import { playRecordStartChime, playRecordStopChime } from "./lib/chime";
 import { formatBytesLabel, formatDurationMs, vhIpc, type VhIpcClient } from "./lib/ipc";
 import { attachMagneticHover } from "./lib/magnetic";
 import type {
+  AppUpdateInfo,
   AppearanceState,
   Area,
   AreaRetentionPolicy,
@@ -44,9 +49,12 @@ import type {
   CaptureSummary,
   CaptureWorkbenchPrefs,
   ClientRecapDraft,
+  CloudSttProvider,
+  GitHubContextSnapshot,
   GroupedArchiveView,
   IngestMediaRequest,
   ListenerConfig,
+  LiveContextCard,
   LlmSettingsSnapshot,
   LocalLlmStatusSnapshot,
   McpConnectorStatus,
@@ -55,11 +63,16 @@ import type {
   PrivateNoteRecord,
   PseudonymizeResult,
   RecordingSessionStatus,
+  RitualEntryRecord,
+  RitualKind,
   SearchHit,
+  SetupProfileMode,
   TranscriptionEngineSnapshot,
   UpcomingCalendarEvent,
   UpcomingCalendarSnapshot,
   UpdateAppearanceInput,
+  VoiceyCompanionPrefs,
+  WeeklyReviewSnapshot,
   WorkspaceHubSnapshot,
   WorkspaceSummary,
   WorkspaceTrackingSnapshot,
@@ -70,7 +83,7 @@ export interface AppProps {
   initialView?: AppMode;
 }
 
-export type AppMode = "home" | "scrub" | "notes" | "calendar" | "split";
+export type AppMode = "home" | "scrub" | "review" | "notes" | "calendar" | "split";
 
 const DEFAULT_APPEARANCE: AppearanceState = {
   theme: "smoke-glass",
@@ -196,6 +209,21 @@ export function App({
   const [listenerConfig, setListenerConfig] = useState<ListenerConfig | null>(null);
   const [localLlmStatus, setLocalLlmStatus] =
     useState<LocalLlmStatusSnapshot | null>(null);
+
+  // v1.6: Review Mode, Rituals, GitHub Context, Voicey Companion & Updater
+  const [weeklyReview, setWeeklyReview] = useState<WeeklyReviewSnapshot | null>(
+    null
+  );
+  const [reviewPeriodDays, setReviewPeriodDays] = useState<number>(7);
+  const [ritualModalKind, setRitualModalKind] = useState<RitualKind | null>(null);
+  const [ritualEntries, setRitualEntries] = useState<RitualEntryRecord[]>([]);
+  const [githubContext, setGithubContext] =
+    useState<GitHubContextSnapshot | null>(null);
+  const [voiceyPrefs, setVoiceyPrefs] = useState<VoiceyCompanionPrefs | null>(
+    null
+  );
+  const [liveContextCards, setLiveContextCards] = useState<LiveContextCard[]>([]);
+  const [appUpdateInfo, setAppUpdateInfo] = useState<AppUpdateInfo | null>(null);
 
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [selectedPersonId, setSelectedPersonId] = useState<string | null>(null);
@@ -388,6 +416,15 @@ export function App({
     [client]
   );
 
+  const refreshWeeklyReview = useCallback(
+    async (wsId: string, days: number = reviewPeriodDays) => {
+      const snap = await client.getWeeklyReview(wsId, days).catch(() => null);
+      if (snap) setWeeklyReview(snap);
+      return snap;
+    },
+    [client, reviewPeriodDays]
+  );
+
   const refreshAuxiliary = useCallback(
     async (wsId: string, capId?: string | null) => {
       const [
@@ -403,6 +440,10 @@ export function App({
         hubSnap,
         lstCfg,
         localLlm,
+        ghSnap,
+        vPrefs,
+        revSnap,
+        ritList,
       ] = await Promise.all([
         client.getTranscriptionEngineSnapshot(wsId, capId).catch(() => null),
         client.listCalendarView(wsId, 7, false).catch(() => null),
@@ -416,6 +457,10 @@ export function App({
         client.getWorkspaceHub(wsId).catch(() => null),
         client.getListenerConfig().catch(() => null),
         client.getLocalLlmStatus().catch(() => null),
+        client.getGithubContextSnapshot(wsId).catch(() => null),
+        client.getVoiceyPrefs().catch(() => null),
+        client.getWeeklyReview(wsId, reviewPeriodDays).catch(() => null),
+        client.listRitualEntries(wsId, 15).catch(() => []),
       ]);
       if (tr) setTranscription(tr);
       if (cal) setCalendar(cal);
@@ -426,12 +471,78 @@ export function App({
       if (hubSnap) setHub(hubSnap);
       if (lstCfg) setListenerConfig(lstCfg);
       if (localLlm) setLocalLlmStatus(localLlm);
+      if (ghSnap) setGithubContext(ghSnap);
+      if (vPrefs) setVoiceyPrefs(vPrefs);
+      if (revSnap) setWeeklyReview(revSnap);
+      setRitualEntries(ritList);
       setCapturePrefs(prefs);
       setAudioInputDevices(devices);
       setRetentionPolicies(policies);
       return tr;
     },
-    [client]
+    [client, reviewPeriodDays]
+  );
+
+  // Sub-5ms local live context scan for Voicey Companion
+  useEffect(() => {
+    if (!activeWorkspaceId || !voiceyPrefs?.enabled) {
+      setLiveContextCards([]);
+      return;
+    }
+    if (!activeCapture) return;
+    let cancelled = false;
+    const text = [
+      activeCapture.title,
+      ...activeCapture.blocks.map((b) => b.text),
+    ].join(" ");
+    const attendees = activeCapture.speakers
+      .filter((s) => !s.isSelf)
+      .map((s) => s.name);
+    void client
+      .matchLiveContextForText(
+        activeWorkspaceId,
+        text,
+        attendees,
+        null,
+        activeCapture.id
+      )
+      .then((cards) => {
+        if (!cancelled) setLiveContextCards(cards);
+      })
+      .catch(() => {
+        // ignore live match errors
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeWorkspaceId, activeCapture, githubContext, voiceyPrefs?.enabled, client]);
+
+  const handlePushCommitmentToCalendar = useCallback(
+    async (commitmentId: string) => {
+      const res = await client.pushCommitmentToCalendar(commitmentId);
+      if (
+        res.icsContent &&
+        typeof URL !== "undefined" &&
+        typeof Blob !== "undefined"
+      ) {
+        try {
+          const blob = new Blob([res.icsContent], { type: "text/calendar" });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = `voice-harness-reminder-${commitmentId}.ics`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          URL.revokeObjectURL(url);
+        } catch {
+          // ignore download errors in headless test environments
+        }
+      }
+      showToast(res.message);
+      return res;
+    },
+    [client, showToast]
   );
 
   // Initial bootstrap + background model warmup
@@ -1137,6 +1248,25 @@ export function App({
             <IconNote size={16} />
             <span>Notes</span>
           </button>
+
+          {!isHome && (
+            <button
+              type="button"
+              className={`vh-hero-pill vh-magnetic ${
+                mode === "review" ? "is-active" : ""
+              }`}
+              onClick={() => {
+                setMode("review");
+                if (activeWorkspaceId) {
+                  void refreshWeeklyReview(activeWorkspaceId, reviewPeriodDays);
+                }
+              }}
+              title="Mon/Fri Personal Review & Private Coaching"
+            >
+              <IconBarChart size={15} />
+              <span>Review</span>
+            </button>
+          )}
         </nav>
 
         {!isHome && (
@@ -1381,12 +1511,40 @@ export function App({
                 }}
                 onMarkCommitmentDone={handleMarkCommitmentDone}
                 onDeferCommitment={handleDeferCommitment}
+                onPushCommitmentToCalendar={async (commitmentId) => {
+                  await handlePushCommitmentToCalendar(commitmentId);
+                }}
+                onOpenRitual={(kind) => setRitualModalKind(kind)}
                 onRefresh={async () => {
                   if (activeWorkspaceId) {
                     await refreshHub(activeWorkspaceId);
                     showToast("Daily Scrub refreshed.");
                   }
                 }}
+              />
+            )}
+
+            {mode === "review" && (
+              <ReviewView
+                review={weeklyReview}
+                periodDays={reviewPeriodDays}
+                loading={busyAction === "review"}
+                onChangePeriod={async (days) => {
+                  setReviewPeriodDays(days);
+                  if (activeWorkspaceId) {
+                    setBusyAction("review");
+                    try {
+                      await refreshWeeklyReview(activeWorkspaceId, days);
+                    } finally {
+                      setBusyAction(null);
+                    }
+                  }
+                }}
+                onOpenCapture={(captureId, jumpMs = 0) => {
+                  setMode("notes");
+                  void openCapture(captureId, jumpMs);
+                }}
+                onOpenRitual={(kind) => setRitualModalKind(kind)}
               />
             )}
 
@@ -2302,6 +2460,47 @@ export function App({
           const updated = await client.updateLocalLlmConfig(cfg);
           setLocalLlmStatus(updated);
         }}
+        onApplySetupProfile={async (profile: SetupProfileMode) => {
+          if (!activeWorkspaceId) return;
+          const updated = await client.applySetupProfile(
+            activeWorkspaceId,
+            profile
+          );
+          setLocalLlmStatus(updated);
+          await refreshAuxiliary(activeWorkspaceId, activeCapture?.id);
+        }}
+        onInstallLocalLlmRuntime={async () => {
+          const updated = await client.installLocalLlmRuntime();
+          setLocalLlmStatus(updated);
+        }}
+        onDownloadLocalLlmModel={async (modelId: string) => {
+          const updated = await client.downloadLocalLlmModel(modelId);
+          setLocalLlmStatus(updated);
+        }}
+        onSelectCloudSttProvider={async (provider: CloudSttProvider) => {
+          if (!activeWorkspaceId) return;
+          const cur = transcription?.workspaceDefault;
+          await client.setWorkspaceTranscriptionSelection(activeWorkspaceId, {
+            backendMode: "cloud_stt",
+            localModelId: cur?.localModelId ?? "parakeet-ultra-Q8_0",
+            computeTarget: cur?.computeTarget ?? "cpu_only",
+            cloudProvider: provider,
+            cloudModel:
+              provider === "deepgram"
+                ? "nova-3"
+                : provider === "openai_audio"
+                  ? "whisper-1"
+                  : "whisper-large-v3-turbo",
+            languageHint: cur?.languageHint ?? null,
+          });
+          await refreshAuxiliary(activeWorkspaceId, activeCapture?.id);
+        }}
+        onSetCloudSttKey={async (provider: CloudSttProvider, apiKey: string) => {
+          await client.setCloudSttApiKey(provider, apiKey);
+          if (activeWorkspaceId) {
+            await refreshAuxiliary(activeWorkspaceId, activeCapture?.id);
+          }
+        }}
         listenerConfig={listenerConfig}
         onUpdateListenerConfig={async (cfg) => {
           const updated = await client.updateListenerConfig(cfg);
@@ -2319,6 +2518,126 @@ export function App({
             activeCapture?.id
           );
           setTracking(next);
+        }}
+        githubContext={githubContext}
+        onSetGithubToken={async (token) => {
+          await client.setGithubContextToken(token);
+          if (activeWorkspaceId) {
+            const snap = await client.getGithubContextSnapshot(activeWorkspaceId);
+            setGithubContext(snap);
+          }
+        }}
+        onClearGithubToken={async () => {
+          await client.clearGithubContextToken();
+          if (activeWorkspaceId) {
+            const snap = await client.getGithubContextSnapshot(activeWorkspaceId);
+            setGithubContext(snap);
+          }
+        }}
+        onLinkGithubRepo={async (ownerRepo) => {
+          if (!activeWorkspaceId) return;
+          await client.linkGithubRepo(activeWorkspaceId, ownerRepo);
+          const snap = await client.getGithubContextSnapshot(activeWorkspaceId);
+          setGithubContext(snap);
+        }}
+        onUnlinkGithubRepo={async (repoId) => {
+          await client.unlinkGithubRepo(repoId);
+          if (activeWorkspaceId) {
+            const snap = await client.getGithubContextSnapshot(activeWorkspaceId);
+            setGithubContext(snap);
+          }
+        }}
+        onSyncGithubRepo={async (repoId) => {
+          if (!activeWorkspaceId) return 0;
+          const items = await client.syncGithubRepo(activeWorkspaceId, repoId);
+          const snap = await client.getGithubContextSnapshot(activeWorkspaceId);
+          setGithubContext(snap);
+          return items.length;
+        }}
+        voiceyPrefs={voiceyPrefs}
+        onUpdateVoiceyPrefs={async (prefs) => {
+          const updated = await client.updateVoiceyPrefs(prefs);
+          setVoiceyPrefs(updated);
+        }}
+        appUpdateInfo={appUpdateInfo}
+        onCheckForUpdates={async () => {
+          const info = await client.checkForAppUpdate();
+          setAppUpdateInfo(info);
+          return info;
+        }}
+        onDownloadUpdate={async (info) => client.downloadAppUpdateAsset(info)}
+      />
+
+      {/* Morning Braindump & Evening "Speak it down" Ritual Modal */}
+      <RitualModal
+        open={ritualModalKind !== null}
+        initialKind={ritualModalKind ?? "morning_braindump"}
+        recentEntries={ritualEntries}
+        onClose={() => setRitualModalKind(null)}
+        onStartVoiceDump={(kind) => {
+          setRitualModalKind(null);
+          void startRecordingNow(
+            "Capture-Single",
+            kind === "morning_braindump"
+              ? "Morning Braindump"
+              : "Evening Speak it down"
+          );
+        }}
+        onSubmitDump={async (kind, rawText) => {
+          if (!activeWorkspaceId) return [];
+          const res = await client.submitRitualDump(
+            activeWorkspaceId,
+            kind,
+            rawText
+          );
+          await refreshHub(activeWorkspaceId);
+          const entries = await client
+            .listRitualEntries(activeWorkspaceId, 15)
+            .catch(() => []);
+          setRitualEntries(entries);
+          showToast(
+            `Saved ${res.createdCommitments.length} commitment${
+              res.createdCommitments.length === 1 ? "" : "s"
+            } from ritual.`
+          );
+          return res.createdCommitments;
+        }}
+        onPushCommitmentToCalendar={handlePushCommitmentToCalendar}
+      />
+
+      {/* Floating Glass Audio-Bubble Companion ("Voicey") */}
+      <VoiceyOverlay
+        prefs={voiceyPrefs}
+        cards={liveContextCards}
+        isRecording={isRecording}
+        onOpenCapture={(captureId) => {
+          setMode("notes");
+          void openCapture(captureId);
+        }}
+        onDismissCard={(cardKey) =>
+          setLiveContextCards((prev) =>
+            prev.filter((c) => c.cardKey !== cardKey)
+          )
+        }
+        onSimulateScan={async () => {
+          if (!activeWorkspaceId) return;
+          const scanText = activeCapture
+            ? `${activeCapture.title} ${activeCapture.blocks
+                .map((b) => b.text)
+                .join(" ")} PR 555`
+            : "Heroflow Skills PR 555 PipeWire routing";
+          const cards = await client.matchLiveContextForText(
+            activeWorkspaceId,
+            scanText,
+            activeCapture
+              ? activeCapture.speakers
+                  .filter((s) => !s.isSelf)
+                  .map((s) => s.name)
+              : ["Bob", "Lea Weber"],
+            "dion",
+            activeCapture?.id ?? null
+          );
+          setLiveContextCards(cards);
         }}
       />
 

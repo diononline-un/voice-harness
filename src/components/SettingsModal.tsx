@@ -1,11 +1,15 @@
 import React, { useEffect, useRef, useState } from "react";
 import type {
   AccentKey,
+  AppUpdateInfo,
   AppearanceState,
   Area,
   AreaRetentionPolicy,
   AudioInputDevice,
   CaptureWorkbenchPrefs,
+  CloudSttProvider,
+  DownloadedUpdateBundle,
+  GitHubContextSnapshot,
   ListenerConfig,
   ListenerMode,
   LlmSettingsSnapshot,
@@ -16,10 +20,12 @@ import type {
   NotionConnectorConfig,
   NotionParentKind,
   RetentionSweepReport,
+  SetupProfileMode,
   ThemeKey,
   TranscriptionEngineSnapshot,
   UpcomingCalendarSnapshot,
   UpdateAppearanceInput,
+  VoiceyCompanionPrefs,
   WorkspaceSummary,
   WorkspaceTrackingSnapshot,
 } from "../types";
@@ -62,6 +68,11 @@ export interface SettingsModalProps {
   onWarmupModel: () => Promise<void>;
   localLlmStatus?: LocalLlmStatusSnapshot | null;
   onUpdateLocalLlmConfig?: (config: LocalLlmConfig) => Promise<void>;
+  onApplySetupProfile?: (profile: SetupProfileMode) => Promise<void>;
+  onInstallLocalLlmRuntime?: () => Promise<void>;
+  onDownloadLocalLlmModel?: (modelId: string) => Promise<void>;
+  onSelectCloudSttProvider?: (provider: CloudSttProvider) => Promise<void>;
+  onSetCloudSttKey?: (provider: CloudSttProvider, apiKey: string) => Promise<void>;
   listenerConfig?: ListenerConfig | null;
   onUpdateListenerConfig?: (config: ListenerConfig) => Promise<void>;
   calendar: UpcomingCalendarSnapshot | null;
@@ -89,7 +100,27 @@ export interface SettingsModalProps {
   onClearLlmKey: (providerId: string) => Promise<void>;
   tracking: WorkspaceTrackingSnapshot | null;
   onToggleTracking: (enabled: boolean, autoAnalyze: boolean) => Promise<void>;
+  githubContext?: GitHubContextSnapshot | null;
+  onSetGithubToken?: (token: string) => Promise<void>;
+  onClearGithubToken?: () => Promise<void>;
+  onLinkGithubRepo?: (ownerRepo: string) => Promise<void>;
+  onUnlinkGithubRepo?: (repoId: string) => Promise<void>;
+  onSyncGithubRepo?: (repoId: string) => Promise<number>;
+  voiceyPrefs?: VoiceyCompanionPrefs | null;
+  onUpdateVoiceyPrefs?: (prefs: VoiceyCompanionPrefs) => Promise<void>;
+  appUpdateInfo?: AppUpdateInfo | null;
+  onCheckForUpdates?: () => Promise<AppUpdateInfo>;
+  onDownloadUpdate?: (info: AppUpdateInfo) => Promise<DownloadedUpdateBundle>;
 }
+
+const CLOUD_STT_OPTIONS: ReadonlyArray<{
+  value: CloudSttProvider;
+  label: string;
+}> = [
+  { value: "groq_whisper", label: "Groq Whisper (Zero-Retention option)" },
+  { value: "openai_audio", label: "OpenAI Audio API (Zero-Retention)" },
+  { value: "deepgram", label: "Deepgram Nova-3" },
+];
 
 const LANGUAGE_OPTIONS = [
   { value: "auto", label: "Auto-detect (Multilingual)" },
@@ -185,6 +216,11 @@ export function SettingsModal({
   onWarmupModel,
   localLlmStatus = null,
   onUpdateLocalLlmConfig,
+  onApplySetupProfile,
+  onInstallLocalLlmRuntime,
+  onDownloadLocalLlmModel,
+  onSelectCloudSttProvider,
+  onSetCloudSttKey,
   listenerConfig = null,
   onUpdateListenerConfig,
   calendar,
@@ -206,6 +242,17 @@ export function SettingsModal({
   onClearLlmKey,
   tracking,
   onToggleTracking,
+  githubContext = null,
+  onSetGithubToken,
+  onClearGithubToken,
+  onLinkGithubRepo,
+  onUnlinkGithubRepo,
+  onSyncGithubRepo,
+  voiceyPrefs = null,
+  onUpdateVoiceyPrefs,
+  appUpdateInfo = null,
+  onCheckForUpdates,
+  onDownloadUpdate,
 }: SettingsModalProps): React.ReactElement | null {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -241,7 +288,28 @@ export function SettingsModal({
     llmSettings?.providers[0]?.id ?? "openai"
   );
   const [llmKeyInput, setLlmKeyInput] = useState("");
+  const [cloudSttKeyInput, setCloudSttKeyInput] = useState("");
+  const [githubRepoInput, setGithubRepoInput] = useState("");
+  const [githubTokenInput, setGithubTokenInput] = useState("");
+  const [voiceyNameDraft, setVoiceyNameDraft] = useState(
+    voiceyPrefs?.companionName ?? "Voicey"
+  );
+  const [localUpdateInfo, setLocalUpdateInfo] = useState<AppUpdateInfo | null>(
+    appUpdateInfo
+  );
+  const [downloadedBundle, setDownloadedBundle] =
+    useState<DownloadedUpdateBundle | null>(null);
   const [newWsName, setNewWsName] = useState("");
+
+  useEffect(() => {
+    if (voiceyPrefs?.companionName) {
+      setVoiceyNameDraft(voiceyPrefs.companionName);
+    }
+  }, [voiceyPrefs?.companionName]);
+
+  useEffect(() => {
+    if (appUpdateInfo) setLocalUpdateInfo(appUpdateInfo);
+  }, [appUpdateInfo]);
 
   useEffect(() => {
     if (open) setTab(initialTab);
@@ -380,6 +448,143 @@ export function SettingsModal({
         <div className="vh-settings-body">
           {tab === "models" && (
             <div className="vh-settings-stack">
+              {localLlmStatus && onApplySetupProfile && (
+                <div
+                  className="vh-setting-card"
+                  aria-label="Processing mode profile"
+                >
+                  <div className="vh-setting-copy">
+                    <h3 className="vh-setting-heading">Setup Mode</h3>
+                    <p className="vh-muted-copy">
+                      Choose how speech transcription and post-processing run on this machine. Switch anytime.
+                    </p>
+                  </div>
+                  <div
+                    className="vh-profile-grid"
+                    role="group"
+                    aria-label="Processing setup profile"
+                  >
+                    {(
+                      [
+                        {
+                          id: "local_only" as SetupProfileMode,
+                          title: "100% Local",
+                          subtitle: "On-device speech + local AI engine. Zero cloud calls.",
+                        },
+                        {
+                          id: "hybrid" as SetupProfileMode,
+                          title: "Hybrid",
+                          subtitle: "Audio stays local · Polish via Zero-Retention API.",
+                        },
+                        {
+                          id: "cloud_api" as SetupProfileMode,
+                          title: "Cloud API (Low-RAM)",
+                          subtitle: "Lightweight mode for older PCs · Cloud STT + Zero-Retention API.",
+                        },
+                      ] as const
+                    ).map((opt) => {
+                      const activeProfile =
+                        localLlmStatus.config.setupProfile ?? "local_only";
+                      const isSelected = activeProfile === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          className={`vh-profile-card ${isSelected ? "is-active" : ""}`}
+                          disabled={busyId === `prof-${opt.id}`}
+                          onClick={() =>
+                            void runAction(
+                              `prof-${opt.id}`,
+                              () => onApplySetupProfile(opt.id),
+                              `Switched setup mode to ${opt.title}.`
+                            )
+                          }
+                        >
+                          <strong className="vh-profile-card-title">
+                            {opt.title}
+                          </strong>
+                          <span className="vh-muted-copy">{opt.subtitle}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {localLlmStatus?.config.setupProfile === "cloud_api" &&
+                onSelectCloudSttProvider &&
+                onSetCloudSttKey && (
+                  <div
+                    className="vh-setting-card"
+                    aria-label="Cloud speech-to-text configuration"
+                  >
+                    <div className="vh-setting-row">
+                      <div className="vh-setting-copy">
+                        <h3 className="vh-setting-heading">
+                          Cloud Speech-to-Text (Zero-RAM Fallback)
+                        </h3>
+                        <p className="vh-muted-copy">
+                          For low-RAM laptops or company zero-retention API accounts. Audio is sent directly to your configured provider.
+                        </p>
+                      </div>
+                      <GlassSelect
+                        value={
+                          transcription?.workspaceDefault.cloudProvider ??
+                          "groq_whisper"
+                        }
+                        options={CLOUD_STT_OPTIONS}
+                        ariaLabel="Cloud speech provider"
+                        align="right"
+                        className="vh-setting-select"
+                        onChange={(val) =>
+                          void runAction(
+                            "cloud-stt-prov",
+                            () =>
+                              onSelectCloudSttProvider(val as CloudSttProvider),
+                            "Cloud speech provider updated."
+                          )
+                        }
+                      />
+                    </div>
+                    <form
+                      className="vh-inline-add"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (!cloudSttKeyInput.trim()) return;
+                        const prov =
+                          transcription?.workspaceDefault.cloudProvider ??
+                          "groq_whisper";
+                        void runAction(
+                          "cloud-stt-key",
+                          async () => {
+                            await onSetCloudSttKey(prov, cloudSttKeyInput.trim());
+                            setCloudSttKeyInput("");
+                          },
+                          "Cloud STT API key saved."
+                        );
+                      }}
+                    >
+                      <input
+                        type="password"
+                        className="vh-pill-input"
+                        placeholder="Cloud STT API key (stored in local keychain)…"
+                        value={cloudSttKeyInput}
+                        onChange={(e) => setCloudSttKeyInput(e.target.value)}
+                        aria-label="Cloud STT API key"
+                      />
+                      <button
+                        type="submit"
+                        className="vh-pill-btn vh-pill-btn-primary"
+                        disabled={
+                          !cloudSttKeyInput.trim() || busyId === "cloud-stt-key"
+                        }
+                      >
+                        Save Key
+                      </button>
+                    </form>
+                  </div>
+                )}
+
               <div className="vh-setting-card">
                 <div className="vh-setting-row">
                   <div className="vh-setting-copy">
@@ -592,70 +797,131 @@ export function SettingsModal({
                   <div className="vh-setting-row">
                     <div className="vh-setting-copy">
                       <h3 className="vh-setting-heading">
-                        Local Polishing &amp; Analyzing LLM (llama-server)
+                        Local Polishing &amp; Analyzing AI Engine
                       </h3>
                       <p className="vh-muted-copy">
                         {localLlmStatus.sidecarInstalled
-                          ? `llama-server detected · ${
+                          ? `Bundled llama-server ready · ${
                               localLlmStatus.sidecarRunning
                                 ? "Running on 127.0.0.1"
-                                : "Starts on demand"
+                                : "Starts on demand (no Ollama needed)"
                             }`
-                          : "Place llama-server on PATH or connect Ollama/LM Studio for offline summaries and commitment checks."}
+                          : "Install the bundled CPU+Vulkan llama-server engine in one click — no Ollama or LM Studio required."}
                       </p>
                     </div>
-                    <GlassSwitch
-                      checked={localLlmStatus.config.enabled}
-                      label="Enable local polishing LLM"
-                      onChange={(enabled) =>
-                        void runAction(
-                          "local-llm-en",
-                          () =>
-                            onUpdateLocalLlmConfig({
-                              ...localLlmStatus.config,
-                              enabled,
-                            }),
-                          enabled
-                            ? "Local polishing LLM enabled."
-                            : "Local polishing LLM paused."
-                        )
-                      }
-                    />
+                    <div className="vh-inline-actions">
+                      {!localLlmStatus.sidecarInstalled &&
+                        onInstallLocalLlmRuntime && (
+                          <button
+                            type="button"
+                            className="vh-pill-btn vh-pill-btn-primary"
+                            disabled={busyId === "install-local-llm-rt"}
+                            onClick={() =>
+                              void runAction(
+                                "install-local-llm-rt",
+                                onInstallLocalLlmRuntime,
+                                "Local AI engine (llama-server) installed."
+                              )
+                            }
+                          >
+                            {busyId === "install-local-llm-rt"
+                              ? "Installing…"
+                              : "Install Local AI Engine"}
+                          </button>
+                        )}
+                      <GlassSwitch
+                        checked={localLlmStatus.config.enabled}
+                        label="Enable local polishing LLM"
+                        onChange={(enabled) =>
+                          void runAction(
+                            "local-llm-en",
+                            () =>
+                              onUpdateLocalLlmConfig({
+                                ...localLlmStatus.config,
+                                enabled,
+                              }),
+                            enabled
+                              ? "Local polishing LLM enabled."
+                              : "Local polishing LLM paused."
+                          )
+                        }
+                      />
+                    </div>
                   </div>
 
-                  <div className="vh-setting-row">
-                    <div className="vh-setting-copy">
-                      <span className="vh-muted-copy">
-                        Curated Apache-2.0 DE+EN GGUF preset (recommended for this device:{" "}
-                        <strong>{localLlmStatus.recommendedModelId}</strong>)
-                      </span>
-                    </div>
-                    <GlassSelect
-                      value={localLlmStatus.config.selectedModelId}
-                      options={localLlmStatus.models
-                        .filter((m) => m.role === "chat")
-                        .map((m) => ({
-                          value: m.id,
-                          label: `${m.displayName} (${Math.round(m.sizeMib / 1024 * 10) / 10} GB)`,
-                          hint: m.installed
-                            ? "Installed"
-                            : `${m.recommendedRamGb} GB RAM`,
-                        }))}
-                      ariaLabel="Local polishing LLM preset"
-                      align="right"
-                      className="vh-setting-select"
-                      onChange={(selectedModelId) =>
-                        void runAction(
-                          "local-llm-model",
-                          () =>
-                            onUpdateLocalLlmConfig({
-                              ...localLlmStatus.config,
-                              selectedModelId,
-                            }),
-                          "Local polishing model preset updated."
-                        )
-                      }
-                    />
+                  <div className="vh-model-table">
+                    {localLlmStatus.models
+                      .filter((m) => m.role === "chat")
+                      .map((m) => {
+                        const isSelected =
+                          m.id === localLlmStatus.config.selectedModelId;
+                        const isRec = m.id === localLlmStatus.recommendedModelId;
+                        return (
+                          <div key={m.id} className="vh-model-row">
+                            <div className="vh-model-meta">
+                              <span className="vh-model-name">
+                                {m.displayName}
+                                {isRec && (
+                                  <span className="vh-rec-badge">Recommended</span>
+                                )}
+                                {m.id === "muse-glimmer-1.5-30b-q4" && (
+                                  <span className="vh-role-badge">1M Agentic</span>
+                                )}
+                                {m.id === "gemma-4-e4b-it-q4km" && (
+                                  <span className="vh-role-badge">Low-RAM</span>
+                                )}
+                              </span>
+                              <span className="vh-muted-copy num">
+                                {(m.sizeMib / 1024).toFixed(1)} GB ·{" "}
+                                {m.quantization} · {m.recommendedRamGb} GB RAM ·{" "}
+                                {m.germanQualityNote}
+                              </span>
+                            </div>
+                            <div className="vh-model-actions">
+                              {m.installed ? (
+                                <button
+                                  type="button"
+                                  className={`vh-pill-btn ${
+                                    isSelected ? "vh-pill-btn-primary" : ""
+                                  }`}
+                                  onClick={() =>
+                                    void runAction(
+                                      `local-llm-sel-${m.id}`,
+                                      () =>
+                                        onUpdateLocalLlmConfig({
+                                          ...localLlmStatus.config,
+                                          selectedModelId: m.id,
+                                        }),
+                                      `Selected ${m.displayName}.`
+                                    )
+                                  }
+                                >
+                                  {isSelected ? "Active" : "Use"}
+                                </button>
+                              ) : onDownloadLocalLlmModel ? (
+                                <button
+                                  type="button"
+                                  className="vh-pill-btn"
+                                  disabled={busyId === `dl-llm-${m.id}`}
+                                  onClick={() =>
+                                    void runAction(
+                                      `dl-llm-${m.id}`,
+                                      () => onDownloadLocalLlmModel(m.id),
+                                      `Downloaded ${m.displayName}.`
+                                    )
+                                  }
+                                >
+                                  {busyId === `dl-llm-${m.id}`
+                                    ? "Downloading…"
+                                    : "Download"}
+                                </button>
+                              ) : (
+                                <span className="vh-muted-copy">Not installed</span>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
                   </div>
 
                   <div className="vh-setting-row">
@@ -1311,6 +1577,179 @@ export function SettingsModal({
                   </div>
                 </div>
               )}
+
+              {githubContext && onLinkGithubRepo && (
+                <div
+                  className="vh-setting-card"
+                  aria-label="GitHub repository context"
+                >
+                  <div className="vh-setting-row">
+                    <div className="vh-setting-copy">
+                      <h3 className="vh-setting-heading">
+                        GitHub Repository Context (Live Issue &amp; PR Lookup)
+                      </h3>
+                      <p className="vh-muted-copy">
+                        Link repositories so Voicey surfaces referenced PRs, issues (e.g. Issue 555), and review requests locally in under 5 ms.
+                      </p>
+                    </div>
+                    <span className="vh-meta-pill num">
+                      {githubContext.repos.length} repo
+                      {githubContext.repos.length === 1 ? "" : "s"} ·{" "}
+                      {githubContext.items.length} cached
+                    </span>
+                  </div>
+
+                  <form
+                    className="vh-inline-add"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (!githubRepoInput.trim()) return;
+                      void runAction(
+                        "gh-link",
+                        async () => {
+                          await onLinkGithubRepo(githubRepoInput.trim());
+                          setGithubRepoInput("");
+                        },
+                        "GitHub repository linked."
+                      );
+                    }}
+                  >
+                    <input
+                      type="text"
+                      className="vh-pill-input"
+                      placeholder="owner/repo or https://github.com/owner/repo"
+                      value={githubRepoInput}
+                      onChange={(e) => setGithubRepoInput(e.target.value)}
+                      aria-label="GitHub repository slug"
+                    />
+                    <button
+                      type="submit"
+                      className="vh-pill-btn vh-pill-btn-primary"
+                      disabled={!githubRepoInput.trim() || busyId === "gh-link"}
+                    >
+                      {busyId === "gh-link" ? "Linking…" : "Link Repo"}
+                    </button>
+                  </form>
+
+                  {githubContext.repos.length > 0 && (
+                    <div className="vh-model-table">
+                      {githubContext.repos.map((repo) => (
+                        <div key={repo.id} className="vh-model-row">
+                          <div className="vh-model-meta">
+                            <span className="vh-model-name">
+                              {repo.ownerRepo}
+                            </span>
+                            <span className="vh-muted-copy num">
+                              {repo.cachedItemCount} open issues &amp; PRs cached
+                              {repo.lastSyncedAt
+                                ? ` · Synced ${new Date(
+                                    repo.lastSyncedAt
+                                  ).toLocaleTimeString([], {
+                                    hour: "2-digit",
+                                    minute: "2-digit",
+                                  })}`
+                                : ""}
+                            </span>
+                          </div>
+                          <div className="vh-model-actions">
+                            {onSyncGithubRepo && (
+                              <button
+                                type="button"
+                                className="vh-pill-btn"
+                                disabled={busyId === `gh-sync-${repo.id}`}
+                                onClick={() =>
+                                  void runAction(
+                                    `gh-sync-${repo.id}`,
+                                    async () => {
+                                      const count = await onSyncGithubRepo(
+                                        repo.id
+                                      );
+                                      return `Synced ${count} open issues/PRs from ${repo.ownerRepo}.`;
+                                    },
+                                    `Synced ${repo.ownerRepo}.`
+                                  )
+                                }
+                              >
+                                {busyId === `gh-sync-${repo.id}`
+                                  ? "Syncing…"
+                                  : "Sync"}
+                              </button>
+                            )}
+                            {onUnlinkGithubRepo && (
+                              <button
+                                type="button"
+                                className="vh-ghost-pill"
+                                onClick={() =>
+                                  void runAction(
+                                    `gh-del-${repo.id}`,
+                                    () => onUnlinkGithubRepo(repo.id),
+                                    `Removed ${repo.ownerRepo}.`
+                                  )
+                                }
+                              >
+                                Remove
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {onSetGithubToken && (
+                    <form
+                      className="vh-inline-add"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (!githubTokenInput.trim()) return;
+                        void runAction(
+                          "gh-tok",
+                          async () => {
+                            await onSetGithubToken(githubTokenInput.trim());
+                            setGithubTokenInput("");
+                          },
+                          "GitHub Personal Access Token saved."
+                        );
+                      }}
+                    >
+                      <input
+                        type="password"
+                        className="vh-pill-input"
+                        placeholder={
+                          githubContext.hasToken
+                            ? "GitHub token saved (paste new to update)"
+                            : "Optional GitHub PAT for private repos (ghp_…)"
+                        }
+                        value={githubTokenInput}
+                        onChange={(e) => setGithubTokenInput(e.target.value)}
+                        aria-label="GitHub access token"
+                      />
+                      <button
+                        type="submit"
+                        className="vh-pill-btn"
+                        disabled={!githubTokenInput.trim() || busyId === "gh-tok"}
+                      >
+                        Save Token
+                      </button>
+                      {githubContext.hasToken && onClearGithubToken && (
+                        <button
+                          type="button"
+                          className="vh-ghost-pill"
+                          onClick={() =>
+                            void runAction(
+                              "gh-tok-clr",
+                              onClearGithubToken,
+                              "GitHub token cleared."
+                            )
+                          }
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </form>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -1654,6 +2093,222 @@ export function SettingsModal({
                   })}
                 </div>
               </div>
+
+              {voiceyPrefs && onUpdateVoiceyPrefs && (
+                <div
+                  className="vh-setting-card"
+                  aria-label="Voicey floating companion"
+                >
+                  <div className="vh-setting-row">
+                    <div className="vh-setting-copy">
+                      <h3 className="vh-setting-heading">
+                        Voicey Floating Companion
+                      </h3>
+                      <p className="vh-muted-copy">
+                        Subtle glass audio-bubble companion that reacts to pointer proximity and surfaces live GitHub PRs, issues, and open commitments.
+                      </p>
+                    </div>
+                    <GlassSwitch
+                      checked={voiceyPrefs.enabled}
+                      label="Enable Voicey floating companion"
+                      onChange={(enabled) =>
+                        void runAction(
+                          "voicey-en",
+                          () => onUpdateVoiceyPrefs({ ...voiceyPrefs, enabled }),
+                          enabled
+                            ? `${voiceyPrefs.companionName} companion enabled.`
+                            : `${voiceyPrefs.companionName} companion hidden.`
+                        )
+                      }
+                    />
+                  </div>
+
+                  <div className="vh-setting-row">
+                    <div className="vh-setting-copy">
+                      <h3 className="vh-setting-heading">Live Context Popups</h3>
+                      <p className="vh-muted-copy">
+                        Automatically expand matching PRs, issues, or prior notes when detected in active transcripts.
+                      </p>
+                    </div>
+                    <GlassSwitch
+                      checked={voiceyPrefs.liveContextPopups}
+                      label="Enable Voicey live context popups"
+                      onChange={(liveContextPopups) =>
+                        void runAction(
+                          "voicey-pop",
+                          () =>
+                            onUpdateVoiceyPrefs({
+                              ...voiceyPrefs,
+                              liveContextPopups,
+                            }),
+                          liveContextPopups
+                            ? "Live context popups enabled."
+                            : "Live context popups paused."
+                        )
+                      }
+                    />
+                  </div>
+
+                  <div className="vh-setting-row">
+                    <div className="vh-setting-copy">
+                      <h3 className="vh-setting-heading">React to Cursor</h3>
+                      <p className="vh-muted-copy">
+                        Let the audio-bubble orb gently track pointer proximity.
+                      </p>
+                    </div>
+                    <GlassSwitch
+                      checked={voiceyPrefs.reactToCursor}
+                      label="Voicey react to cursor"
+                      onChange={(reactToCursor) =>
+                        void runAction(
+                          "voicey-cur",
+                          () =>
+                            onUpdateVoiceyPrefs({
+                              ...voiceyPrefs,
+                              reactToCursor,
+                            }),
+                          "Companion motion updated."
+                        )
+                      }
+                    />
+                  </div>
+
+                  <form
+                    className="vh-inline-add"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const clean = voiceyNameDraft.trim() || "Voicey";
+                      void runAction(
+                        "voicey-name",
+                        () =>
+                          onUpdateVoiceyPrefs({
+                            ...voiceyPrefs,
+                            companionName: clean,
+                          }),
+                        `Companion renamed to ${clean}.`
+                      );
+                    }}
+                  >
+                    <input
+                      type="text"
+                      className="vh-pill-input"
+                      placeholder="Companion name (e.g. Voicey)…"
+                      value={voiceyNameDraft}
+                      onChange={(e) => setVoiceyNameDraft(e.target.value)}
+                      aria-label="Voicey companion name"
+                    />
+                    <button type="submit" className="vh-pill-btn">
+                      Save Name
+                    </button>
+                  </form>
+
+                  <div className="vh-update-box">
+                    <span className="vh-micro-label">
+                      Wayland / niri floating window rule (optional)
+                    </span>
+                    <pre className="vh-code-snippet">
+                      {voiceyPrefs.niriWindowRuleSnippet}
+                    </pre>
+                  </div>
+                </div>
+              )}
+
+              {onCheckForUpdates && (
+                <div
+                  className="vh-setting-card"
+                  aria-label="App updates and GitHub releases"
+                >
+                  <div className="vh-setting-row">
+                    <div className="vh-setting-copy">
+                      <h3 className="vh-setting-heading">
+                        App Updates (GitHub Releases)
+                      </h3>
+                      <p className="vh-muted-copy">
+                        Installed: <strong className="num">v{localUpdateInfo?.currentVersion ?? "1.6.0"}</strong>
+                        {localUpdateInfo
+                          ? ` · Channel: ${localUpdateInfo.installChannel} · Latest: v${localUpdateInfo.latestVersion}`
+                          : " · Checks diononline-un/voice-harness releases on GitHub."}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      className="vh-pill-btn vh-pill-btn-primary"
+                      disabled={busyId === "check-upd"}
+                      onClick={() =>
+                        void runAction(
+                          "check-upd",
+                          async () => {
+                            const info = await onCheckForUpdates();
+                            setLocalUpdateInfo(info);
+                            return info.updateAvailable
+                              ? `Update available: v${info.latestVersion}.`
+                              : `Up to date on v${info.currentVersion}.`;
+                          },
+                          "Update check finished."
+                        )
+                      }
+                    >
+                      {busyId === "check-upd"
+                        ? "Checking…"
+                        : "Check for Updates"}
+                    </button>
+                  </div>
+
+                  {localUpdateInfo && (
+                    <div className="vh-update-box">
+                      <div className="vh-setting-row">
+                        <div className="vh-setting-copy">
+                          <strong>{localUpdateInfo.releaseName}</strong>
+                          <p className="vh-muted-copy">
+                            {localUpdateInfo.releaseNotes}
+                          </p>
+                        </div>
+                        {onDownloadUpdate && localUpdateInfo.assetDownloadUrl && (
+                          <button
+                            type="button"
+                            className="vh-pill-btn"
+                            disabled={busyId === "dl-upd"}
+                            onClick={() =>
+                              void runAction(
+                                "dl-upd",
+                                async () => {
+                                  const bundle =
+                                    await onDownloadUpdate(localUpdateInfo);
+                                  setDownloadedBundle(bundle);
+                                  return bundle.nextStepMessage;
+                                },
+                                "Update downloaded."
+                              )
+                            }
+                          >
+                            {busyId === "dl-upd"
+                              ? "Downloading…"
+                              : localUpdateInfo.updateAvailable
+                                ? `Download v${localUpdateInfo.latestVersion}`
+                                : "Download Bundle"}
+                          </button>
+                        )}
+                      </div>
+                      {localUpdateInfo.linuxUpdateCommand && (
+                        <div className="vh-field-stack">
+                          <span className="vh-micro-label">
+                            Linux update command
+                          </span>
+                          <pre className="vh-code-snippet">
+                            {localUpdateInfo.linuxUpdateCommand}
+                          </pre>
+                        </div>
+                      )}
+                      {downloadedBundle && (
+                        <p className="vh-muted-copy">
+                          Saved to <code>{downloadedBundle.filePath}</code> —{" "}
+                          {downloadedBundle.nextStepMessage}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {workspaces.length > 0 && (
                 <div className="vh-setting-card">

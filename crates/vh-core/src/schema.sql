@@ -373,3 +373,58 @@ CREATE TABLE IF NOT EXISTS capture_private_notes (
     content_md TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS ritual_entries (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('morning_braindump', 'evening_shutdown')),
+    capture_id TEXT REFERENCES captures(id) ON DELETE SET NULL,
+    raw_text TEXT NOT NULL DEFAULT '',
+    extracted_commitment_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_ritual_entries_workspace_time
+    ON ritual_entries(workspace_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS commitment_calendar_links (
+    commitment_id TEXT PRIMARY KEY REFERENCES commitments(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL CHECK (provider IN ('google_calendar', 'outlook_calendar', 'ics_export')),
+    external_event_id TEXT NOT NULL,
+    event_url TEXT,
+    synced_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS linked_github_repos (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+    owner_repo TEXT NOT NULL,
+    default_branch TEXT NOT NULL DEFAULT 'main',
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    last_synced_at TEXT,
+    created_at TEXT NOT NULL,
+    UNIQUE(workspace_id, owner_repo)
+);
+
+CREATE TABLE IF NOT EXISTS github_items_cache (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    repo_id TEXT NOT NULL REFERENCES linked_github_repos(id) ON DELETE CASCADE,
+    owner_repo TEXT NOT NULL,
+    item_kind TEXT NOT NULL CHECK (item_kind IN ('issue', 'pr')),
+    number INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'open',
+    author_login TEXT NOT NULL DEFAULT '',
+    assignees_json TEXT NOT NULL DEFAULT '[]',
+    reviewers_json TEXT NOT NULL DEFAULT '[]',
+    labels_json TEXT NOT NULL DEFAULT '[]',
+    html_url TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(workspace_id, owner_repo, item_kind, number)
+);
+
+CREATE INDEX IF NOT EXISTS idx_github_items_workspace_state
+    ON github_items_cache(workspace_id, state, number DESC);
+

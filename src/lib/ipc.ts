@@ -97,12 +97,25 @@ import {
   type LocalLlmStatusSnapshot,
   type PersonHubSummary,
   type PreCallBrief,
+  type AppUpdateInfo,
+  type CalendarDeadlinePushResult,
+  type DownloadedUpdateBundle,
+  type GitHubCachedItem,
+  type GitHubContextSnapshot,
+  type LinkedGitHubRepo,
+  type LiveContextCard,
   type PrivateNoteRecord,
   type ProjectHubSummary,
   type PseudonymizeResult,
+  type RitualAndReviewConfig,
+  type RitualEntryRecord,
+  type SetupProfileMode,
+  type SubmitRitualResult,
   type UpsertCommitmentInput,
   type UpsertPersonInput,
   type UpsertProjectInput,
+  type VoiceyCompanionPrefs,
+  type WeeklyReviewSnapshot,
   type WordAnchor,
   type WorkbenchBootstrap,
   type WorkspaceContextSource,
@@ -367,10 +380,64 @@ export interface VhIpcClient {
   sendDesktopNotification(title: string, body: string): Promise<boolean>;
   getLocalLlmStatus(): Promise<LocalLlmStatusSnapshot>;
   updateLocalLlmConfig(config: LocalLlmConfig): Promise<LocalLlmStatusSnapshot>;
+  applySetupProfile(
+    workspaceId: string,
+    profile: SetupProfileMode
+  ): Promise<LocalLlmStatusSnapshot>;
+  installLocalLlmRuntime(): Promise<LocalLlmStatusSnapshot>;
+  downloadLocalLlmModel(modelId: string): Promise<LocalLlmStatusSnapshot>;
   pseudonymizeCaptureForHandoff(
     captureId: string,
     knownNames?: string[]
   ): Promise<PseudonymizeResult>;
+  checkForAppUpdate(): Promise<AppUpdateInfo>;
+  downloadAppUpdateAsset(info: AppUpdateInfo): Promise<DownloadedUpdateBundle>;
+  getRitualReviewConfig(): Promise<RitualAndReviewConfig>;
+  updateRitualReviewConfig(
+    config: RitualAndReviewConfig
+  ): Promise<RitualAndReviewConfig>;
+  getWeeklyReview(
+    workspaceId: string,
+    periodDays?: number
+  ): Promise<WeeklyReviewSnapshot>;
+  submitRitualDump(
+    workspaceId: string,
+    kind: string,
+    rawText: string,
+    captureId?: string | null
+  ): Promise<SubmitRitualResult>;
+  listRitualEntries(
+    workspaceId: string,
+    limit?: number
+  ): Promise<RitualEntryRecord[]>;
+  pushCommitmentToCalendar(
+    commitmentId: string,
+    preferredProvider?: string | null
+  ): Promise<CalendarDeadlinePushResult>;
+  setGithubContextToken(token: string): Promise<void>;
+  clearGithubContextToken(): Promise<void>;
+  getGithubContextSnapshot(workspaceId: string): Promise<GitHubContextSnapshot>;
+  linkGithubRepo(
+    workspaceId: string,
+    ownerRepo: string,
+    projectId?: string | null
+  ): Promise<LinkedGitHubRepo>;
+  unlinkGithubRepo(repoId: string): Promise<void>;
+  syncGithubRepo(
+    workspaceId: string,
+    repoId: string
+  ): Promise<GitHubCachedItem[]>;
+  matchLiveContextForText(
+    workspaceId: string,
+    text: string,
+    activeAttendees?: string[],
+    currentUserLogin?: string | null,
+    excludeCaptureId?: string | null
+  ): Promise<LiveContextCard[]>;
+  getVoiceyPrefs(): Promise<VoiceyCompanionPrefs>;
+  updateVoiceyPrefs(
+    prefs: VoiceyCompanionPrefs
+  ): Promise<VoiceyCompanionPrefs>;
 }
 
 function isTauriRuntime(): boolean {
@@ -862,11 +929,81 @@ function createTauriIpcClient(): VhIpcClient {
     getLocalLlmStatus: () => call<LocalLlmStatusSnapshot>("get_local_llm_status"),
     updateLocalLlmConfig: (config) =>
       call<LocalLlmStatusSnapshot>("update_local_llm_config", { config }),
+    applySetupProfile: (workspaceId, profile) =>
+      call<LocalLlmStatusSnapshot>("apply_setup_profile", {
+        workspaceId,
+        profile,
+      }),
+    installLocalLlmRuntime: () =>
+      call<LocalLlmStatusSnapshot>("install_local_llm_runtime"),
+    downloadLocalLlmModel: (modelId) =>
+      call<LocalLlmStatusSnapshot>("download_local_llm_model", { modelId }),
     pseudonymizeCaptureForHandoff: (captureId, knownNames) =>
       call<PseudonymizeResult>("pseudonymize_capture_for_handoff", {
         captureId,
         knownNames: knownNames ?? null,
       }),
+    checkForAppUpdate: () => call<AppUpdateInfo>("check_for_app_update"),
+    downloadAppUpdateAsset: (info) =>
+      call<DownloadedUpdateBundle>("download_app_update_asset", { info }),
+    getRitualReviewConfig: () =>
+      call<RitualAndReviewConfig>("get_ritual_review_config"),
+    updateRitualReviewConfig: (config) =>
+      call<RitualAndReviewConfig>("update_ritual_review_config", { config }),
+    getWeeklyReview: (workspaceId, periodDays) =>
+      call<WeeklyReviewSnapshot>("get_weekly_review", {
+        workspaceId,
+        periodDays: periodDays ?? 7,
+      }),
+    submitRitualDump: (workspaceId, kind, rawText, captureId) =>
+      call<SubmitRitualResult>("submit_ritual_dump", {
+        workspaceId,
+        kind,
+        rawText,
+        captureId: captureId ?? null,
+      }),
+    listRitualEntries: (workspaceId, limit) =>
+      call<RitualEntryRecord[]>("list_ritual_entries", {
+        workspaceId,
+        limit: limit ?? 20,
+      }),
+    pushCommitmentToCalendar: (commitmentId, preferredProvider) =>
+      call<CalendarDeadlinePushResult>("push_commitment_to_calendar", {
+        commitmentId,
+        preferredProvider: preferredProvider ?? null,
+      }),
+    setGithubContextToken: (token) =>
+      call<void>("set_github_context_token", { token }),
+    clearGithubContextToken: () => call<void>("clear_github_context_token"),
+    getGithubContextSnapshot: (workspaceId) =>
+      call<GitHubContextSnapshot>("get_github_context_snapshot", { workspaceId }),
+    linkGithubRepo: (workspaceId, ownerRepo, projectId) =>
+      call<LinkedGitHubRepo>("link_github_repo", {
+        workspaceId,
+        ownerRepo,
+        projectId: projectId ?? null,
+      }),
+    unlinkGithubRepo: (repoId) =>
+      call<void>("unlink_github_repo", { repoId }),
+    syncGithubRepo: (workspaceId, repoId) =>
+      call<GitHubCachedItem[]>("sync_github_repo", { workspaceId, repoId }),
+    matchLiveContextForText: (
+      workspaceId,
+      text,
+      activeAttendees,
+      currentUserLogin,
+      excludeCaptureId
+    ) =>
+      call<LiveContextCard[]>("match_live_context_for_text", {
+        workspaceId,
+        text,
+        activeAttendees: activeAttendees ?? [],
+        currentUserLogin: currentUserLogin ?? null,
+        excludeCaptureId: excludeCaptureId ?? null,
+      }),
+    getVoiceyPrefs: () => call<VoiceyCompanionPrefs>("get_voicey_prefs"),
+    updateVoiceyPrefs: (prefs) =>
+      call<VoiceyCompanionPrefs>("update_voicey_prefs", { prefs }),
   };
 }
 
@@ -1445,15 +1582,32 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
     desktopNotificationsEnabled: true,
     ignoredApps: ["spotify", "vlc", "mpv", "rhythmbox", "firefox-media"],
   };
+  let mockSidecarInstalled = false;
   let mockLocalLlmConfig: LocalLlmConfig = {
     enabled: true,
+    setupProfile: "local_only",
     selectedModelId: "qwen3.5-9b-q4km",
     preferGpuVulkan: true,
     ctxSize: 16384,
     sidecarBinaryOverride: null,
     pseudonymizeExternalHandoff: true,
   };
-  const mockLocalLlmCatalog: CuratedLocalLlmModel[] = [
+  let mockLocalLlmCatalog: CuratedLocalLlmModel[] = [
+    {
+      id: "gemma-4-e4b-it-q4km",
+      displayName: "Gemma 4 E4B Instruct",
+      tier: "tier1_cpu",
+      role: "chat",
+      quantization: "Q4_K_M",
+      sizeMib: 2700,
+      recommendedRamGb: 8,
+      contextWindow: 131072,
+      germanQualityNote: "Apache 2.0 · DE+EN verified · Compact low-RAM German prose & notes",
+      downloadUrl: "https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF/resolve/main/gemma-4-E4B-it-Q4_K_M.gguf",
+      filename: "gemma-4-E4B-it-Q4_K_M.gguf",
+      installed: false,
+      localPath: null,
+    },
     {
       id: "qwen3.5-4b-q4km",
       displayName: "Qwen 3.5 4B",
@@ -1515,6 +1669,21 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       localPath: null,
     },
     {
+      id: "muse-glimmer-1.5-30b-q4",
+      displayName: "Meta Muse Glimmer 1.5 (30B)",
+      tier: "tier3_gpu",
+      role: "chat",
+      quantization: "UD-Q4_K_XL",
+      sizeMib: 15700,
+      recommendedRamGb: 24,
+      contextWindow: 1000000,
+      germanQualityNote: "Apache 2.0 · 1M context · Top open-weight agentic reasoning & long-term memory",
+      downloadUrl: "https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF/resolve/main/Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf",
+      filename: "Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf",
+      installed: false,
+      localPath: null,
+    },
+    {
       id: "qwen3.8-27b-q4km",
       displayName: "Qwen 3.8 27B",
       tier: "tier3_gpu",
@@ -1545,6 +1714,72 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       localPath: "~/.local/share/voice-harness/models/llm/Qwen3-Embedding-0.6B-Q8_0.gguf",
     },
   ];
+  let mockRitualReviewConfig: RitualAndReviewConfig = {
+    reviewDays: ["Mon", "Fri"],
+    morningBraindumpEnabled: true,
+    morningBraindumpTime: "07:30",
+    eveningShutdownEnabled: true,
+    eveningShutdownTime: "17:30",
+    privateCoachingEnabled: true,
+    privateToneMirrorEnabled: true,
+    autoPushDeadlinesToCalendar: false,
+  };
+  let mockRitualEntries: RitualEntryRecord[] = [];
+  let mockGithubToken: string | null = null;
+  let mockGithubRepos: LinkedGitHubRepo[] = [
+    {
+      id: "gh-repo-seed-1",
+      workspaceId: "ws-engineering",
+      projectId: "prj-auto-pipewire",
+      ownerRepo: "diononline-un/heroflow-skills",
+      defaultBranch: "main",
+      enabled: true,
+      lastSyncedAt: new Date(Date.now() - 600_000).toISOString(),
+      cachedItemCount: 2,
+    },
+  ];
+  let mockGithubItems: GitHubCachedItem[] = [
+    {
+      id: "gh-item-seed-555",
+      workspaceId: "ws-engineering",
+      repoId: "gh-repo-seed-1",
+      ownerRepo: "diononline-un/heroflow-skills",
+      itemKind: "pr",
+      number: 555,
+      title: "Heroflow Skills permission guard & PipeWire latency hook",
+      state: "open",
+      authorLogin: "bob",
+      assignees: ["bob"],
+      reviewers: ["dion"],
+      labels: ["review-needed", "pipewire"],
+      htmlUrl: "https://github.com/diononline-un/heroflow-skills/pull/555",
+      updatedAt: new Date(Date.now() - 1_800_000).toISOString(),
+    },
+    {
+      id: "gh-item-seed-561",
+      workspaceId: "ws-engineering",
+      repoId: "gh-repo-seed-1",
+      ownerRepo: "diononline-un/heroflow-skills",
+      itemKind: "issue",
+      number: 561,
+      title: "PipeWire audio routing fallback on Wayland niri suspend",
+      state: "open",
+      authorLogin: "lea-weber",
+      assignees: ["dion"],
+      reviewers: [],
+      labels: ["bug", "audio"],
+      htmlUrl: "https://github.com/diononline-un/heroflow-skills/issues/561",
+      updatedAt: new Date(Date.now() - 3_600_000).toISOString(),
+    },
+  ];
+  let mockVoiceyPrefs: VoiceyCompanionPrefs = {
+    enabled: true,
+    liveContextPopups: true,
+    reactToCursor: true,
+    companionName: "Voicey",
+    niriWindowRuleSnippet:
+      'window-rule {\n    match app-id=r#"voice-harness"# title=r#"Voicey"#\n    open-floating true\n}',
+  };
   const blockEditBursts = new Map<
     string,
     {
@@ -5673,8 +5908,10 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
     sendDesktopNotification: async () => true,
     getLocalLlmStatus: async () => ({
       config: structuredClone(mockLocalLlmConfig),
-      sidecarInstalled: true,
-      sidecarPath: "~/.local/share/voice-harness/llm-runtime/llama-server",
+      sidecarInstalled: mockSidecarInstalled,
+      sidecarPath: mockSidecarInstalled
+        ? "~/.local/share/voice-harness/runtime/llama-server"
+        : null,
       sidecarRunning: false,
       sidecarEndpoint: null,
       detectedExternalServers: [],
@@ -5685,8 +5922,76 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       mockLocalLlmConfig = structuredClone(config);
       return {
         config: structuredClone(mockLocalLlmConfig),
+        sidecarInstalled: mockSidecarInstalled,
+        sidecarPath: mockSidecarInstalled
+          ? "~/.local/share/voice-harness/runtime/llama-server"
+          : null,
+        sidecarRunning: false,
+        sidecarEndpoint: null,
+        detectedExternalServers: [],
+        recommendedModelId: "qwen3.5-9b-q4km",
+        models: structuredClone(mockLocalLlmCatalog),
+      };
+    },
+    applySetupProfile: async (workspaceId, profile) => {
+      mockLocalLlmConfig = {
+        ...mockLocalLlmConfig,
+        setupProfile: profile,
+        enabled: profile === "local_only",
+      };
+      const curSel =
+        workspaceTranscriptionDefaults.get(workspaceId) ??
+        defaultTranscriptionSelection();
+      workspaceTranscriptionDefaults.set(workspaceId, {
+        ...curSel,
+        backendMode: profile === "cloud_api" ? "cloud_stt" : "local_gguf",
+      });
+      return {
+        config: structuredClone(mockLocalLlmConfig),
+        sidecarInstalled: mockSidecarInstalled,
+        sidecarPath: mockSidecarInstalled
+          ? "~/.local/share/voice-harness/runtime/llama-server"
+          : null,
+        sidecarRunning: false,
+        sidecarEndpoint: null,
+        detectedExternalServers: [],
+        recommendedModelId: "qwen3.5-9b-q4km",
+        models: structuredClone(mockLocalLlmCatalog),
+      };
+    },
+    installLocalLlmRuntime: async () => {
+      mockSidecarInstalled = true;
+      return {
+        config: structuredClone(mockLocalLlmConfig),
         sidecarInstalled: true,
-        sidecarPath: "~/.local/share/voice-harness/llm-runtime/llama-server",
+        sidecarPath: "~/.local/share/voice-harness/runtime/llama-server",
+        sidecarRunning: false,
+        sidecarEndpoint: null,
+        detectedExternalServers: [],
+        recommendedModelId: "qwen3.5-9b-q4km",
+        models: structuredClone(mockLocalLlmCatalog),
+      };
+    },
+    downloadLocalLlmModel: async (modelId) => {
+      mockLocalLlmCatalog = mockLocalLlmCatalog.map((m) =>
+        m.id === modelId
+          ? {
+              ...m,
+              installed: true,
+              localPath: `~/.local/share/voice-harness/models/llm/${m.filename}`,
+            }
+          : m
+      );
+      mockLocalLlmConfig = {
+        ...mockLocalLlmConfig,
+        selectedModelId: modelId,
+      };
+      return {
+        config: structuredClone(mockLocalLlmConfig),
+        sidecarInstalled: mockSidecarInstalled,
+        sidecarPath: mockSidecarInstalled
+          ? "~/.local/share/voice-harness/runtime/llama-server"
+          : null,
         sidecarRunning: false,
         sidecarEndpoint: null,
         detectedExternalServers: [],
@@ -5728,6 +6033,407 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
         }
       }
       return { sanitizedText: text, replacements };
+    },
+    checkForAppUpdate: async () => ({
+      currentVersion: "1.6.0",
+      latestVersion: "1.6.0",
+      updateAvailable: false,
+      releaseName: "Voice Harness v1.6.0",
+      releaseUrl: "https://github.com/diononline-un/voice-harness/releases/tag/v1.6.0",
+      releaseNotes:
+        "Zero-setup local AI engine installer, 3 setup modes, Mon/Fri Personal Review, Morning/Evening Rituals, GitHub Context & Voicey Companion.",
+      publishedAt: new Date().toISOString(),
+      installChannel: "app_image",
+      assetName: "VoiceHarness_1.6.0_amd64.AppImage",
+      assetDownloadUrl:
+        "https://github.com/diononline-un/voice-harness/releases/download/v1.6.0/VoiceHarness_1.6.0_amd64.AppImage",
+      assetSizeBytes: 58_400_000,
+      linuxUpdateCommand:
+        "chmod +x ~/.config/voice-harness/updates/VoiceHarness_1.6.0_amd64.AppImage && ~/.config/voice-harness/updates/VoiceHarness_1.6.0_amd64.AppImage",
+      checkedAt: new Date().toISOString(),
+    }),
+    downloadAppUpdateAsset: async (info) => ({
+      version: info.latestVersion,
+      filePath: `~/.config/voice-harness/updates/${info.assetName ?? "VoiceHarness.AppImage"}`,
+      bytesDownloaded: info.assetSizeBytes ?? 58_400_000,
+      installChannel: info.installChannel,
+      nextStepMessage:
+        "Downloaded update bundle and marked executable. Restart Voice Harness to launch the new build.",
+      appliedInPlace: info.installChannel === "app_image",
+    }),
+    getRitualReviewConfig: async () => structuredClone(mockRitualReviewConfig),
+    updateRitualReviewConfig: async (config) => {
+      mockRitualReviewConfig = structuredClone(config);
+      return structuredClone(mockRitualReviewConfig);
+    },
+    getWeeklyReview: async (workspaceId, periodDays = 7) => {
+      const wsCaptures = captures.filter((c) => c.workspaceId === workspaceId);
+      const totalMeetingMs = wsCaptures.reduce((acc, c) => acc + c.durationMs, 0);
+      const lowParticipationMeetings = wsCaptures
+        .filter((c) => {
+          const selfSpk = c.speakers.find((s) => s.isSelf);
+          return selfSpk && selfSpk.sharePct < 10;
+        })
+        .map((c) => ({
+          captureId: c.id,
+          title: c.title,
+          recordedAt: c.recordedAt,
+          durationMs: c.durationMs,
+          selfTalkPercent: c.speakers.find((s) => s.isSelf)?.sharePct ?? 0,
+          openCommitmentsCount: mockCommitments.filter(
+            (m) => m.captureId === c.id && m.status === "open"
+          ).length,
+        }));
+      const firstCap = wsCaptures[0];
+      const secondCap = wsCaptures[1] ?? firstCap;
+      return {
+        workspaceId,
+        periodDays,
+        generatedAt: new Date().toISOString(),
+        totalMeetings: wsCaptures.length,
+        totalMeetingMs,
+        lowParticipationMeetings,
+        zeroOutcomeMeetingsCount: wsCaptures.filter(
+          (c) => !mockCommitments.some((m) => m.captureId === c.id)
+        ).length,
+        followUpResolvedCount: mockCommitments.filter(
+          (m) =>
+            m.workspaceId === workspaceId &&
+            (m.status === "done" || m.status === "resolved_in_call")
+        ).length,
+        recurringTopics: ["PipeWire Audio", "Vulkan Local AI", "Heroflow Skills"],
+        fillerReport: {
+          totalSpokenWords: 1420,
+          totalFillerCount: 19,
+          fillerRatePer100WordsTenths: 13,
+          topFillers: firstCap
+            ? [
+                {
+                  word: "eigentlich",
+                  count: 7,
+                  exampleCaptureId: firstCap.id,
+                  exampleCaptureTitle: firstCap.title,
+                  exampleExcerpt:
+                    "Wir sollten eigentlich die PipeWire-Latenz zuerst messen.",
+                  sourceMs: firstCap.blocks[0]?.startMs ?? 0,
+                },
+                {
+                  word: "quasi",
+                  count: 5,
+                  exampleCaptureId: firstCap.id,
+                  exampleCaptureTitle: firstCap.title,
+                  exampleExcerpt:
+                    "Das ist quasi schon bereit fuer den Vulkan-Benchmark.",
+                  sourceMs: firstCap.blocks[1]?.startMs ?? 12_000,
+                },
+              ]
+            : [],
+          hedgingPhraseCount: 3,
+        },
+        prepContradictions:
+          firstCap && secondCap
+            ? [
+                {
+                  captureId: firstCap.id,
+                  captureTitle: firstCap.title,
+                  sourceMs: 42_000,
+                  spokenPhrase: "muss ich mir noch ansehen",
+                  priorCaptureId: secondCap.id,
+                  priorCaptureTitle: secondCap.title,
+                  sharedTopic: "PipeWire Routing",
+                },
+              ]
+            : [],
+        toneItems: wsCaptures.slice(0, 6).map((c, idx) => ({
+          captureId: c.id,
+          title: c.title,
+          recordedAt: c.recordedAt,
+          tone: idx === 0 ? "constructive" : idx === 1 ? "high_friction" : "neutral",
+          signalSummary:
+            idx === 0
+              ? "Clear agreements & next steps confirmed"
+              : idx === 1
+                ? "Repeated blocker & urgent deadline pressure"
+                : "Balanced status check-in",
+        })),
+        highFrictionCount: wsCaptures.length > 1 ? 1 : 0,
+        constructiveCount: wsCaptures.length > 0 ? 1 : 0,
+        personalSummary: `Reviewed ${wsCaptures.length} captures (${Math.round(
+          totalMeetingMs / 60_000
+        )} min) locally. Keep private coaching cues strictly for your own reflection.`,
+      };
+    },
+    submitRitualDump: async (workspaceId, kind, rawText, captureId) => {
+      const lines = rawText
+        .split(/\n|[.!?]+/)
+        .map((l) => l.replace(/^[-*•\d.)\s]+/, "").trim())
+        .filter((l) => l.length >= 4);
+      const createdCommitments: CommitmentItem[] = lines.map((line) => {
+        const nowIso = new Date().toISOString();
+        const item: CommitmentItem = {
+          id: nextId("cmt"),
+          workspaceId,
+          captureId: captureId ?? null,
+          captureTitle:
+            kind === "morning_braindump"
+              ? "Morning Braindump"
+              : "Evening Speak it down",
+          projectId: null,
+          projectName: null,
+          personId: null,
+          personName: null,
+          direction: "i_owe",
+          text: line,
+          ownerName: "You",
+          evidenceQuote: line,
+          sourceMs: 0,
+          deadlineAt: new Date(Date.now() + 86_400_000).toISOString(),
+          status: "open",
+          timesDeferred: 0,
+          confirmed: true,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        mockCommitments = [item, ...mockCommitments];
+        return item;
+      });
+      const entry: RitualEntryRecord = {
+        id: nextId("rit"),
+        workspaceId,
+        kind,
+        captureId: captureId ?? null,
+        rawText: rawText.trim(),
+        extractedCommitmentCount: createdCommitments.length,
+        createdAt: new Date().toISOString(),
+      };
+      mockRitualEntries = [entry, ...mockRitualEntries];
+      return {
+        entry: structuredClone(entry),
+        createdCommitments: structuredClone(createdCommitments),
+      };
+    },
+    listRitualEntries: async (workspaceId, limit = 20) =>
+      structuredClone(
+        mockRitualEntries
+          .filter((e) => e.workspaceId === workspaceId)
+          .slice(0, limit)
+      ),
+    pushCommitmentToCalendar: async (commitmentId, preferredProvider) => {
+      const item = mockCommitments.find((m) => m.id === commitmentId);
+      if (!item) throw new Error(`Commitment '${commitmentId}' not found`);
+      const provider =
+        preferredProvider ??
+        (googleCalendarTokenSecret
+          ? "google_calendar"
+          : outlookCalendarTokenSecret
+            ? "outlook_calendar"
+            : "ics_export");
+      const externalEventId = `vh-evt-${commitmentId}`;
+      const icsContent =
+        provider === "ics_export"
+          ? [
+              "BEGIN:VCALENDAR",
+              "VERSION:2.0",
+              "PRODID:-//Voice Harness//Deadline Reminder//EN",
+              "BEGIN:VEVENT",
+              `UID:${externalEventId}@voice-harness.local`,
+              `SUMMARY:[VH] ${item.text}`,
+              "END:VEVENT",
+              "END:VCALENDAR",
+            ].join("\r\n")
+          : null;
+      return {
+        commitmentId,
+        provider,
+        externalEventId,
+        eventUrl:
+          provider === "google_calendar"
+            ? `https://calendar.google.com/calendar/event?eid=${externalEventId}`
+            : null,
+        icsContent,
+        message:
+          provider === "ics_export"
+            ? "Generated .ics calendar reminder (connect Google or Outlook Calendar in Settings for direct push)."
+            : `Synced [VH] reminder to ${provider}.`,
+      };
+    },
+    setGithubContextToken: async (token) => {
+      mockGithubToken = token.trim();
+    },
+    clearGithubContextToken: async () => {
+      mockGithubToken = null;
+    },
+    getGithubContextSnapshot: async (workspaceId) => ({
+      workspaceId,
+      hasToken: Boolean(mockGithubToken),
+      ghCliAvailable: true,
+      repos: structuredClone(
+        mockGithubRepos.filter((r) => r.workspaceId === workspaceId)
+      ),
+      items: structuredClone(
+        mockGithubItems.filter((i) => i.workspaceId === workspaceId)
+      ),
+    }),
+    linkGithubRepo: async (workspaceId, ownerRepo, projectId) => {
+      const cleaned = ownerRepo
+        .trim()
+        .replace(/^https?:\/\/github\.com\//i, "")
+        .replace(/\.git$/i, "")
+        .replace(/^\/+|\/+$/g, "");
+      if (!cleaned.includes("/")) {
+        throw new Error("Repository must be in owner/repo format");
+      }
+      const existing = mockGithubRepos.find(
+        (r) =>
+          r.workspaceId === workspaceId &&
+          r.ownerRepo.toLowerCase() === cleaned.toLowerCase()
+      );
+      if (existing) return structuredClone(existing);
+      const repo: LinkedGitHubRepo = {
+        id: nextId("ghrepo"),
+        workspaceId,
+        projectId: projectId ?? null,
+        ownerRepo: cleaned,
+        defaultBranch: "main",
+        enabled: true,
+        lastSyncedAt: new Date().toISOString(),
+        cachedItemCount: 0,
+      };
+      mockGithubRepos = [repo, ...mockGithubRepos];
+      return structuredClone(repo);
+    },
+    unlinkGithubRepo: async (repoId) => {
+      mockGithubRepos = mockGithubRepos.filter((r) => r.id !== repoId);
+      mockGithubItems = mockGithubItems.filter((i) => i.repoId !== repoId);
+    },
+    syncGithubRepo: async (workspaceId, repoId) => {
+      const repo = mockGithubRepos.find(
+        (r) => r.id === repoId && r.workspaceId === workspaceId
+      );
+      if (!repo) throw new Error(`GitHub repo '${repoId}' not found`);
+      let items = mockGithubItems.filter((i) => i.repoId === repoId);
+      if (items.length === 0) {
+        const seeded: GitHubCachedItem = {
+          id: nextId("ghitem"),
+          workspaceId,
+          repoId,
+          ownerRepo: repo.ownerRepo,
+          itemKind: "pr",
+          number: 101,
+          title: `Sync & telemetry cleanup for ${repo.ownerRepo.split("/")[1]}`,
+          state: "open",
+          authorLogin: "maintainer",
+          assignees: ["dion"],
+          reviewers: ["dion"],
+          labels: ["open"],
+          htmlUrl: `https://github.com/${repo.ownerRepo}/pull/101`,
+          updatedAt: new Date().toISOString(),
+        };
+        mockGithubItems = [seeded, ...mockGithubItems];
+        items = [seeded];
+      }
+      repo.lastSyncedAt = new Date().toISOString();
+      repo.cachedItemCount = items.length;
+      return structuredClone(items);
+    },
+    matchLiveContextForText: async (
+      workspaceId,
+      text,
+      activeAttendees = [],
+      currentUserLogin = null,
+      excludeCaptureId = null
+    ) => {
+      const lower = text.toLowerCase();
+      const cards: LiveContextCard[] = [];
+      const numMatches = Array.from(
+        text.matchAll(/(?:#|(?:issue|pr|pull request|ticket)\s*#?\s*)(\d+)/gi)
+      ).map((m) => Number(m[1]));
+
+      for (const item of mockGithubItems) {
+        if (item.workspaceId !== workspaceId) continue;
+        const numHit = numMatches.includes(item.number);
+        const titleWords = item.title
+          .toLowerCase()
+          .split(/[^a-z0-9]+/)
+          .filter((w) => w.length >= 4);
+        const overlap = titleWords.filter((w) => lower.includes(w));
+        if (numHit || overlap.length >= 2) {
+          const isReviewer =
+            currentUserLogin &&
+            item.reviewers.some(
+              (r) => r.toLowerCase() === currentUserLogin.toLowerCase()
+            );
+          cards.push({
+            cardKey: `gh:${item.ownerRepo}#${item.number}`,
+            kind: item.itemKind === "pr" ? "github_pr" : "github_issue",
+            title: `${item.ownerRepo} #${item.number} · ${item.title}`,
+            subtitle: `${item.itemKind.toUpperCase()} · Author: @${item.authorLogin}`,
+            reason: numHit
+              ? isReviewer
+                ? `Mentioned #${item.number} · You are requested reviewer`
+                : `Mentioned #${item.number}`
+              : `Matched topic: ${overlap.slice(0, 2).join(", ")}`,
+            url: item.htmlUrl,
+            captureId: null,
+            confidence: numHit ? 98 : 84,
+          });
+        }
+      }
+
+      const attendeeLowers = activeAttendees.map((a) => a.toLowerCase());
+      for (const cmt of mockCommitments) {
+        if (cmt.workspaceId !== workspaceId || cmt.status !== "open") continue;
+        const personMatch =
+          cmt.personName &&
+          attendeeLowers.some((a) => a.includes(cmt.personName!.toLowerCase()));
+        const textOverlap = cmt.text
+          .toLowerCase()
+          .split(/[^a-z0-9]+/)
+          .filter((w) => w.length >= 4 && lower.includes(w));
+        if (personMatch || textOverlap.length >= 2) {
+          cards.push({
+            cardKey: `cmt:${cmt.id}`,
+            kind: "commitment",
+            title: cmt.text,
+            subtitle: `${cmt.direction === "they_owe" ? "They owe" : "You owe"} · ${cmt.ownerName}`,
+            reason: personMatch
+              ? `Open commitment with ${cmt.personName}`
+              : `Related open commitment`,
+            url: null,
+            captureId: cmt.captureId,
+            confidence: personMatch ? 90 : 78,
+          });
+        }
+      }
+
+      for (const cap of captures) {
+        if (cap.workspaceId !== workspaceId || cap.id === excludeCaptureId) continue;
+        const titleHits = cap.title
+          .toLowerCase()
+          .split(/[^a-z0-9]+/)
+          .filter((w) => w.length >= 4 && lower.includes(w));
+        if (titleHits.length >= 2) {
+          cards.push({
+            cardKey: `cap:${cap.id}`,
+            kind: "past_note",
+            title: cap.title,
+            subtitle: `Past note · ${cap.dateGroup}`,
+            reason: `Discussed ${titleHits.slice(0, 2).join(", ")}`,
+            url: null,
+            captureId: cap.id,
+            confidence: 75,
+          });
+        }
+      }
+
+      return cards
+        .sort((a, b) => b.confidence - a.confidence)
+        .slice(0, 6);
+    },
+    getVoiceyPrefs: async () => structuredClone(mockVoiceyPrefs),
+    updateVoiceyPrefs: async (prefs) => {
+      mockVoiceyPrefs = structuredClone(prefs);
+      return structuredClone(mockVoiceyPrefs);
     },
   };
 

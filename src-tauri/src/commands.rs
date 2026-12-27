@@ -13,6 +13,10 @@ use vh_core::context::{
     AddWorkspaceContextSourceInput, AssembledWorkspaceContext, WorkspaceContextSource,
 };
 use vh_core::export::{ExportedCaptureFiles, WorkspaceExportReport};
+use vh_core::github_context::{
+    GitHubCachedItem, GitHubContextSnapshot, LinkedGitHubRepo, LiveContextCard,
+    VoiceyCompanionPrefs,
+};
 use vh_core::http_range::BackgroundMediaServer;
 use vh_core::hub::{
     ClientRecapDraft, CommitmentItem, PersonHubSummary, PrivateNoteRecord, ProjectHubSummary,
@@ -20,7 +24,9 @@ use vh_core::hub::{
 };
 use vh_core::listener::{CallDetectionProposal, ListenerConfig};
 use vh_core::llm::{ConfigureLlmProviderInput, LlmProviderStatus, LlmSettingsSnapshot};
-use vh_core::local_llm::{LocalLlmConfig, LocalLlmStatusSnapshot, PseudonymizeResult};
+use vh_core::local_llm::{
+    LocalLlmConfig, LocalLlmStatusSnapshot, PseudonymizeResult, SetupProfileMode,
+};
 use vh_core::mcp::McpConnectorStatus;
 use vh_core::media::{IngestMediaRequest, IngestMediaResult, MediaProbeResult};
 use vh_core::memory::{
@@ -41,6 +47,10 @@ use vh_core::polish::{
 use vh_core::retention::{
     AreaRetentionPolicy, ManualCleanupMode, ManualCleanupOutcome, RetentionSweepReport,
 };
+use vh_core::review::{
+    CalendarDeadlinePushResult, RitualAndReviewConfig, RitualEntryRecord, SubmitRitualResult,
+    WeeklyReviewSnapshot,
+};
 use vh_core::search::SearchHit;
 use vh_core::source_rules::{RecordingSetupProposal, SourceRule, UpsertSourceRuleInput};
 use vh_core::tracking::{
@@ -48,6 +58,7 @@ use vh_core::tracking::{
 };
 use vh_core::traits::{AudioInputDevice, DetectedAudioStream};
 use vh_core::transcript::SplitTranscriptBlocks;
+use vh_core::updater::{AppUpdateInfo, DownloadedUpdateBundle};
 use vh_core::{ThemeWatcherHandle, VhService};
 
 pub struct AppState {
@@ -1512,6 +1523,41 @@ pub fn update_local_llm_config(
 }
 
 #[tauri::command]
+pub fn apply_setup_profile(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    profile: SetupProfileMode,
+) -> Result<LocalLlmStatusSnapshot, String> {
+    state
+        .service
+        .apply_setup_profile(&workspace_id, profile)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn install_local_llm_runtime(
+    state: State<'_, AppState>,
+) -> Result<LocalLlmStatusSnapshot, String> {
+    state
+        .service
+        .install_local_llm_runtime(None)
+        .await
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn download_local_llm_model(
+    state: State<'_, AppState>,
+    model_id: String,
+) -> Result<LocalLlmStatusSnapshot, String> {
+    state
+        .service
+        .download_local_llm_model(&model_id, None)
+        .await
+        .map_err(map_err)
+}
+
+#[tauri::command]
 pub fn pseudonymize_capture_for_handoff(
     state: State<'_, AppState>,
     capture_id: String,
@@ -1522,5 +1568,200 @@ pub fn pseudonymize_capture_for_handoff(
         .service
         .pseudonymize_capture_for_handoff(&capture_id, &names, Utc::now())
         .map_err(map_err)
+}
+
+// ============================================================================
+// v1.6 — GitHub Release Updater
+// ============================================================================
+
+#[tauri::command]
+pub async fn check_for_app_update(state: State<'_, AppState>) -> Result<AppUpdateInfo, String> {
+    state
+        .service
+        .check_for_app_update(None, Utc::now())
+        .await
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn download_app_update_asset(
+    state: State<'_, AppState>,
+    info: AppUpdateInfo,
+) -> Result<DownloadedUpdateBundle, String> {
+    state
+        .service
+        .download_app_update_asset(&info)
+        .await
+        .map_err(map_err)
+}
+
+// ============================================================================
+// v1.6 — Personal Review Mode, Rituals & Calendar Deadline Push
+// ============================================================================
+
+#[tauri::command]
+pub fn get_ritual_review_config(
+    state: State<'_, AppState>,
+) -> Result<RitualAndReviewConfig, String> {
+    state.service.get_ritual_review_config().map_err(map_err)
+}
+
+#[tauri::command]
+pub fn update_ritual_review_config(
+    state: State<'_, AppState>,
+    config: RitualAndReviewConfig,
+) -> Result<RitualAndReviewConfig, String> {
+    state
+        .service
+        .update_ritual_review_config(config)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn get_weekly_review(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    period_days: Option<u32>,
+) -> Result<WeeklyReviewSnapshot, String> {
+    state
+        .service
+        .get_weekly_review(&workspace_id, period_days.unwrap_or(7), Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn submit_ritual_dump(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    kind: String,
+    raw_text: String,
+    capture_id: Option<String>,
+) -> Result<SubmitRitualResult, String> {
+    state
+        .service
+        .submit_ritual_dump(&workspace_id, &kind, &raw_text, capture_id, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn list_ritual_entries(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    limit: Option<usize>,
+) -> Result<Vec<RitualEntryRecord>, String> {
+    state
+        .service
+        .list_ritual_entries(&workspace_id, limit.unwrap_or(20))
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn push_commitment_to_calendar(
+    state: State<'_, AppState>,
+    commitment_id: String,
+    preferred_provider: Option<String>,
+) -> Result<CalendarDeadlinePushResult, String> {
+    state
+        .service
+        .push_commitment_to_calendar(&commitment_id, preferred_provider.as_deref(), None, Utc::now())
+        .await
+        .map_err(map_err)
+}
+
+// ============================================================================
+// v1.6 — GitHub Repo Context & Floating Voicey Companion
+// ============================================================================
+
+#[tauri::command]
+pub fn set_github_context_token(
+    state: State<'_, AppState>,
+    token: String,
+) -> Result<(), String> {
+    state
+        .service
+        .set_github_context_token(&token)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn clear_github_context_token(state: State<'_, AppState>) -> Result<(), String> {
+    state.service.clear_github_context_token().map_err(map_err)
+}
+
+#[tauri::command]
+pub fn get_github_context_snapshot(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<GitHubContextSnapshot, String> {
+    state
+        .service
+        .get_github_context_snapshot(&workspace_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn link_github_repo(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    owner_repo: String,
+    project_id: Option<String>,
+) -> Result<LinkedGitHubRepo, String> {
+    state
+        .service
+        .link_github_repo(&workspace_id, &owner_repo, project_id, Utc::now())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn unlink_github_repo(state: State<'_, AppState>, repo_id: String) -> Result<(), String> {
+    state.service.unlink_github_repo(&repo_id).map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn sync_github_repo(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    repo_id: String,
+) -> Result<Vec<GitHubCachedItem>, String> {
+    state
+        .service
+        .sync_github_repo(&workspace_id, &repo_id, None, Utc::now())
+        .await
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn match_live_context_for_text(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    text: String,
+    active_attendees: Option<Vec<String>>,
+    current_user_login: Option<String>,
+    exclude_capture_id: Option<String>,
+) -> Result<Vec<LiveContextCard>, String> {
+    let attendees = active_attendees.unwrap_or_default();
+    state
+        .service
+        .match_live_context_for_text(
+            &workspace_id,
+            &text,
+            &attendees,
+            current_user_login.as_deref(),
+            exclude_capture_id.as_deref(),
+        )
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn get_voicey_prefs(state: State<'_, AppState>) -> Result<VoiceyCompanionPrefs, String> {
+    state.service.get_voicey_prefs().map_err(map_err)
+}
+
+#[tauri::command]
+pub fn update_voicey_prefs(
+    state: State<'_, AppState>,
+    prefs: VoiceyCompanionPrefs,
+) -> Result<VoiceyCompanionPrefs, String> {
+    state.service.update_voicey_prefs(prefs).map_err(map_err)
 }
 

@@ -414,15 +414,13 @@ describe("Voice Harness v1.2 Minimal Glassy Experience", () => {
     expect(dialog.querySelector("select")).toBeNull();
 
     const localLlmSection = within(dialog).getByLabelText("Local polishing LLM engine");
-    const presetTrigger = within(localLlmSection).getByRole("button", {
-      name: "Local polishing LLM preset",
-    });
-    await user.click(presetTrigger);
     await user.click(
-      await within(localLlmSection).findByRole("option", { name: /Gemma 4 12B/i })
+      within(localLlmSection).getByRole("button", {
+        name: "Install Local AI Engine",
+      })
     );
     expect(
-      await within(dialog).findByText(/Local polishing model preset updated/i)
+      await within(dialog).findByText(/Local AI engine \(llama-server\) installed/i)
     ).toBeInTheDocument();
 
     await user.click(
@@ -435,5 +433,143 @@ describe("Voice Harness v1.2 Minimal Glassy Experience", () => {
     expect(
       await within(dialog).findByText(/Call listener set to Auto-Record/i)
     ).toBeInTheDocument();
+  });
+
+  it("supports v1.6 3-Mode Setup, 1-Click Local AI Model Download, GitHub Context, Updates, Review Mode, Rituals + Calendar Push, and Voicey Companion", async () => {
+    const user = userEvent.setup();
+    const client = createInMemoryIpcClient();
+    render(<App client={client} initialView="notes" />);
+
+    await screen.findByRole("complementary", { name: "Library navigation" });
+
+    // 1. Settings -> 3-Mode Setup Profile, Cloud STT fallback, 1-Click Muse Glimmer download
+    await user.click(screen.getByRole("button", { name: "Open Settings" }));
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    expect(dialog.querySelector("select")).toBeNull();
+
+    const profileSection = within(dialog).getByLabelText("Processing mode profile");
+    await user.click(
+      within(profileSection).getByRole("button", { name: /Cloud API \(Low-RAM\)/i })
+    );
+    expect(
+      await within(dialog).findByLabelText("Cloud speech-to-text configuration")
+    ).toBeInTheDocument();
+
+    // Switch back to 100% Local and download Meta Muse Glimmer 1.5 (30B)
+    await user.click(
+      within(profileSection).getByRole("button", { name: /100% Local/i })
+    );
+    const localLlmCard = within(dialog).getByLabelText("Local polishing LLM engine");
+    expect(
+      within(localLlmCard).getByText("Meta Muse Glimmer 1.5 (30B)")
+    ).toBeInTheDocument();
+    expect(
+      within(localLlmCard).getByText("Gemma 4 E4B Instruct")
+    ).toBeInTheDocument();
+    const dlBtns = within(localLlmCard).getAllByRole("button", { name: "Download" });
+    await user.click(dlBtns[0]);
+    expect(
+      await within(dialog).findByText(/Downloaded Gemma 4 E4B Instruct/i)
+    ).toBeInTheDocument();
+
+    // 2. Connectors -> GitHub Repository Context (Link & Sync)
+    await user.click(
+      within(dialog).getByRole("button", { name: "Notion & Connectors" })
+    );
+    const ghCard = within(dialog).getByLabelText("GitHub repository context");
+    expect(within(ghCard).getByText("diononline-un/heroflow-skills")).toBeInTheDocument();
+    await user.type(
+      within(ghCard).getByLabelText("GitHub repository slug"),
+      "acme/voice-api"
+    );
+    await user.click(within(ghCard).getByRole("button", { name: "Link Repo" }));
+    expect(await within(ghCard).findByText("acme/voice-api")).toBeInTheDocument();
+
+    // 3. Appearance -> Voicey Companion & App Updates (GitHub Releases)
+    await user.click(
+      within(dialog).getByRole("button", { name: "Audio, Storage & Look" })
+    );
+    const voiceyCard = within(dialog).getByLabelText("Voicey floating companion");
+    expect(within(voiceyCard).getByText(/open-floating true/i)).toBeInTheDocument();
+
+    const updatesCard = within(dialog).getByLabelText(
+      "App updates and GitHub releases"
+    );
+    await user.click(
+      within(updatesCard).getByRole("button", { name: "Check for Updates" })
+    );
+    expect(
+      await within(updatesCard).findByText(/Voice Harness v1\.6\.0/i)
+    ).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Close settings" }));
+
+    // 4. Personal Review Mode (Mon/Fri audit, filler words, tone mirror)
+    await user.click(screen.getByRole("button", { name: /^Review$/i }));
+    const reviewRegion = await screen.findByRole("region", {
+      name: "Personal Review",
+    });
+    expect(
+      within(reviewRegion).getByText(/Private Speech & Clarity Check/i)
+    ).toBeInTheDocument();
+    expect(
+      within(reviewRegion).getAllByText(/eigentlich/i).length
+    ).toBeGreaterThan(0);
+    expect(
+      within(reviewRegion).getByText(/Private Energy & Tone Mirror/i)
+    ).toBeInTheDocument();
+
+    // 5. Morning Braindump Ritual Modal -> extract commitments -> Push to Calendar
+    await user.click(
+      within(reviewRegion).getByRole("button", { name: /Morning Dump/i })
+    );
+    const ritualDialog = await screen.findByRole("dialog", {
+      name: "Daily Rituals",
+    });
+    await user.type(
+      within(ritualDialog).getByLabelText("Braindump text"),
+      "- Message Bob about Heroflow PR 555\n- Review PipeWire latency numbers"
+    );
+    await user.click(
+      within(ritualDialog).getByRole("button", {
+        name: /Extract Commitments & Close Loops/i,
+      })
+    );
+    expect(
+      (
+        await within(ritualDialog).findAllByText(
+          /Message Bob about Heroflow PR 555/i
+        )
+      ).length
+    ).toBeGreaterThan(0);
+    const calPushBtns = within(ritualDialog).getAllByRole("button", {
+      name: /Push to Calendar/i,
+    });
+    await user.click(calPushBtns[0]);
+    expect(
+      await within(ritualDialog).findByText(/Generated \.ics calendar reminder/i)
+    ).toBeInTheDocument();
+    await user.click(
+      within(ritualDialog).getByRole("button", { name: "Close Daily Rituals" })
+    );
+
+    // 6. Voicey Floating Companion -> scan & surface Heroflow Skills PR 555
+    const voiceyOrb = screen.getByRole("button", {
+      name: /Toggle Voicey assistant/i,
+    });
+    if (voiceyOrb.getAttribute("aria-expanded") !== "true") {
+      await user.click(voiceyOrb);
+    }
+    const voiceyPanel = await screen.findByRole("region", {
+      name: /Voicey context suggestions/i,
+    });
+    const scanBtn = within(voiceyPanel).queryByRole("button", {
+      name: /Check Context/i,
+    });
+    if (scanBtn) {
+      await user.click(scanBtn);
+    }
+    expect(
+      (await within(voiceyPanel).findAllByText(/heroflow-skills/i)).length
+    ).toBeGreaterThan(0);
   });
 });

@@ -39,6 +39,7 @@ jobs:
             curl \
             wget \
             file \
+            ffmpeg \
             pkg-config \
             libssl-dev \
             libxdo-dev \

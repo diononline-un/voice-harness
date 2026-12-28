@@ -72,10 +72,12 @@ use crate::paste::{paste_dictated_text as run_wayland_paste, DictationPasteResul
 
 pub const UPDATE_DOWNLOAD_PROGRESS_EVENT: &str = "vh://update-download-progress";
 pub const LOCAL_LLM_DOWNLOAD_PROGRESS_EVENT: &str = "vh://local-llm-download-progress";
+pub const SYNC_UPDATED_EVENT: &str = "vh://sync-updated";
 
 pub struct AppState {
     pub service: VhService,
     pub _theme_watcher: Mutex<Option<ThemeWatcherHandle>>,
+    pub _sync_watcher: Mutex<Option<vh_core::sync::SyncWatcherHandle>>,
     pub media_server: BackgroundMediaServer,
 }
 
@@ -86,6 +88,7 @@ impl AppState {
         Self {
             service,
             _theme_watcher: Mutex::new(watcher),
+            _sync_watcher: Mutex::new(None),
             media_server,
         }
     }
@@ -1295,6 +1298,36 @@ pub async fn list_audio_input_devices(
 }
 
 #[tauri::command]
+pub async fn list_audio_output_devices(
+    state: State<'_, AppState>,
+) -> Result<Vec<vh_core::traits::AudioOutputDevice>, String> {
+    state
+        .service
+        .list_audio_output_devices()
+        .await
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn get_virtual_output_status(
+    state: State<'_, AppState>,
+) -> Result<vh_core::pipewire_virtual_sink::VirtualOutputStatus, String> {
+    state.service.get_virtual_output_status().map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn update_virtual_output_config(
+    state: State<'_, AppState>,
+    config: vh_core::pipewire_virtual_sink::VirtualOutputConfig,
+) -> Result<vh_core::pipewire_virtual_sink::VirtualOutputStatus, String> {
+    state
+        .service
+        .update_virtual_output_config(config)
+        .await
+        .map_err(map_err)
+}
+
+#[tauri::command]
 pub fn set_google_calendar_token(
     state: State<'_, AppState>,
     token: String,
@@ -1510,7 +1543,28 @@ pub fn send_desktop_notification(title: String, body: String) -> Result<bool, St
             .spawn();
         Ok(status.is_ok())
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+        let script = format!(
+            "display notification \"{}\" with title \"{}\"",
+            esc(&body),
+            esc(&title)
+        );
+        let status = std::process::Command::new("osascript")
+            .args(["-e", &script])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        return Ok(status.is_ok());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = (title, body);
+        return Ok(false);
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         let _ = (title, body);
         Ok(false)
@@ -2078,3 +2132,99 @@ pub fn build_notion_ready_markdown(
         .map_err(map_err)
 }
 
+pub fn start_sync_watcher_for_workspace(
+    app: tauri::AppHandle,
+    service: VhService,
+    workspace_id: String,
+) -> Option<vh_core::sync::SyncWatcherHandle> {
+    let last_run = std::sync::Arc::new(Mutex::new(None::<std::time::Instant>));
+    let svc_cb = service.clone();
+    let ws_cb = workspace_id.clone();
+    service
+        .watch_workspace_sync_folder(&workspace_id, move || {
+            let debounce = VhService::sync_debounce_interval();
+            if let Ok(mut guard) = last_run.lock() {
+                let now = std::time::Instant::now();
+                if let Some(prev) = *guard {
+                    if now.duration_since(prev) < debounce {
+                        return;
+                    }
+                }
+                *guard = Some(now);
+            }
+            let svc_run = svc_cb.clone();
+            let ws_run = ws_cb.clone();
+            let app_run = app.clone();
+            std::thread::spawn(move || {
+                if let Ok(rep) = svc_run.run_sync_now(&ws_run) {
+                    if rep.pulled_ops > 0 {
+                        let _ = app_run.emit(SYNC_UPDATED_EVENT, &rep);
+                    }
+                }
+            });
+        })
+        .ok()
+        .flatten()
+}
+
+#[tauri::command]
+pub fn get_sync_status(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<vh_core::sync::SyncStatusSnapshot, String> {
+    state.service.get_sync_status(&workspace_id).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn configure_sync(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    input: vh_core::sync::ConfigureSyncInput,
+) -> Result<vh_core::sync::SyncStatusSnapshot, String> {
+    let ws_id = input.workspace_id.clone();
+    let snap = state.service.configure_sync(input).map_err(map_err)?;
+    let next_watcher = if snap.enabled && snap.auto_watch && snap.has_sync_key {
+        start_sync_watcher_for_workspace(app, state.service.clone(), ws_id)
+    } else {
+        None
+    };
+    if let Ok(mut guard) = state._sync_watcher.lock() {
+        *guard = next_watcher;
+    }
+    Ok(snap)
+}
+
+#[tauri::command]
+pub fn run_sync_now(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<vh_core::sync::SyncRunReport, String> {
+    let report = state.service.run_sync_now(&workspace_id).map_err(map_err)?;
+    if report.pulled_ops > 0 {
+        let _ = app.emit(SYNC_UPDATED_EVENT, &report);
+    }
+    Ok(report)
+}
+
+#[tauri::command]
+pub fn clear_sync_key(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<vh_core::sync::SyncStatusSnapshot, String> {
+    if let Ok(mut guard) = state._sync_watcher.lock() {
+        *guard = None;
+    }
+    state.service.clear_sync_key(&workspace_id).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn fetch_synced_audio_blob(
+    state: State<'_, AppState>,
+    capture_id: String,
+) -> Result<vh_core::sync::SyncBlobFetchResult, String> {
+    state
+        .service
+        .fetch_synced_audio_blob(&capture_id)
+        .map_err(map_err)
+}

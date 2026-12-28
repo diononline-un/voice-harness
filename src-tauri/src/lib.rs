@@ -39,14 +39,58 @@ pub fn resolve_app_paths(
     (db_path, config_dir)
 }
 
+/// Resolves platform-idiomatic `(db_path, config_dir)` across Linux, macOS, and Windows.
+pub fn resolve_platform_app_paths(
+    os: &str,
+    xdg_config_home: Option<&str>,
+    xdg_data_home: Option<&str>,
+    home_dir: Option<&str>,
+    appdata: Option<&str>,
+    localappdata: Option<&str>,
+) -> (PathBuf, PathBuf) {
+    let base_home = home_dir
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(env::temp_dir);
+    match os {
+        "macos" => {
+            let support = base_home
+                .join("Library")
+                .join("Application Support")
+                .join("voice-harness");
+            (support.join("archive.db"), support)
+        }
+        "windows" => {
+            let cfg_root = appdata
+                .filter(|s| !s.trim().is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| base_home.join("AppData").join("Roaming"));
+            let data_root = localappdata
+                .filter(|s| !s.trim().is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| base_home.join("AppData").join("Local"));
+            (
+                data_root.join("voice-harness").join("archive.db"),
+                cfg_root.join("voice-harness"),
+            )
+        }
+        _ => resolve_app_paths(xdg_config_home, xdg_data_home, home_dir),
+    }
+}
+
 pub fn run_mcp() -> vh_core::VhResult<()> {
     let xdg_cfg = env::var("XDG_CONFIG_HOME").ok();
     let xdg_data = env::var("XDG_DATA_HOME").ok();
-    let home = env::var("HOME").ok();
-    let (db_path, config_dir) = resolve_app_paths(
+    let home = env::var("HOME").or_else(|_| env::var("USERPROFILE")).ok();
+    let appdata = env::var("APPDATA").ok();
+    let localappdata = env::var("LOCALAPPDATA").ok();
+    let (db_path, config_dir) = resolve_platform_app_paths(
+        env::consts::OS,
         xdg_cfg.as_deref(),
         xdg_data.as_deref(),
         home.as_deref(),
+        appdata.as_deref(),
+        localappdata.as_deref(),
     );
     let service = VhService::open(&db_path, &config_dir)?;
     let _ = service.ensure_seeded(chrono::Utc::now())?;
@@ -60,11 +104,16 @@ pub fn run() {
         .setup(|app| {
             let xdg_cfg = env::var("XDG_CONFIG_HOME").ok();
             let xdg_data = env::var("XDG_DATA_HOME").ok();
-            let home = env::var("HOME").ok();
-            let (db_path, config_dir) = resolve_app_paths(
+            let home = env::var("HOME").or_else(|_| env::var("USERPROFILE")).ok();
+            let appdata = env::var("APPDATA").ok();
+            let localappdata = env::var("LOCALAPPDATA").ok();
+            let (db_path, config_dir) = resolve_platform_app_paths(
+                env::consts::OS,
                 xdg_cfg.as_deref(),
                 xdg_data.as_deref(),
                 home.as_deref(),
+                appdata.as_deref(),
+                localappdata.as_deref(),
             );
 
             let service = VhService::open(&db_path, &config_dir)
@@ -80,11 +129,37 @@ pub fn run() {
                 })
                 .ok();
 
-            app.manage(AppState::new(service, watcher));
+            let app_state = AppState::new(service.clone(), watcher);
+            if let Ok(boot_ws) = service.list_workspaces() {
+                if let Some(first_ws) = boot_ws.first() {
+                    if let Ok(st) = service.get_sync_status(&first_ws.id) {
+                        if st.enabled && st.auto_watch && st.has_sync_key {
+                            let sw = commands::start_sync_watcher_for_workspace(
+                                app.handle().clone(),
+                                service.clone(),
+                                first_ws.id.clone(),
+                            );
+                            if let Ok(mut guard) = app_state._sync_watcher.lock() {
+                                *guard = sw;
+                            }
+                        }
+                    }
+                }
+            }
+            app.manage(app_state);
 
             tray_and_trigger::start_control_socket_listener(app.handle().clone());
             tray_and_trigger::install_sigusr2_trigger(app.handle().clone());
             let _ = tray_and_trigger::setup_system_tray(app);
+
+            let service_for_vo = service.clone();
+            if let Ok(vo_cfg) = service_for_vo.get_virtual_output_config() {
+                if vo_cfg.enabled {
+                    tauri::async_runtime::spawn(async move {
+                        let _ = service_for_vo.update_virtual_output_config(vo_cfg).await;
+                    });
+                }
+            }
 
             let args: Vec<String> = env::args().collect();
             if tray_and_trigger::has_start_hidden_flag(&args) {
@@ -274,11 +349,20 @@ pub fn run() {
             commands::set_tray_recording_state,
             commands::auto_tag_and_classify_capture,
             commands::build_notion_ready_markdown,
+            commands::list_audio_output_devices,
+            commands::get_virtual_output_status,
+            commands::update_virtual_output_config,
+            commands::get_sync_status,
+            commands::configure_sync,
+            commands::run_sync_now,
+            commands::clear_sync_key,
+            commands::fetch_synced_audio_blob,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Voice Harness Tauri application")
         .run(|_app_handle, event| {
             if let tauri::RunEvent::Exit = event {
+                vh_core::pipewire_virtual_sink::shutdown_virtual_output_sink();
                 tray_and_trigger::cleanup_control_socket();
                 vh_core::local_llm::shutdown_managed_local_llm_sidecar();
                 vh_core::transcription::unload_warm_native_sessions();

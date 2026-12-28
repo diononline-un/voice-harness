@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/vh-core", "src-tauri"]
 
 [workspace.package]
-version = "1.9.0"
+version = "2.0.0"
 edition = "2021"
 license = "MIT"
 rust-version = "1.77"
@@ -11,6 +11,9 @@ rust-version = "1.77"
 [workspace.dependencies]
 vh-core = { path = "crates/vh-core" }
 async-trait = "0.1"
+argon2 = "0.5"
+base64 = "0.22"
+chacha20poly1305 = "0.10"
 chrono = { version = "0.4", features = ["serde"] }
 getrandom = "0.3"
 libc = "0.2"

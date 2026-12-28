@@ -73,6 +73,56 @@ pub fn render_linux_autostart_desktop_entry(exec_path: &str) -> String {
     )
 }
 
+pub fn render_macos_launch_agent_plist(exec_path: &str) -> String {
+    let trimmed = if exec_path.trim().is_empty() {
+        "/Applications/Voice Harness.app/Contents/MacOS/voice-harness"
+    } else {
+        exec_path.trim()
+    };
+    let esc = trimmed
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+         <plist version=\"1.0\">\n\
+         <dict>\n\
+           <key>Label</key><string>io.voiceharness.desktop</string>\n\
+           <key>ProgramArguments</key>\n\
+           <array>\n\
+             <string>{esc}</string>\n\
+             <string>--start-hidden</string>\n\
+           </array>\n\
+           <key>RunAtLoad</key><true/>\n\
+         </dict>\n\
+         </plist>\n"
+    )
+}
+
+pub fn build_windows_autostart_reg_args(exec_path: &str) -> Vec<String> {
+    let trimmed = if exec_path.trim().is_empty() {
+        "voice-harness.exe"
+    } else {
+        exec_path.trim()
+    };
+    vec![
+        "add".to_string(),
+        "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run".to_string(),
+        "/v".to_string(),
+        "VoiceHarness".to_string(),
+        "/t".to_string(),
+        "REG_SZ".to_string(),
+        "/d".to_string(),
+        format!("\"{trimmed}\" --start-hidden"),
+        "/f".to_string(),
+    ]
+}
+
+pub fn windows_control_pipe_name() -> &'static str {
+    r"\\.\pipe\voice-harness-ctl"
+}
+
 #[cfg(any(target_os = "linux", test))]
 fn resolve_linux_autostart_entry_path(
     xdg_config_home: Option<&str>,
@@ -125,7 +175,55 @@ pub fn sync_linux_login_autostart(enabled: bool) -> Result<(), String> {
         }
         Ok(())
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        let home = env::var("HOME").map_err(|_| "HOME is not set".to_string())?;
+        let plist_path = PathBuf::from(home)
+            .join("Library")
+            .join("LaunchAgents")
+            .join("io.voiceharness.desktop.plist");
+        if enabled {
+            let exec_path = env::current_exe()
+                .ok()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if let Some(parent) = plist_path.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("Failed to create LaunchAgents dir: {e}"))?;
+            }
+            std::fs::write(&plist_path, render_macos_launch_agent_plist(&exec_path))
+                .map_err(|e| format!("Failed to write LaunchAgent plist: {e}"))?;
+        } else if let Err(e) = std::fs::remove_file(&plist_path) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                return Err(format!("Failed to remove LaunchAgent plist: {e}"));
+            }
+        }
+        return Ok(());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if enabled {
+            let exec_path = env::current_exe()
+                .ok()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let _ = std::process::Command::new("reg")
+                .args(build_windows_autostart_reg_args(&exec_path))
+                .output();
+        } else {
+            let _ = std::process::Command::new("reg")
+                .args([
+                    "delete",
+                    "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+                    "/v",
+                    "VoiceHarness",
+                    "/f",
+                ])
+                .output();
+        }
+        return Ok(());
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         let _ = enabled;
         Ok(())
@@ -180,6 +278,15 @@ pub fn control_socket_path() -> PathBuf {
         let trimmed = dir.trim();
         if !trimmed.is_empty() {
             return PathBuf::from(trimmed).join("voice-harness.ctl.sock");
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(tmp) = env::var("TMPDIR") {
+            let trimmed = tmp.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed).join("voice-harness.ctl.sock");
+            }
         }
     }
     #[cfg(unix)]

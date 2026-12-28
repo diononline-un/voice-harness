@@ -8,6 +8,7 @@ import type {
   Area,
   AreaRetentionPolicy,
   AudioInputDevice,
+  AudioOutputDevice,
   CaptureWorkbenchPrefs,
   CloudSttProvider,
   ConfirmMemoryCardInput,
@@ -37,6 +38,9 @@ import type {
   SkillMiningReport,
   SkillStatus,
   SkillsPrefs,
+  SyncRunReport,
+  SyncStatusSnapshot,
+  ConfigureSyncInput,
   ThemeKey,
   TranscriptionEngineSnapshot,
   UpcomingCalendarSnapshot,
@@ -44,6 +48,8 @@ import type {
   UpdateDownloadProgress,
   UpsertHarnessSkillInput,
   UpsertHarnessVocabInput,
+  VirtualOutputConfig,
+  VirtualOutputStatus,
   VoiceyCompanionPrefs,
   WaylandKeybindSnippets,
   WorkspaceContextSource,
@@ -55,12 +61,14 @@ import { GlassSelect } from "./GlassSelect";
 import { IconClose } from "./Icons";
 import { MemorySection } from "./MemorySection";
 import { SkillsSection } from "./SkillsSection";
+import { SyncSettingsSection } from "./SyncSettingsSection";
 
 export type SettingsTab =
   | "models"
   | "skills"
   | "calendar"
   | "connectors"
+  | "sync"
   | "appearance";
 
 export interface SettingsModalProps {
@@ -80,6 +88,13 @@ export interface SettingsModalProps {
   onUpdateCapturePrefs: (prefs: CaptureWorkbenchPrefs) => Promise<void>;
   audioInputDevices: AudioInputDevice[];
   onRefreshAudioDevices: () => Promise<void>;
+  audioOutputDevices?: AudioOutputDevice[];
+  virtualOutputStatus?: VirtualOutputStatus | null;
+  onUpdateVirtualOutputConfig?: (config: VirtualOutputConfig) => Promise<void>;
+  syncStatus?: SyncStatusSnapshot | null;
+  onConfigureSync?: (input: ConfigureSyncInput) => Promise<SyncStatusSnapshot>;
+  onRunSyncNow?: () => Promise<SyncRunReport>;
+  onClearSyncKey?: () => Promise<SyncStatusSnapshot>;
   retentionPolicies: AreaRetentionPolicy[];
   onUpdateRetentionPolicy: (
     area: Area,
@@ -188,6 +203,7 @@ const SETTINGS_TABS: ReadonlyArray<readonly [SettingsTab, string]> = [
   ["skills", "Skills & Memory"],
   ["calendar", "Calendars"],
   ["connectors", "Connectors"],
+  ["sync", "Sync"],
   ["appearance", "Audio & Look"],
 ];
 
@@ -339,6 +355,13 @@ export function SettingsModal({
   onUpdateCapturePrefs,
   audioInputDevices,
   onRefreshAudioDevices,
+  audioOutputDevices = [],
+  virtualOutputStatus = null,
+  onUpdateVirtualOutputConfig,
+  syncStatus = null,
+  onConfigureSync,
+  onRunSyncNow,
+  onClearSyncKey,
   retentionPolicies,
   onUpdateRetentionPolicy,
   onRunRetentionSweep,
@@ -1969,6 +1992,17 @@ export function SettingsModal({
             </div>
           )}
 
+          {tab === "sync" && onConfigureSync && onRunSyncNow && onClearSyncKey && (
+            <SyncSettingsSection
+              workspaceId={activeWorkspaceId}
+              status={syncStatus}
+              onConfigureSync={onConfigureSync}
+              onRunSyncNow={onRunSyncNow}
+              onClearSyncKey={onClearSyncKey}
+              onNotice={(msg) => setNotice(msg)}
+            />
+          )}
+
           {tab === "appearance" && (
             <div className="vh-settings-stack">
               <div className="vh-setting-card">
@@ -2073,6 +2107,138 @@ export function SettingsModal({
                     </button>
                   </div>
                 </div>
+
+                {virtualOutputStatus && onUpdateVirtualOutputConfig && (
+                  <div
+                    className="vh-field-stack"
+                    aria-label="Virtual audio output routing"
+                  >
+                    <div className="vh-setting-row">
+                      <div className="vh-setting-copy">
+                        <h3 className="vh-setting-heading">
+                          Enable &ldquo;Voice Harness Output&rdquo; Virtual Device
+                        </h3>
+                        <p className="vh-muted-copy">
+                          {virtualOutputStatus.platformNote}
+                        </p>
+                      </div>
+                      <GlassSwitch
+                        checked={virtualOutputStatus.enabled}
+                        label="Enable Voice Harness Output virtual device"
+                        onChange={(enabled) =>
+                          void runAction(
+                            "vo-toggle",
+                            () =>
+                              onUpdateVirtualOutputConfig({
+                                enabled,
+                                passthroughSinkId:
+                                  virtualOutputStatus.passthroughSinkId,
+                                autoTapOnRecord:
+                                  virtualOutputStatus.autoTapOnRecord,
+                              }),
+                            enabled
+                              ? "Voice Harness Output enabled."
+                              : "Voice Harness Output disabled."
+                          )
+                        }
+                      />
+                    </div>
+
+                    <div className="vh-setting-row">
+                      <div className="vh-setting-copy">
+                        <h3 className="vh-setting-heading">
+                          Passthrough Hardware Output
+                        </h3>
+                        <p className="vh-muted-copy num">
+                          {virtualOutputStatus.active
+                            ? `Active · ~${virtualOutputStatus.estimatedLatencyMs.toFixed(1)} ms quantum · ${
+                                virtualOutputStatus.hasActiveSignal
+                                  ? "Signal detected"
+                                  : "Idle"
+                              }`
+                            : virtualOutputStatus.enabled
+                              ? `Armed for ${virtualOutputStatus.effectivePassthroughLabel} · ~${virtualOutputStatus.estimatedLatencyMs.toFixed(1)} ms`
+                              : "Select your real speakers or headphones (never self-routed)."}
+                        </p>
+                      </div>
+                      <GlassSelect
+                        value={virtualOutputStatus.effectivePassthroughId || "default"}
+                        options={(audioOutputDevices.length > 0
+                          ? audioOutputDevices
+                          : [
+                              {
+                                id: "default",
+                                name: "Follow System Default",
+                                description:
+                                  "Routes passthrough to active desktop speakers or headphones",
+                                isDefault: true,
+                                isVirtual: false,
+                              },
+                            ]
+                        )
+                          .filter((d) => !d.isVirtual)
+                          .map((d) => ({
+                            value: d.id,
+                            label: d.name,
+                            hint: d.isDefault ? "Default" : undefined,
+                          }))}
+                        ariaLabel="Passthrough hardware output"
+                        align="right"
+                        className="vh-setting-select"
+                        onChange={(nextSinkId) =>
+                          void runAction(
+                            "vo-sink",
+                            () =>
+                              onUpdateVirtualOutputConfig({
+                                enabled: virtualOutputStatus.enabled,
+                                passthroughSinkId:
+                                  nextSinkId === "default" ? null : nextSinkId,
+                                autoTapOnRecord:
+                                  virtualOutputStatus.autoTapOnRecord,
+                              }),
+                            "Passthrough hardware output updated."
+                          )
+                        }
+                      />
+                    </div>
+
+                    <div className="vh-setting-row">
+                      <div className="vh-setting-copy">
+                        <h3 className="vh-setting-heading">
+                          Auto-tap Virtual Output on Record Meeting
+                        </h3>
+                        <p className="vh-muted-copy">
+                          Capture Track 1 directly from Voice Harness Output monitor ports.
+                        </p>
+                      </div>
+                      <GlassSwitch
+                        checked={virtualOutputStatus.autoTapOnRecord}
+                        label="Auto-tap Voice Harness Output on Record Meeting"
+                        onChange={(autoTapOnRecord) =>
+                          void runAction(
+                            "vo-autotap",
+                            () =>
+                              onUpdateVirtualOutputConfig({
+                                enabled: virtualOutputStatus.enabled,
+                                passthroughSinkId:
+                                  virtualOutputStatus.passthroughSinkId,
+                                autoTapOnRecord,
+                              }),
+                            autoTapOnRecord
+                              ? "Auto-tap enabled for meetings."
+                              : "Auto-tap disabled."
+                          )
+                        }
+                      />
+                    </div>
+
+                    {virtualOutputStatus.failoverNotice && (
+                      <p className="vh-muted-copy" role="status">
+                        {virtualOutputStatus.failoverNotice}
+                      </p>
+                    )}
+                  </div>
+                )}
 
                 <div className="vh-setting-row">
                   <div className="vh-setting-copy">
@@ -2683,7 +2849,7 @@ export function SettingsModal({
                     <div className="vh-setting-copy">
                       <h3 className="vh-setting-heading">App Updates</h3>
                       <p className="vh-muted-copy">
-                        <strong className="num">v{localUpdateInfo?.currentVersion ?? "1.9.0"}</strong>
+                        <strong className="num">v{localUpdateInfo?.currentVersion ?? "2.0.0"}</strong>
                         {localUpdateInfo
                           ? ` · ${localUpdateInfo.installChannel} · Latest v${localUpdateInfo.latestVersion}`
                           : " · GitHub Releases"}

@@ -31,6 +31,44 @@ pub enum LinuxInstallChannel {
     Deb,
     Rpm,
     ArchOrSource,
+    MacOsDmg,
+    MacOsAppTarGz,
+    WindowsMsi,
+    WindowsNsis,
+}
+
+pub type InstallChannel = LinuxInstallChannel;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnifiedManifestPlatformEntry {
+    pub signature: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnifiedLatestManifest {
+    pub version: String,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub pub_date: String,
+    pub platforms: std::collections::BTreeMap<String, UnifiedManifestPlatformEntry>,
+}
+
+/// Parses a multi-OS `latest.json` updater manifest and extracts the entry for `platform_key`
+/// (`linux-x86_64`, `darwin-aarch64`, or `windows-x86_64`).
+pub fn parse_unified_latest_manifest_json(
+    raw: &str,
+    platform_key: &str,
+) -> VhResult<(String, UnifiedManifestPlatformEntry)> {
+    let manifest: UnifiedLatestManifest = serde_json::from_str(raw)
+        .map_err(|e| VhError::Validation(format!("Invalid unified latest.json manifest: {e}")))?;
+    let entry = manifest.platforms.get(platform_key).cloned().ok_or_else(|| {
+        VhError::NotFound(format!(
+            "Platform '{platform_key}' not present in latest.json manifest"
+        ))
+    })?;
+    Ok((normalize_version_display(&manifest.version), entry))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -185,14 +223,39 @@ pub fn detect_linux_install_channel() -> LinuxInstallChannel {
     )
 }
 
+/// Detects the packaging channel across Linux, macOS, and Windows.
+pub fn detect_install_channel() -> InstallChannel {
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(exe) = std::env::current_exe() {
+            if exe.to_string_lossy().contains(".app/Contents/MacOS") {
+                return InstallChannel::MacOsAppTarGz;
+            }
+        }
+        return InstallChannel::MacOsDmg;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(parent) = exe.parent() {
+                if parent.join("uninstall.exe").is_file() {
+                    return InstallChannel::WindowsNsis;
+                }
+            }
+        }
+        return InstallChannel::WindowsMsi;
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        detect_linux_install_channel()
+    }
+}
+
 fn asset_has_extension(name: &str, ext_lower: &str) -> bool {
     name.trim().to_ascii_lowercase().ends_with(ext_lower)
 }
 
 /// Selects the best GitHub release asset `(name, download_url, size_bytes)` for `channel`.
-///
-/// Picks `.AppImage` for `AppImage`, `.deb` for `Deb`, and `.rpm` for `Rpm`, falling back
-/// to `.AppImage` and then `.deb` when an exact channel asset is unavailable.
 pub fn select_release_asset_for_channel(
     assets: &[(String, String, u64)],
     channel: LinuxInstallChannel,
@@ -202,6 +265,10 @@ pub fn select_release_asset_for_channel(
         LinuxInstallChannel::Deb => &[".deb", ".appimage"],
         LinuxInstallChannel::Rpm => &[".rpm", ".appimage", ".deb"],
         LinuxInstallChannel::ArchOrSource => &[".appimage", ".deb"],
+        LinuxInstallChannel::MacOsAppTarGz => &[".app.tar.gz", ".dmg"],
+        LinuxInstallChannel::MacOsDmg => &[".dmg", ".app.tar.gz"],
+        LinuxInstallChannel::WindowsNsis => &["-setup.exe", ".exe", ".msi"],
+        LinuxInstallChannel::WindowsMsi => &[".msi", "-setup.exe", ".exe"],
     };
 
     for ext in preferred_exts {
@@ -251,7 +318,7 @@ fn format_local_target_path(
     }
 }
 
-/// Builds a ready-to-run Linux shell command for installing or launching the release asset.
+/// Builds a ready-to-run shell/installer command for the release asset.
 pub fn build_linux_update_command(
     channel: LinuxInstallChannel,
     asset_name: Option<&str>,
@@ -270,6 +337,24 @@ pub fn build_linux_update_command(
         LinuxInstallChannel::Rpm => {
             let target = format_local_target_path(asset_name, downloaded_path, "voice-harness.rpm");
             format!("sudo dnf install -y {target}")
+        }
+        LinuxInstallChannel::MacOsDmg => {
+            let target = format_local_target_path(asset_name, downloaded_path, "VoiceHarness.dmg");
+            format!("open {target}")
+        }
+        LinuxInstallChannel::MacOsAppTarGz => {
+            let target =
+                format_local_target_path(asset_name, downloaded_path, "VoiceHarness.app.tar.gz");
+            format!("tar -xzf {target} -C /Applications")
+        }
+        LinuxInstallChannel::WindowsMsi => {
+            let target = format_local_target_path(asset_name, downloaded_path, "VoiceHarness.msi");
+            format!("msiexec /i {target}")
+        }
+        LinuxInstallChannel::WindowsNsis => {
+            let target =
+                format_local_target_path(asset_name, downloaded_path, "VoiceHarness-setup.exe");
+            format!("Start-Process {target}")
         }
         LinuxInstallChannel::ArchOrSource => {
             let candidate = downloaded_path
@@ -579,6 +664,10 @@ fn build_relaunch_spec_with_system_bin(
                 current_exe.map(|p| (p.to_path_buf(), Vec::new()))
             }
         }
+        LinuxInstallChannel::MacOsDmg
+        | LinuxInstallChannel::MacOsAppTarGz
+        | LinuxInstallChannel::WindowsMsi
+        | LinuxInstallChannel::WindowsNsis => current_exe.map(|p| (p.to_path_buf(), Vec::new())),
     }
 }
 
@@ -980,6 +1069,22 @@ async fn apply_downloaded_update_with_env(
                 })
             }
         }
+        LinuxInstallChannel::MacOsDmg
+        | LinuxInstallChannel::MacOsAppTarGz
+        | LinuxInstallChannel::WindowsMsi
+        | LinuxInstallChannel::WindowsNsis => Ok(ApplyUpdateOutcome {
+            version: bundle.version.clone(),
+            install_channel: bundle.install_channel,
+            file_path: bundle.file_path.clone(),
+            applied_in_place: false,
+            will_relaunch: false,
+            relaunch_binary: None,
+            message: format!(
+                "Downloaded v{} installer. Run: {fallback_cmd}",
+                bundle.version
+            ),
+            fallback_command: Some(fallback_cmd),
+        }),
     }
 }
 

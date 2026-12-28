@@ -20,6 +20,8 @@ use crate::transcription::dsp::{DiarizerTurn, TimedWord};
 pub const TRANSCRIBE_RUNTIME_VERSION: &str = "0.6.0";
 pub const TRANSCRIBE_LINUX_X86_64_URL: &str = "https://github.com/handy-computer/transcribe.cpp/releases/download/v0.6.0/transcribe-native-0.6.0-linux-x86_64-cpu-vulkan.tar.gz";
 pub const TRANSCRIBE_LINUX_AARCH64_URL: &str = "https://github.com/handy-computer/transcribe.cpp/releases/download/v0.6.0/transcribe-native-0.6.0-linux-aarch64-cpu-vulkan.tar.gz";
+pub const TRANSCRIBE_MACOS_ARM64_URL: &str = "https://github.com/handy-computer/transcribe.cpp/releases/download/v0.6.0/transcribe-native-0.6.0-macos-arm64-metal.tar.gz";
+pub const TRANSCRIBE_WINDOWS_X64_URL: &str = "https://github.com/handy-computer/transcribe.cpp/releases/download/v0.6.0/transcribe-native-0.6.0-windows-x86_64-cpu-vulkan.zip";
 
 const TRANSCRIBE_OK: c_int = 0;
 const TRANSCRIBE_BACKEND_AUTO: c_int = 0;
@@ -247,22 +249,37 @@ pub fn unload_warm_native_sessions() {
     state.vulkan_asr_blacklisted = false;
 }
 
-pub fn runtime_download_url_for_host() -> &'static str {
-    #[cfg(target_arch = "aarch64")]
-    {
-        TRANSCRIBE_LINUX_AARCH64_URL
-    }
-    #[cfg(not(target_arch = "aarch64"))]
-    {
-        TRANSCRIBE_LINUX_X86_64_URL
+pub fn native_runtime_library_filename() -> &'static str {
+    native_runtime_library_filename_for_os(std::env::consts::OS)
+}
+
+pub fn native_runtime_library_filename_for_os(os: &str) -> &'static str {
+    match os {
+        "macos" => "libtranscribe.dylib",
+        "windows" => "transcribe.dll",
+        _ => "libtranscribe.so",
     }
 }
 
-/// Discovers an installed `libtranscribe.so` directory from env, app data root, or user XDG data.
+pub fn native_runtime_download_url_for_target(os: &str, arch: &str) -> &'static str {
+    match (os, arch) {
+        ("macos", _) => TRANSCRIBE_MACOS_ARM64_URL,
+        ("windows", _) => TRANSCRIBE_WINDOWS_X64_URL,
+        (_, "aarch64") => TRANSCRIBE_LINUX_AARCH64_URL,
+        _ => TRANSCRIBE_LINUX_X86_64_URL,
+    }
+}
+
+pub fn runtime_download_url_for_host() -> &'static str {
+    native_runtime_download_url_for_target(std::env::consts::OS, std::env::consts::ARCH)
+}
+
+/// Discovers an installed native `transcribe.cpp` runtime directory from env, app data root, or user data dir.
 pub fn discover_native_runtime_dir(app_data_root: Option<&Path>) -> Option<PathBuf> {
+    let lib_name = native_runtime_library_filename();
     if let Ok(env_dir) = std::env::var("VH_TRANSCRIBE_RUNTIME_DIR") {
         let p = PathBuf::from(env_dir.trim());
-        if p.join("libtranscribe.so").is_file() {
+        if p.join(lib_name).is_file() {
             return Some(p);
         }
     }
@@ -413,19 +430,26 @@ unsafe fn load_opt_sym<T: Copy>(handle: *mut c_void, name: &str) -> Option<T> {
     }
 }
 
+#[cfg(windows)]
+extern "system" {
+    fn LoadLibraryW(lp_lib_file_name: *const u16) -> *mut c_void;
+    fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const c_char) -> *mut c_void;
+}
+
 #[cfg(unix)]
 fn ensure_lib_loaded<'a>(
     state: &'a mut NativeEngineState,
     runtime_dir: &Path,
 ) -> VhResult<&'a LoadedLib> {
     if state.lib.is_none() {
-        let so_path = runtime_dir.join("libtranscribe.so");
+        let lib_name = native_runtime_library_filename();
+        let so_path = runtime_dir.join(lib_name);
         let c_so = CString::new(so_path.to_string_lossy().as_bytes())
-            .map_err(|_| VhError::Validation("Invalid libtranscribe.so path".into()))?;
+            .map_err(|_| VhError::Validation(format!("Invalid {lib_name} path")))?;
         let c_dir = CString::new(runtime_dir.to_string_lossy().as_bytes())
             .map_err(|_| VhError::Validation("Invalid runtime directory path".into()))?;
 
-        // SAFETY: Loading the verified official `libtranscribe.so` C shared library.
+        // SAFETY: Loading the verified official `libtranscribe.so` / `libtranscribe.dylib` C shared library.
         let lib = unsafe {
             let handle = libc::dlopen(c_so.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL);
             if handle.is_null() {

@@ -1,0 +1,92 @@
+{
+  "generatedAt": "2026-12-28T01:18:25.405742331+00:00",
+  "audioMinutes": 60.0,
+  "stage1DecodeWaveform": {
+    "sourceKind": "synthetic_60m_de_en_multi_speaker",
+    "durationSecs": 3600.0,
+    "decodeMs": 464.16,
+    "waveformPeaksCount": 3601,
+    "scratchBytes": 5760476,
+    "passed": true
+  },
+  "stage2VadDiarization": {
+    "vadSpans": 600,
+    "silenceChunks": 5,
+    "diarizerTurns": 600,
+    "alignedBlocks": 200,
+    "emptyOrPhantomTurns": 0,
+    "chunkDroppedWords": 0,
+    "wallMs": 813.99,
+    "rtfX": 4422.7,
+    "peakRssMib": 341.7,
+    "passed": true
+  },
+  "stage3AutotagSkills": {
+    "autoTagAddedCount": 3,
+    "matchedProjectName": "Phoenix Sync",
+    "skillMatchLatency": {
+      "queries": 50,
+      "p50Ms": 0.04,
+      "p95Ms": 0.08,
+      "maxMs": 0.09,
+      "meanMs": 0.04,
+      "budgetP95Ms": 5.0,
+      "passed": true
+    },
+    "passed": true
+  },
+  "stage4PolishFirewall": {
+    "gbnfSchemaValid": true,
+    "resolvedItemsExcluded": true,
+    "firewallSurfacesChecked": 13,
+    "canaryLeaks": 0,
+    "passed": true
+  },
+  "stage5ScaleFtsHub": {
+    "captures": 500,
+    "transcriptBlocks": 50000,
+    "commitments": 1200,
+    "projects": 40,
+    "persons": 120,
+    "seedMs": 437.43,
+    "searchWorkspace": {
+      "queries": 40,
+      "p50Ms": 3.71,
+      "p95Ms": 6.84,
+      "maxMs": 6.89,
+      "meanMs": 4.21,
+      "budgetP95Ms": 15.0,
+      "passed": true
+    },
+    "mcpDailyDigest": {
+      "queries": 40,
+      "p50Ms": 9.15,
+      "p95Ms": 9.46,
+      "maxMs": 48.03,
+      "meanMs": 10.14,
+      "budgetP95Ms": 15.0,
+      "passed": true
+    },
+    "mcpGetProjectBrief": {
+      "queries": 40,
+      "p50Ms": 9.16,
+      "p95Ms": 9.32,
+      "maxMs": 9.93,
+      "meanMs": 9.19,
+      "budgetP95Ms": 15.0,
+      "passed": true
+    },
+    "mcpGetPersonContext": {
+      "queries": 40,
+      "p50Ms": 8.75,
+      "p95Ms": 9.11,
+      "maxMs": 9.9,
+      "meanMs": 8.81,
+      "budgetP95Ms": 15.0,
+      "passed": true
+    },
+    "passed": true
+  },
+  "peakRssMib": 341.7,
+  "allPassed": true
+}

@@ -39,6 +39,17 @@ pub struct AudioInputDevice {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AudioOutputDevice {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub is_default: bool,
+    #[serde(default)]
+    pub is_virtual: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CaptureSessionConfig {
     pub session_id: String,
     pub capture_kind: CaptureKind,
@@ -67,6 +78,15 @@ pub trait AudioCaptureSource: Send + Sync {
             name: "System Default".to_string(),
             description: "Follows active desktop microphone".to_string(),
             is_default: true,
+        }])
+    }
+    async fn list_output_devices(&self) -> VhResult<Vec<AudioOutputDevice>> {
+        Ok(vec![AudioOutputDevice {
+            id: "default".to_string(),
+            name: "Follow System Default".to_string(),
+            description: "Routes passthrough to active desktop speakers or headphones".to_string(),
+            is_default: true,
+            is_virtual: false,
         }])
     }
     async fn start_session(&self, config: CaptureSessionConfig) -> VhResult<()>;

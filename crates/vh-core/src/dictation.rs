@@ -39,6 +39,15 @@ pub struct WaylandKeybindSnippets {
     pub signal_note: String,
 }
 
+/// Returns a concise default global dictation shortcut label for the target desktop OS.
+pub fn default_platform_dictate_shortcut_hint(os: &str) -> &'static str {
+    match os {
+        "macos" => "Option+Space",
+        "windows" => "Alt+Space",
+        _ => "Super+Shift+D",
+    }
+}
+
 /// Pure dictation trigger coordinator supporting `Toggle`, `PushToTalk`, and `HoldOrToggle`,
 /// synthetic key auto-repeat filtering (`RELEASE_GRACE_MS`), external trigger parity
 /// (CLI `--toggle-dictate` / `SIGUSR2`), and busy-pipeline `Remember`/`Forget` queuing.

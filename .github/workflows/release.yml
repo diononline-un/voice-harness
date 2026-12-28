@@ -10,8 +10,37 @@ permissions:
   contents: write
 
 jobs:
+  prepare-release:
+    name: Create Draft GitHub Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ensure draft release exists before parallel platform uploads
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          if ! gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              -R "$REPO" \
+              --draft \
+              --title "Voice Harness $TAG" \
+              --notes "$(cat <<EOF
+          ## Voice Harness $TAG
+
+          Local-first AI voice capture, transcription, encrypted multi-device sync, and virtual audio routing.
+
+          ### Downloads
+          - **Linux:** \`.AppImage\` (1-click in-app update), \`.deb\`, \`.rpm\`
+          - **macOS (Apple Silicon):** \`.dmg\`, \`.app.tar.gz\`
+          - **Windows (x64):** \`-setup.exe\` (NSIS), \`.msi\` (WiX)
+          EOF
+          )"
+          fi
+
   publish-linux:
-    name: Build & Publish Linux Release
+    name: Build Linux Release (.AppImage, .deb, .rpm)
+    needs: [prepare-release]
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
@@ -65,7 +94,7 @@ jobs:
       - name: Verify Rust workspace
         run: cargo test --workspace -q
 
-      - name: Build Tauri v2 Linux bundles (.AppImage, .deb, .rpm) & publish GitHub Release
+      - name: Build Tauri v2 Linux bundles & upload release assets
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -76,15 +105,184 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: "Voice Harness ${{ github.ref_name }}"
-          releaseBody: |
-            ## Voice Harness ${{ github.ref_name }}
-
-            Local-first AI voice capture, transcription, and post-processing archive.
-
-            ### Linux Install / Update
-            - **AppImage (1-Click In-App Update):** Download `*.AppImage`, `chmod +x`, and run.
-            - **Debian / Ubuntu:** `sudo apt install ./voice-harness_*.deb`
-            - **Fedora / openSUSE:** `sudo dnf install ./voice-harness-*.rpm`
-          releaseDraft: false
+          releaseDraft: true
           prerelease: false
           args: "--features custom-protocol"
+
+      - name: Upload Linux updater manifest fragment
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: updater-linux
+          path: |
+            src-tauri/target/release/bundle/appimage/*.AppImage*
+          if-no-files-found: ignore
+
+  publish-macos:
+    name: Build macOS Release (aarch64 .dmg, .app.tar.gz)
+    needs: [prepare-release]
+    runs-on: macos-14
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust stable (aarch64-apple-darwin)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Install macOS audio dependencies
+        run: brew install opus pkg-config
+
+      - name: Install frontend dependencies & verify
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Build Tauri v2 macOS bundles (.dmg, .app.tar.gz)
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: "Voice Harness ${{ github.ref_name }}"
+          releaseDraft: true
+          prerelease: false
+          args: "--target aarch64-apple-darwin --features custom-protocol"
+
+      - name: Upload macOS updater manifest fragment
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: updater-macos
+          path: |
+            src-tauri/target/aarch64-apple-darwin/release/bundle/macos/*.app.tar.gz*
+          if-no-files-found: ignore
+
+  publish-windows:
+    name: Build Windows Release (x64 .msi, -setup.exe)
+    needs: [prepare-release]
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust stable (x86_64-pc-windows-msvc)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Install frontend dependencies & verify
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Build Tauri v2 Windows bundles (.msi, -setup.exe)
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: "Voice Harness ${{ github.ref_name }}"
+          releaseDraft: true
+          prerelease: false
+          args: "--target x86_64-pc-windows-msvc --features custom-protocol"
+
+      - name: Upload Windows updater manifest fragment
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: updater-windows
+          path: |
+            src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe*
+            src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi*
+          if-no-files-found: ignore
+
+  publish-manifest:
+    name: Publish Unified Multi-OS Updater Manifest (latest.json)
+    runs-on: ubuntu-latest
+    needs: [publish-linux, publish-macos, publish-windows]
+    steps:
+      - name: Download platform updater artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Build, upload latest.json & publish release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, datetime
+
+          tag = os.environ["TAG"]
+          version = tag.lstrip("vV")
+          repo = os.environ["REPO"]
+          base_url = f"https://github.com/{repo}/releases/download/{tag}"
+
+          def read_sig(pattern_root, suffix):
+              root = pathlib.Path(pattern_root)
+              if not root.exists():
+                  return None, ""
+              for p in sorted(root.rglob(f"*{suffix}")):
+                  if p.name.endswith(".sig"):
+                      continue
+                  sig_file = p.with_name(p.name + ".sig")
+                  sig = sig_file.read_text().strip() if sig_file.exists() else ""
+                  return f"{base_url}/{p.name}", sig
+              return None, ""
+
+          platforms = {}
+          for key, folder, ext in [
+              ("linux-x86_64", "artifacts/updater-linux", ".AppImage"),
+              ("darwin-aarch64", "artifacts/updater-macos", ".app.tar.gz"),
+              ("windows-x86_64", "artifacts/updater-windows", "-setup.exe"),
+          ]:
+              url, sig = read_sig(folder, ext)
+              if url:
+                  platforms[key] = {"url": url, "signature": sig}
+
+          manifest = {
+              "version": version,
+              "notes": f"Voice Harness {tag} cross-platform release (Linux, macOS, Windows).",
+              "pub_date": datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z"),
+              "platforms": platforms,
+          }
+          pathlib.Path("latest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+          PY
+          gh release upload "${{ github.ref_name }}" latest.json --clobber -R "${{ github.repository }}"
+          gh release edit "${{ github.ref_name }}" --draft=false -R "${{ github.repository }}"

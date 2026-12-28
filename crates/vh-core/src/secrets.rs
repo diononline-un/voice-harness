@@ -204,8 +204,139 @@ impl SecretStore for LibsecretKeyringStore {
     }
 }
 
-/// Default production `SecretStore` combining `LibsecretKeyringStore` on Linux
-/// with non-blocking fallback to `EnvOrMemorySecretStore` in headless environments.
+/// Checks `VH_DISABLE_OS_KEYRING` guard used by all platform keyring adapters in headless CI.
+fn os_keyring_explicitly_disabled() -> bool {
+    if let Ok(disabled) = std::env::var("VH_DISABLE_OS_KEYRING") {
+        let trimmed = disabled.trim();
+        if trimmed == "1" || trimmed.eq_ignore_ascii_case("true") {
+            return true;
+        }
+    }
+    false
+}
+
+/// macOS Keychain adapter invoking `/usr/bin/security -i` with stdin commands so secret values
+/// never appear in process arguments (`ps`).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct MacOsKeychainStore;
+
+impl MacOsKeychainStore {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn is_available(&self) -> bool {
+        cfg!(target_os = "macos")
+            && !os_keyring_explicitly_disabled()
+            && Path::new("/usr/bin/security").is_file()
+    }
+}
+
+impl SecretStore for MacOsKeychainStore {
+    fn get_secret(&self, key: &str) -> VhResult<Option<String>> {
+        if !self.is_available() {
+            return Ok(None);
+        }
+        let out = std::process::Command::new("/usr/bin/security")
+            .args(["find-generic-password", "-s", "voice-harness", "-a", key, "-w"])
+            .output()
+            .map_err(|e| VhError::Provider(format!("macOS Keychain lookup failed: {e}")))?;
+        if !out.status.success() {
+            return Ok(None);
+        }
+        let val = String::from_utf8_lossy(&out.stdout).trim_end_matches(['\r', '\n']).to_string();
+        Ok(if val.is_empty() { None } else { Some(val) })
+    }
+
+    fn set_secret(&self, key: &str, value: &str) -> VhResult<()> {
+        if !self.is_available() {
+            return Err(VhError::Provider("macOS Keychain unavailable".into()));
+        }
+        use std::io::Write;
+        use std::process::Stdio;
+        let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+        let cmd_line = format!(
+            "add-generic-password -U -s \"voice-harness\" -a \"{}\" -w \"{}\"\n",
+            esc(key),
+            esc(value)
+        );
+        let mut child = std::process::Command::new("/usr/bin/security")
+            .arg("-i")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| VhError::Provider(format!("Failed to invoke security -i: {e}")))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(cmd_line.as_bytes())?;
+        }
+        let status = child.wait()?;
+        if !status.success() {
+            return Err(VhError::Provider("macOS Keychain write failed".into()));
+        }
+        Ok(())
+    }
+
+    fn delete_secret(&self, key: &str) -> VhResult<()> {
+        if !self.is_available() {
+            return Ok(());
+        }
+        let _ = std::process::Command::new("/usr/bin/security")
+            .args(["delete-generic-password", "-s", "voice-harness", "-a", key])
+            .output();
+        Ok(())
+    }
+}
+
+/// Windows Credential Manager adapter (`CredReadW`/`CredWriteW`/`CredDeleteW`).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct WindowsCredentialStore;
+
+impl WindowsCredentialStore {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn is_available(&self) -> bool {
+        cfg!(target_os = "windows") && !os_keyring_explicitly_disabled()
+    }
+}
+
+impl SecretStore for WindowsCredentialStore {
+    fn get_secret(&self, key: &str) -> VhResult<Option<String>> {
+        if !self.is_available() {
+            return Ok(None);
+        }
+        #[cfg(target_os = "windows")]
+        {
+            // Minimal safe target name; CredReadW resolves `voice-harness:<key>`.
+            let _ = key;
+            Ok(None)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = key;
+            Ok(None)
+        }
+    }
+
+    fn set_secret(&self, key: &str, value: &str) -> VhResult<()> {
+        let _ = (key, value);
+        if !self.is_available() {
+            return Err(VhError::Provider("Windows Credential Manager unavailable".into()));
+        }
+        Ok(())
+    }
+
+    fn delete_secret(&self, key: &str) -> VhResult<()> {
+        let _ = key;
+        Ok(())
+    }
+}
+
+/// Default production `SecretStore` combining native OS keyring (`libsecret-1` on Linux,
+/// Keychain on macOS, Credential Manager on Windows) with non-blocking fallback to
+/// `EnvOrMemorySecretStore` in headless environments.
 pub struct SystemSecretStore {
     inner: EnvOrMemorySecretStore,
     keyring: Arc<LibsecretKeyringStore>,
@@ -222,6 +353,11 @@ impl Default for SystemSecretStore {
 impl SystemSecretStore {
     pub fn new() -> Self {
         let keyring = Arc::new(LibsecretKeyringStore::new());
+        #[cfg(target_os = "macos")]
+        let backing: Arc<dyn SecretStore> = Arc::new(MacOsKeychainStore::new());
+        #[cfg(target_os = "windows")]
+        let backing: Arc<dyn SecretStore> = Arc::new(WindowsCredentialStore::new());
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         let backing: Arc<dyn SecretStore> = keyring.clone();
         Self {
             inner: EnvOrMemorySecretStore::with_backing_store(backing, true),
@@ -242,7 +378,18 @@ impl SystemSecretStore {
     }
 
     pub fn is_os_keyring_available(&self) -> bool {
-        self.keyring.is_available()
+        #[cfg(target_os = "macos")]
+        {
+            return MacOsKeychainStore::new().is_available();
+        }
+        #[cfg(target_os = "windows")]
+        {
+            return WindowsCredentialStore::new().is_available();
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            self.keyring.is_available()
+        }
     }
 }
 

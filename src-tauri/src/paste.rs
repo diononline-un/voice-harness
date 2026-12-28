@@ -364,6 +364,146 @@ pub fn paste_dictated_text(text: &str, style: PasteShortcutStyle) -> DictationPa
         };
     }
 
+    #[cfg(target_os = "macos")]
+    {
+        let _guard = PASTE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let saved = Command::new("pbpaste")
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+        let copied = Command::new("pbcopy")
+            .stdin(Stdio::piped())
+            .spawn()
+            .and_then(|mut c| {
+                if let Some(mut stdin) = c.stdin.take() {
+                    stdin.write_all(text.as_bytes())?;
+                }
+                c.wait()
+            })
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !copied {
+            return DictationPasteResult {
+                pasted: false,
+                method: "clipboard_only".to_string(),
+                clipboard_restored: false,
+                message: "Could not access macOS clipboard".to_string(),
+            };
+        }
+        thread::sleep(Duration::from_millis(PASTE_PRE_DELAY_MS));
+        let script = match style {
+            PasteShortcutStyle::CtrlShiftV => {
+                r#"tell application "System Events" to keystroke "v" using {command down, shift down}"#
+            }
+            _ => r#"tell application "System Events" to keystroke "v" using {command down}"#,
+        };
+        let pasted = Command::new("osascript")
+            .args(["-e", script])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        thread::sleep(Duration::from_millis(PASTE_POST_DELAY_MS));
+        let restored = if let Some(prev) = saved {
+            Command::new("pbcopy")
+                .stdin(Stdio::piped())
+                .spawn()
+                .and_then(|mut c| {
+                    if let Some(mut stdin) = c.stdin.take() {
+                        stdin.write_all(prev.as_bytes())?;
+                    }
+                    c.wait()
+                })
+                .map(|s| s.success())
+                .unwrap_or(false)
+        } else {
+            false
+        };
+        return DictationPasteResult {
+            pasted,
+            method: if pasted { "osascript" } else { "clipboard_only" }.to_string(),
+            clipboard_restored: pasted && restored,
+            message: if pasted {
+                "Pasted via Cmd+V".to_string()
+            } else {
+                "Copied to clipboard — press Cmd+V to paste".to_string()
+            },
+        };
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let _guard = PASTE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let saved = Command::new("powershell")
+            .args(["-NoProfile", "-Command", "Get-Clipboard -Raw"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+        let set_ok = Command::new("powershell")
+            .args(["-NoProfile", "-Command", "Set-Clipboard -Value ([Console]::In.ReadToEnd())"])
+            .stdin(Stdio::piped())
+            .spawn()
+            .and_then(|mut c| {
+                if let Some(mut stdin) = c.stdin.take() {
+                    stdin.write_all(text.as_bytes())?;
+                }
+                c.wait()
+            })
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !set_ok {
+            return DictationPasteResult {
+                pasted: false,
+                method: "clipboard_only".to_string(),
+                clipboard_restored: false,
+                message: "Could not access Windows clipboard".to_string(),
+            };
+        }
+        thread::sleep(Duration::from_millis(PASTE_PRE_DELAY_MS));
+        let keys = match style {
+            PasteShortcutStyle::CtrlShiftV => "^+v",
+            PasteShortcutStyle::ShiftInsert => "+{INSERT}",
+            PasteShortcutStyle::CtrlV => "^v",
+        };
+        let ps = format!("Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('{keys}')");
+        let pasted = Command::new("powershell")
+            .args(["-NoProfile", "-Command", &ps])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        thread::sleep(Duration::from_millis(PASTE_POST_DELAY_MS));
+        let restored = if pasted {
+            if let Some(prev) = saved {
+                Command::new("powershell")
+                    .args(["-NoProfile", "-Command", "Set-Clipboard -Value ([Console]::In.ReadToEnd())"])
+                    .stdin(Stdio::piped())
+                    .spawn()
+                    .and_then(|mut c| {
+                        if let Some(mut stdin) = c.stdin.take() {
+                            stdin.write_all(prev.as_bytes())?;
+                        }
+                        c.wait()
+                    })
+                    .map(|s| s.success())
+                    .unwrap_or(false)
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        return DictationPasteResult {
+            pasted,
+            method: if pasted { "sendkeys" } else { "clipboard_only" }.to_string(),
+            clipboard_restored: restored,
+            message: if pasted {
+                "Pasted via Ctrl+V".to_string()
+            } else {
+                "Copied to clipboard — press Ctrl+V to paste".to_string()
+            },
+        };
+    }
+
     let _guard = PASTE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let touch_primary = style == PasteShortcutStyle::ShiftInsert;
 

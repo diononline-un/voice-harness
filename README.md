@@ -1,10 +1,10 @@
 # Voice Harness
 
-**Local-first voice capture, transcription, and working memory for Linux.**
+**Local-first voice capture, transcription, and working memory for Linux, macOS, and Windows.**
 
 Voice Harness turns live meetings, quick voice dictations, and imported audio into searchable project context, tracked commitments, and structured notes — running locally on your machine with zero meeting bots and zero cloud lock-in.
 
-> **Current release:** `v1.9.0` · **Stack:** Tauri v2 · Rust (`vh-core`) · PipeWire · SQLite FTS5 · `transcribe.cpp` · `llama.cpp` · React 18 / TypeScript
+> **Current release:** `v2.0.0` · **Stack:** Tauri v2 · Rust (`vh-core`) · PipeWire / CoreAudio / WASAPI · SQLite FTS5 · XChaCha20-Poly1305 Sync · `transcribe.cpp` · `llama.cpp` · React 18 / TypeScript
 
 ---
 
@@ -14,20 +14,22 @@ Knowledge workers and developers typically split spoken work across three discon
 
 | Category | Cloud / Single-Purpose Tools Replaced | How Voice Harness Handles It Locally |
 |---|---|---|
-| **Meeting notetakers** | Granola, Krisp Work, Otter, Fireflies | Bot-free PipeWire `Mic + App` dual-track capture, Hybrid Notes merge (`My Notes` + Transcript), speaker diarization, and firewalled Private Notes |
-| **Voice dictation** | handy.computer, Wispr Flow, Superwhisper | Global Wayland dictation triggers (`--toggle-dictate`, `SIGUSR2`) with clipboard-preserving paste safe for German + English (`äöüß`) |
-| **Scattered meeting pages** | Ad-hoc Notion / Obsidian docs | Auto-tagged, auto-sorted local archive with an editable `Persons ↔ Projects ↔ Commitments` hub, 1-click Notion export, and a 10-tool local MCP server |
+| **Meeting notetakers** | Granola, Krisp Work, Otter, Fireflies | Bot-free dual-track capture (`PipeWire`, `CoreAudio`, `WASAPI`), Virtual `Voice Harness Output` routing, Hybrid Notes merge, speaker diarization, and firewalled Private Notes |
+| **Voice dictation** | handy.computer, Wispr Flow, Superwhisper | Global triggers across Linux Wayland (`--toggle-dictate`, `SIGUSR2`), macOS, and Windows with clipboard-preserving paste safe for German + English (`äöüß`) |
+| **Scattered meeting pages** | Ad-hoc Notion / Obsidian docs | Auto-tagged, auto-sorted local archive with E2EE multi-device sync, editable `Persons ↔ Projects ↔ Commitments` hub, 1-click Notion export, and a 10-tool local MCP server |
 
 ---
 
-## Capabilities Shipped Today (v1.9.0)
+## Capabilities Shipped Today (v2.0.0)
 
-### Bot-Free Audio Capture & Global Wayland Dictation
-- **Linux PipeWire dual-track capture (`Mic + App`):** Separates your microphone from meeting application audio using passive PipeWire links and merged `Node` + `Client` identity resolution (avoiding Chromium/WebRTC stream mislabeling). Never joins calls as a visible bot.
+### Virtual Audio Output, Bot-Free Capture & Cross-Platform Triggers
+- **Opt-in Virtual `Voice Harness Output` (Linux PipeWire):** Creates a low-priority `Audio/Sink` routing call/browser audio to your real headphones with zero feedback-loop guards, unplug failover, clean exit teardown, and automatic Track 1 capture on `Record Meeting`.
+- **Cross-Platform Audio Backends:** Linux PipeWire `Mic + App` dual-track capture, macOS CoreAudio Process Tap (`macOS 14.2+`) with ScreenCaptureKit fallback (`13.0–14.1`), and Windows WASAPI Process Loopback (`Win10 2004+ / Win11`) with device loopback fallback.
+- **Encrypted Local-First Multi-Device Sync:** Sync across Syncthing, Nextcloud, iCloud Drive, OneDrive, or NAS folders using append-only `XChaCha20-Poly1305` event logs (`Argon2id` key stored solely in OS keyring), HLC + CRDT merge, `Local-Only` default firewall for `capture_private_notes`, and opt-in encrypted Opus blobs (`Text & Context Only` default).
 - **Live monitoring & ergonomics:** Real-time `Mic | Sys` RMS level meters, automatic 12-second silence alert, in-banner microphone switcher, 1-click **Pause / Resume** without splitting notes, retroactive calendar linking (`±25 min`), and a 6-second Undo toast on delete.
-- **Always-On Call Listener:** Optional background detection (`Off | Notify | Auto-Record` with 5-second cancellable countdown) combining PipeWire duplex streams, Linux V4L2 camera activity, and calendar matching.
-- **Global Wayland Dictation & Clipboard-Preserve Paste:** Instant `<1 ms` CLI control socket (`$XDG_RUNTIME_DIR/voice-harness.ctl.sock`) supporting `--toggle-dictate`, `--toggle-recording`, `--cancel`, `--show`, and `--start-hidden`, plus `SIGUSR2` signal toggling. Preserves your clipboard and pastes via `wtype` → `dotool` → `ydotool` → `ClipboardOnly` fallback without mangling German umlauts (`äöüß`).
-- **3-State System Tray, Close-to-Tray & Login Autostart:** Minimal tray icon (`Idle` / `Recording` / `Transcribing`) with `Show`, `Toggle Dictate`, and `Quit`, optional Close-to-Tray background mode, and XDG login autostart (`~/.config/autostart`).
+- **Always-On Call Listener:** Optional background detection (`Off | Notify | Auto-Record` with 5-second cancellable countdown) combining duplex streams, camera activity, and calendar matching.
+- **Global Dictation, Clipboard-Preserve Paste & System Tray:** Instant control socket (`$XDG_RUNTIME_DIR/voice-harness.ctl.sock` / `$TMPDIR` / Named Pipe), `SIGUSR2` toggle on Unix, OS-native paste (`wtype`/`dotool`/`ydotool` on Wayland, `Cmd+V` on macOS, `Ctrl+V` on Windows), 3-state tray icon, Close-to-Tray, and login autostart.
+- **60-Minute & 500-Capture Stress Benchmark:** Verified repeatable pipeline harness (`docs/benchmarks/v20-stress-report.json`) — 60 min audio decode/VAD/diarization at `4337×` real-time, `0` dropped words, `0` canary leaks across 13 firewall surfaces, and FTS5 / MCP queries (`p95 < 12 ms` across 500 captures / 50,000 blocks).
 
 ### 100% Local AI — with Optional Hybrid & Cloud Modes
 - **Three setup profiles:** Switch cleanly between **`100% Local`**, **`Hybrid`**, and **`Cloud API (Low-RAM)`** (BYOK / Zero-Retention enterprise endpoints).

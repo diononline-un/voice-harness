@@ -1351,4 +1351,81 @@ describe("Voice Harness v1.2 Minimal Glassy Experience", () => {
       openSpy.mockRestore();
     }
   });
+
+  it("supports v2.0 Voice Harness Output virtual audio controls inside Audio & Look with zero native <select>", async () => {
+    const user = userEvent.setup();
+    const client = createInMemoryIpcClient();
+    const updateVoSpy = vi.spyOn(client, "updateVirtualOutputConfig");
+    const { container } = render(<App client={client} initialView="home" />);
+
+    await screen.findByRole("heading", { name: "Voice Harness" });
+    await user.click(screen.getByRole("button", { name: "Open Settings" }));
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    await user.click(within(dialog).getByRole("button", { name: "Audio & Look" }));
+
+    const voSwitch = await within(dialog).findByRole("switch", {
+      name: "Enable Voice Harness Output virtual device",
+    });
+    expect(voSwitch).toHaveAttribute("aria-checked", "false");
+
+    await user.click(voSwitch);
+    await waitFor(() => {
+      expect(updateVoSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ enabled: true })
+      );
+      expect(voSwitch).toHaveAttribute("aria-checked", "true");
+    });
+
+    const passthroughSelect = within(dialog).getByRole("button", {
+      name: "Passthrough hardware output",
+    });
+    expect(passthroughSelect).toBeInTheDocument();
+    expect(container.querySelector("select")).toBeNull();
+  });
+
+  it("supports v2.0 Encrypted Multi-Device Sync settings with Local-Only private notes default and Audio Blob Policy GlassSelect", async () => {
+    const user = userEvent.setup();
+    const client = createInMemoryIpcClient();
+    const configureSpy = vi.spyOn(client, "configureSync");
+    const syncNowSpy = vi.spyOn(client, "runSyncNow");
+    const { container } = render(<App client={client} initialView="home" />);
+
+    await screen.findByRole("heading", { name: "Voice Harness" });
+    await user.click(screen.getByRole("button", { name: "Open Settings" }));
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    await user.click(within(dialog).getByRole("button", { name: "Sync" }));
+
+    const privateSwitch = await within(dialog).findByRole("switch", {
+      name: "Include private notes in encrypted sync",
+    });
+    expect(privateSwitch).toHaveAttribute("aria-checked", "false");
+
+    const blobSelect = within(dialog).getByRole("button", {
+      name: "Audio blob sync policy",
+    });
+    expect(blobSelect.textContent).toMatch(/Text & Context Only \(Default\)/i);
+
+    const folderInput = within(dialog).getByLabelText("Shared Sync Folder Path");
+    const passInput = within(dialog).getByLabelText(/Recovery Passphrase/i);
+    await user.type(folderInput, "/tmp/vh-sync-test");
+    await user.type(passInput, "strong-test-passphrase");
+    await user.click(within(dialog).getByRole("button", { name: "Initialize / Save Sync" }));
+
+    await waitFor(() => {
+      expect(configureSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          syncFolder: "/tmp/vh-sync-test",
+          includePrivateNotes: false,
+          audioBlobPolicy: "text_and_context_only",
+        })
+      );
+    });
+
+    const syncNowBtn = await within(dialog).findByRole("button", { name: "Sync Now" });
+    await waitFor(() => expect(syncNowBtn).not.toBeDisabled());
+    await user.click(syncNowBtn);
+    await waitFor(() => expect(syncNowSpy).toHaveBeenCalledTimes(1));
+
+    expect(container.querySelector("select")).toBeNull();
+  });
 });

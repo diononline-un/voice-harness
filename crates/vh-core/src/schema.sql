@@ -486,3 +486,46 @@ CREATE TABLE IF NOT EXISTS skill_applications (
 CREATE INDEX IF NOT EXISTS idx_skill_apps_capture
     ON skill_applications(capture_id, applied_at DESC);
 
+-- Voice Harness v2.0: Encrypted Local-First Multi-Device Sync (CRDT + HLC)
+CREATE TABLE IF NOT EXISTS sync_field_clocks (
+    entity_kind TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    field_name TEXT NOT NULL,
+    hlc_wall_ms INTEGER NOT NULL,
+    hlc_logical INTEGER NOT NULL,
+    device_id TEXT NOT NULL,
+    PRIMARY KEY (entity_kind, entity_id, field_name)
+);
+
+CREATE TABLE IF NOT EXISTS sync_orset_dots (
+    set_kind TEXT NOT NULL,
+    item_key TEXT NOT NULL,
+    dot_id TEXT NOT NULL,
+    hlc_wall_ms INTEGER NOT NULL,
+    hlc_logical INTEGER NOT NULL,
+    device_id TEXT NOT NULL,
+    removed INTEGER NOT NULL DEFAULT 0 CHECK (removed IN (0, 1)),
+    PRIMARY KEY (set_kind, item_key, dot_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_sync_orset_active
+    ON sync_orset_dots(set_kind, item_key, removed);
+
+CREATE TABLE IF NOT EXISTS sync_tombstones (
+    entity_kind TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    hlc_wall_ms INTEGER NOT NULL,
+    hlc_logical INTEGER NOT NULL,
+    device_id TEXT NOT NULL,
+    PRIMARY KEY (entity_kind, entity_id)
+);
+
+CREATE TABLE IF NOT EXISTS sync_applied_segments (
+    workspace_id TEXT NOT NULL,
+    segment_name TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    max_hlc_wall_ms INTEGER NOT NULL,
+    op_count INTEGER NOT NULL DEFAULT 0,
+    applied_at TEXT NOT NULL,
+    PRIMARY KEY (workspace_id, segment_name)
+);

@@ -1600,6 +1600,7 @@ mod tests {
             has_avx512: true,
             has_vulkan: true,
             vulkan_device_name: Some("AMD Radeon (Vulkan)".into()),
+            has_metal: false,
         }))
         .unwrap();
 

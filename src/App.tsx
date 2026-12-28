@@ -48,6 +48,7 @@ import type {
   Area,
   AreaRetentionPolicy,
   AudioInputDevice,
+  AudioOutputDevice,
   CallDetectionProposal,
   CaptureDetail,
   CaptureKind,
@@ -82,6 +83,7 @@ import type {
   SetupProfileMode,
   SkillStatus,
   SkillsPrefs,
+  SyncStatusSnapshot,
   TranscriptionEngineSnapshot,
   UpcomingCalendarEvent,
   UpcomingCalendarSnapshot,
@@ -91,6 +93,7 @@ import type {
   UpsertHarnessVocabInput,
   UpsertPersonInput,
   UpsertProjectInput,
+  VirtualOutputStatus,
   VoiceyCompanionPrefs,
   WaylandKeybindSnippets,
   WeeklyReviewSnapshot,
@@ -303,6 +306,10 @@ export function App({
   const [capturePrefs, setCapturePrefs] =
     useState<CaptureWorkbenchPrefs>(DEFAULT_PREFS);
   const [audioInputDevices, setAudioInputDevices] = useState<AudioInputDevice[]>([]);
+  const [audioOutputDevices, setAudioOutputDevices] = useState<AudioOutputDevice[]>([]);
+  const [virtualOutputStatus, setVirtualOutputStatus] =
+    useState<VirtualOutputStatus | null>(null);
+  const [syncStatus, setSyncStatus] = useState<SyncStatusSnapshot | null>(null);
   const [retentionPolicies, setRetentionPolicies] = useState<AreaRetentionPolicy[]>([]);
   const [chimeEnabled, setChimeEnabled] = useState<boolean>(() => {
     try {
@@ -988,6 +995,9 @@ export function App({
         memSnap,
         waylandSnips,
         profiles,
+        outDevices,
+        voStatus,
+        syncSnap,
       ] = await Promise.all([
         client.getTranscriptionEngineSnapshot(wsId, capId).catch(() => null),
         client.listCalendarView(wsId, 7, false).catch(() => null),
@@ -1009,6 +1019,9 @@ export function App({
         client.getHarnessMemorySnapshot(wsId).catch(() => null),
         client.getWaylandDictateKeybindSnippets().catch(() => null),
         client.listPolishProfiles(wsId).catch(() => []),
+        client.listAudioOutputDevices().catch(() => []),
+        client.getVirtualOutputStatus().catch(() => null),
+        client.getSyncStatus(wsId).catch(() => null),
       ]);
       if (tr) setTranscription(tr);
       if (cal) setCalendar(cal);
@@ -1032,6 +1045,9 @@ export function App({
       setRitualEntries(ritList);
       setCapturePrefs(prefs);
       setAudioInputDevices(devices);
+      setAudioOutputDevices(outDevices);
+      if (voStatus) setVirtualOutputStatus(voStatus);
+      if (syncSnap) setSyncStatus(syncSnap);
       setRetentionPolicies(policies);
       return tr;
     },
@@ -1100,6 +1116,37 @@ export function App({
       updateModelWarmStatusFromSnap,
     ]
   );
+
+  // Refresh archive, hub, and sync status when remote encrypted sync segments arrive
+  useEffect(() => {
+    if (!activeWorkspaceId) return;
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    void client
+      .subscribeSyncUpdated(() => {
+        if (!active) return;
+        void refreshArchive(activeWorkspaceId);
+        void refreshHub(activeWorkspaceId);
+        void client
+          .getSyncStatus(activeWorkspaceId)
+          .then((snap) => {
+            if (active && snap) setSyncStatus(snap);
+          })
+          .catch(() => {});
+      })
+      .then((fn) => {
+        if (!active) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      if (unlisten) unlisten();
+    };
+  }, [activeWorkspaceId, client, refreshArchive, refreshHub]);
 
   // Sub-5ms local live context scan for Voicey Companion
   useEffect(() => {
@@ -3194,8 +3241,45 @@ export function App({
                 }}
                 audioInputDevices={audioInputDevices}
                 onRefreshAudioDevices={async () => {
-                  const devices = await client.listAudioInputDevices();
+                  const [devices, outDevices, voStatus] = await Promise.all([
+                    client.listAudioInputDevices(),
+                    client.listAudioOutputDevices().catch(() => []),
+                    client.getVirtualOutputStatus().catch(() => null),
+                  ]);
                   setAudioInputDevices(devices);
+                  setAudioOutputDevices(outDevices);
+                  if (voStatus) setVirtualOutputStatus(voStatus);
+                }}
+                audioOutputDevices={audioOutputDevices}
+                virtualOutputStatus={virtualOutputStatus}
+                onUpdateVirtualOutputConfig={async (cfg) => {
+                  const nextStatus = await client.updateVirtualOutputConfig(cfg);
+                  setVirtualOutputStatus(nextStatus);
+                }}
+                syncStatus={syncStatus}
+                onConfigureSync={async (input) => {
+                  const nextStatus = await client.configureSync(input);
+                  setSyncStatus(nextStatus);
+                  return nextStatus;
+                }}
+                onRunSyncNow={async () => {
+                  const report = await client.runSyncNow(activeWorkspaceId);
+                  await Promise.all([
+                    refreshArchive(activeWorkspaceId),
+                    refreshHub(activeWorkspaceId),
+                    client
+                      .getSyncStatus(activeWorkspaceId)
+                      .then((snap) => {
+                        if (snap) setSyncStatus(snap);
+                      })
+                      .catch(() => {}),
+                  ]);
+                  return report;
+                }}
+                onClearSyncKey={async () => {
+                  const nextStatus = await client.clearSyncKey(activeWorkspaceId);
+                  setSyncStatus(nextStatus);
+                  return nextStatus;
                 }}
                 retentionPolicies={retentionPolicies}
                 onUpdateRetentionPolicy={async (
@@ -4015,6 +4099,38 @@ export function App({
                           ? `${formatBytesLabel(activeCapture.mediaSizeBytes)} audio`
                           : activeCapture.sourceLabel}
                     </span>
+                    {activeCapture.mediaStorageKind === "removed" &&
+                      syncStatus?.configured &&
+                      syncStatus.remoteBlobCount > 0 && (
+                        <button
+                          type="button"
+                          className="vh-meta-pill"
+                          disabled={busyAction === "fetch-synced-audio"}
+                          onClick={async () => {
+                            const cid = activeCapture.id;
+                            setBusyAction("fetch-synced-audio");
+                            try {
+                              const res = await client.fetchSyncedAudioBlob(cid);
+                              await openCapture(cid, currentTimeMs);
+                              showToast(
+                                `Restored synced audio (${formatBytesLabel(res.bytesRestored)})`
+                              );
+                            } catch (err) {
+                              showToast(
+                                err instanceof Error
+                                  ? err.message
+                                  : "Synced audio blob not available"
+                              );
+                            } finally {
+                              setBusyAction(null);
+                            }
+                          }}
+                        >
+                          {busyAction === "fetch-synced-audio"
+                            ? "Fetching Audio…"
+                            : "Fetch Synced Audio"}
+                        </button>
+                      )}
                     <span className="vh-meta-sep">·</span>
                     <span className="vh-meta-pill">
                       {activeCapture.folder || activeCapture.area}

@@ -3182,21 +3182,30 @@ textarea {
 
 .vh-calendar-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  max-width: 100%;
 }
 
 .vh-cal-range-pills {
   display: inline-flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   gap: 4px;
   padding: 4px;
-  border-radius: 999px;
+  border-radius: 20px;
   background: var(--surface-2);
+}
+
+.vh-cal-range-pills button {
+  white-space: nowrap;
 }
 
 .vh-cal-header-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -4844,6 +4853,8 @@ textarea {
 .vh-dir-badge {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
+  white-space: nowrap;
   padding: 2px 8px;
   border-radius: 999px;
   font-size: 0.75rem;
@@ -6325,7 +6336,17 @@ textarea {
   }
 
   .vh-note-surface {
-    max-width: 1040px;
+    max-width: 820px;
+    margin-inline: auto;
+  }
+
+  .vh-note-prose,
+  .vh-enhanced-body,
+  .vh-enhanced-bullet,
+  .vh-tx-list,
+  .vh-note-editor {
+    max-width: 680px;
+    margin-inline: auto;
   }
 
   .vh-scrub-shell,
@@ -6358,7 +6379,17 @@ textarea {
   }
 
   .vh-note-surface {
-    max-width: 1160px;
+    max-width: 820px;
+    margin-inline: auto;
+  }
+
+  .vh-note-prose,
+  .vh-enhanced-body,
+  .vh-enhanced-bullet,
+  .vh-tx-list,
+  .vh-note-editor {
+    max-width: 680px;
+    margin-inline: auto;
   }
 
   .vh-scrub-shell,
@@ -6367,6 +6398,73 @@ textarea {
   .vh-hub-detail-card.vh-hub-workspace,
   .vh-settings-mainframe {
     max-width: 1520px;
+  }
+}
+
+/* Compact / Narrow Viewport Safety (760x700 & 390x560) */
+@media (max-width: 760px) {
+  .vh-shell,
+  .vh-focus-canvas,
+  .vh-settings-mainframe,
+  .vh-settings-content {
+    max-width: 100%;
+    overflow-x: hidden;
+  }
+
+  .vh-focus-canvas {
+    padding-bottom: 64px;
+  }
+
+  .vh-note-meta-line,
+  .vh-lens-bar,
+  .vh-topbar {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+}
+
+@media (max-width: 480px) {
+  .vh-minimal-sidebar {
+    max-height: 120px;
+    overflow-y: auto;
+  }
+
+  .vh-workspace-flex:has(.vh-settings-mainframe) .vh-minimal-sidebar,
+  .vh-v11-root:has(.vh-settings-mainframe) .vh-voicey-dock {
+    display: none;
+  }
+
+  .vh-topbar .vh-primary-pills {
+    border-radius: 16px;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .vh-cal-grid-5d,
+  .vh-cal-grid-7d {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .vh-cal-cell {
+    min-height: 64px;
+  }
+
+  .vh-focus-canvas {
+    padding: 12px 12px 64px;
+  }
+
+  .vh-note-surface {
+    padding: 16px 12px;
+  }
+
+  .vh-voicey-dock {
+    right: 12px;
+    bottom: 12px;
+  }
+
+  .vh-voicey-orb {
+    width: 40px;
+    height: 40px;
   }
 }
 

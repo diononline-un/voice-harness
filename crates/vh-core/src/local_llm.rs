@@ -259,11 +259,12 @@ pub fn curated_local_llm_catalog() -> Vec<CuratedLocalLlmModel> {
 
 /// Recommends the best curated local polishing model ID for the probed host hardware profile.
 pub fn recommend_local_llm_model_id(profile: &HardwareProfile) -> String {
-    if profile.total_ram_mib >= 32_768 && profile.has_vulkan {
+    let has_gpu = profile.has_vulkan || profile.has_metal;
+    if profile.total_ram_mib >= 32_768 && has_gpu {
         "muse-glimmer-1.5-30b-q4".into()
-    } else if profile.total_ram_mib >= 24_576 && profile.has_vulkan {
+    } else if profile.total_ram_mib >= 24_576 && has_gpu {
         "gemma-4-26b-a4b-it-q4km".into()
-    } else if profile.total_ram_mib >= 15_360 && profile.has_vulkan {
+    } else if profile.total_ram_mib >= 15_360 && has_gpu {
         "gemma-4-12b-it-q4km".into()
     } else if profile.total_ram_mib >= 14_336 {
         "qwen3.5-9b-q4km".into()
@@ -2251,11 +2252,16 @@ impl VhService {
             .and_then(|a| a.as_array())
             .ok_or_else(|| VhError::Provider("No assets found in llama.cpp release".into()))?;
 
-        // Prefer Linux x64 Vulkan tarball, fallback to Linux x64 CPU tarball
+        // Select platform-appropriate llama-server tarball/zip asset (macOS Metal, Windows Vulkan/CPU, Linux Vulkan/CPU)
+        let preferred_patterns: &[&str] = match std::env::consts::OS {
+            "macos" => &["macos-arm64", "macos-x64", "llama-server"],
+            "windows" => &["win-vulkan-x64", "win-cpu-x64", "win-avx2-x64", "llama-server"],
+            _ => &["ubuntu-vulkan-x64", "ubuntu-x64", "linux-x64", "llama-server"],
+        };
         let mut chosen_url: Option<String> = None;
         let mut chosen_name: Option<String> = None;
         let mut chosen_size: Option<u64> = None;
-        for preferred in ["ubuntu-vulkan-x64", "ubuntu-x64", "linux-x64", "llama-server"] {
+        for preferred in preferred_patterns {
             for asset in assets {
                 let name = asset.get("name").and_then(|v| v.as_str()).unwrap_or("");
                 let dl = asset
@@ -2277,7 +2283,7 @@ impl VhService {
 
         let (dl_url, asset_name) = chosen_url
             .zip(chosen_name)
-            .ok_or_else(|| VhError::Provider("No compatible Linux llama-server asset found".into()))?;
+            .ok_or_else(|| VhError::Provider("No compatible llama-server asset found for this OS".into()))?;
 
         let runtime_dir = self
             .config_dir()
@@ -2956,6 +2962,7 @@ mod tests {
             } else {
                 None
             },
+            has_metal: false,
         }
     }
 

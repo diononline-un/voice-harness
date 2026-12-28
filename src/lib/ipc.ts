@@ -7,7 +7,15 @@ import {
   type AreaRetentionPolicy,
   type AssembledWorkspaceContext,
   type AudioInputDevice,
+  type AudioOutputDevice,
   type AutoTagClassificationReport,
+  type VirtualOutputConfig,
+  type VirtualOutputStatus,
+  type ConfigureSyncInput,
+  type SyncAudioBlobPolicy,
+  type SyncBlobFetchResult,
+  type SyncRunReport,
+  type SyncStatusSnapshot,
   type CalendarProviderKind,
   type CalendarSourceConfig,
   type CaptureAnalysisInsight,
@@ -370,6 +378,17 @@ export interface VhIpcClient {
   testNotionConnection(): Promise<NotionConnectionTestResult>;
   exportCaptureToNotion(captureId: string): Promise<NotionExportResult>;
   listAudioInputDevices(): Promise<AudioInputDevice[]>;
+  listAudioOutputDevices(): Promise<AudioOutputDevice[]>;
+  getVirtualOutputStatus(): Promise<VirtualOutputStatus>;
+  updateVirtualOutputConfig(
+    config: VirtualOutputConfig
+  ): Promise<VirtualOutputStatus>;
+  getSyncStatus(workspaceId: string): Promise<SyncStatusSnapshot>;
+  configureSync(input: ConfigureSyncInput): Promise<SyncStatusSnapshot>;
+  runSyncNow(workspaceId: string): Promise<SyncRunReport>;
+  clearSyncKey(workspaceId: string): Promise<SyncStatusSnapshot>;
+  fetchSyncedAudioBlob(captureId: string): Promise<SyncBlobFetchResult>;
+  subscribeSyncUpdated(onUpdated: () => void): Promise<() => void>;
   setGoogleCalendarToken(token: string): Promise<void>;
   clearGoogleCalendarToken(): Promise<void>;
   setOutlookCalendarToken(token: string): Promise<void>;
@@ -969,6 +988,31 @@ function createTauriIpcClient(): VhIpcClient {
       call<NotionExportResult>("export_capture_to_notion", { captureId }),
     listAudioInputDevices: () =>
       call<AudioInputDevice[]>("list_audio_input_devices"),
+    listAudioOutputDevices: () =>
+      call<AudioOutputDevice[]>("list_audio_output_devices"),
+    getVirtualOutputStatus: () =>
+      call<VirtualOutputStatus>("get_virtual_output_status"),
+    updateVirtualOutputConfig: (config) =>
+      call<VirtualOutputStatus>("update_virtual_output_config", { config }),
+    getSyncStatus: (workspaceId) =>
+      call<SyncStatusSnapshot>("get_sync_status", { workspaceId }),
+    configureSync: (input) =>
+      call<SyncStatusSnapshot>("configure_sync", { input }),
+    runSyncNow: (workspaceId) =>
+      call<SyncRunReport>("run_sync_now", { workspaceId }),
+    clearSyncKey: (workspaceId) =>
+      call<SyncStatusSnapshot>("clear_sync_key", { workspaceId }),
+    fetchSyncedAudioBlob: (captureId) =>
+      call<SyncBlobFetchResult>("fetch_synced_audio_blob", { captureId }),
+    subscribeSyncUpdated: async (onUpdated) => {
+      const { listen } = await import("@tauri-apps/api/event");
+      const unlisten = await listen("vh://sync-updated", () => {
+        onUpdated();
+      });
+      return () => {
+        unlisten();
+      };
+    },
     setGoogleCalendarToken: (token) =>
       call<void>("set_google_calendar_token", { token }),
     clearGoogleCalendarToken: () => call<void>("clear_google_calendar_token"),
@@ -1765,6 +1809,114 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       isDefault: false,
     },
   ];
+  const mockOutputDevices: AudioOutputDevice[] = [
+    {
+      id: "default",
+      name: "Follow System Default",
+      description: "Routes passthrough to active desktop speakers or headphones",
+      isDefault: true,
+      isVirtual: false,
+    },
+    {
+      id: "alsa_output.usb-studio-headphones",
+      name: "USB-C Studio Headphones",
+      description: "USB Audio · Stereo 48 kHz",
+      isDefault: false,
+      isVirtual: false,
+    },
+    {
+      id: "alsa_output.pci-desktop-monitors",
+      name: "Desktop Monitors",
+      description: "Line Out · Stereo 48 kHz",
+      isDefault: false,
+      isVirtual: false,
+    },
+  ];
+  let mockVirtualOutputConfig: VirtualOutputConfig = {
+    enabled: false,
+    passthroughSinkId: null,
+    autoTapOnRecord: true,
+  };
+  const buildMockVirtualOutputStatus = (): VirtualOutputStatus => {
+    const req = mockVirtualOutputConfig.passthroughSinkId;
+    const matched = req ? mockOutputDevices.find((d) => d.id === req) : null;
+    return {
+      enabled: mockVirtualOutputConfig.enabled,
+      active: mockVirtualOutputConfig.enabled,
+      deviceName: "Voice Harness Output",
+      nodeName: "voice-harness-output",
+      passthroughSinkId: req,
+      effectivePassthroughId: matched?.id ?? "default",
+      effectivePassthroughLabel: matched?.name ?? "Follow System Default",
+      autoTapOnRecord: mockVirtualOutputConfig.autoTapOnRecord,
+      liveSignalLevel: mockVirtualOutputConfig.enabled ? 0.34 : 0,
+      hasActiveSignal: mockVirtualOutputConfig.enabled,
+      estimatedLatencyMs: 5.33,
+      failoverNotice:
+        req && !matched
+          ? `Previous output '${req}' disconnected — following System Default.`
+          : null,
+      platformMode: "pipewire_virtual_sink",
+      platformNote:
+        "Select 'Voice Harness Output' in Google Meet, Teams Web, Discord, or Zoom for clean Track 1 capture with low-latency passthrough to your real output.",
+    };
+  };
+  let mockSyncState: {
+    configured: boolean;
+    enabled: boolean;
+    hasSyncKey: boolean;
+    workspaceUuid: string | null;
+    syncFolder: string;
+    includePrivateNotes: boolean;
+    audioBlobPolicy: SyncAudioBlobPolicy;
+    autoWatch: boolean;
+    lastSyncAt: string | null;
+    lastPushedOps: number;
+    lastPulledOps: number;
+  } = {
+    configured: false,
+    enabled: false,
+    hasSyncKey: false,
+    workspaceUuid: null,
+    syncFolder: "",
+    includePrivateNotes: false,
+    audioBlobPolicy: "text_and_context_only",
+    autoWatch: true,
+    lastSyncAt: null,
+    lastPushedOps: 0,
+    lastPulledOps: 0,
+  };
+  const syncListeners = new Set<() => void>();
+  const buildMockSyncStatus = (): SyncStatusSnapshot => ({
+    configured: mockSyncState.configured,
+    enabled: mockSyncState.enabled,
+    hasSyncKey: mockSyncState.hasSyncKey,
+    workspaceUuid: mockSyncState.workspaceUuid,
+    syncFolder: mockSyncState.syncFolder,
+    deviceId: "dev-preview-linux",
+    deviceName: "Preview Workstation",
+    includePrivateNotes: mockSyncState.includePrivateNotes,
+    audioBlobPolicy: mockSyncState.audioBlobPolicy,
+    autoWatch: mockSyncState.autoWatch,
+    peers: mockSyncState.configured
+      ? [
+          {
+            deviceId: "dev-laptop-01",
+            lastHlcWallMs: Date.now() - 120_000,
+            segmentCount: 3,
+            lastSeenAt: new Date(Date.now() - 120_000).toISOString(),
+          },
+        ]
+      : [],
+    lastSyncAt: mockSyncState.lastSyncAt,
+    lastPushedOps: mockSyncState.lastPushedOps,
+    lastPulledOps: mockSyncState.lastPulledOps,
+    localBlobCount:
+      mockSyncState.audioBlobPolicy === "text_and_context_only" ? 0 : 2,
+    remoteBlobCount:
+      mockSyncState.audioBlobPolicy === "text_and_context_only" ? 0 : 2,
+    lastError: null,
+  });
   const mockCustomProjects = new Map<
     string,
     { id: string; workspaceId: string; name: string; description: string; status: string; rollingBrief: string; updatedAt: string }
@@ -6270,6 +6422,92 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       };
     },
     listAudioInputDevices: async () => structuredClone(mockInputDevices),
+    listAudioOutputDevices: async () =>
+      structuredClone(
+        mockOutputDevices.filter(
+          (d) => !d.isVirtual && !d.id.toLowerCase().includes("voice-harness-output")
+        )
+      ),
+    getVirtualOutputStatus: async () => buildMockVirtualOutputStatus(),
+    updateVirtualOutputConfig: async (config) => {
+      const target = config.passthroughSinkId?.trim() || null;
+      if (target && target.toLowerCase().includes("voice-harness-output")) {
+        throw new Error(
+          "Passthrough output cannot target 'Voice Harness Output' (feedback loop prevented)"
+        );
+      }
+      mockVirtualOutputConfig = {
+        enabled: config.enabled,
+        passthroughSinkId: target === "default" ? null : target,
+        autoTapOnRecord: config.autoTapOnRecord,
+      };
+      return buildMockVirtualOutputStatus();
+    },
+    getSyncStatus: async () => buildMockSyncStatus(),
+    configureSync: async (input) => {
+      const folder = input.syncFolder.trim();
+      if (input.enabled && !folder) {
+        throw new Error("Sync folder path cannot be empty");
+      }
+      if (input.passphrase && input.passphrase.trim().length < 6) {
+        throw new Error("Recovery passphrase must be at least 6 characters");
+      }
+      mockSyncState = {
+        configured: folder.length > 0,
+        enabled: input.enabled && folder.length > 0,
+        hasSyncKey:
+          mockSyncState.hasSyncKey ||
+          Boolean(input.passphrase && input.passphrase.trim().length >= 6),
+        workspaceUuid: mockSyncState.workspaceUuid ?? `ws-sync-${input.workspaceId}`,
+        syncFolder: folder,
+        includePrivateNotes:
+          input.includePrivateNotes ?? mockSyncState.includePrivateNotes,
+        audioBlobPolicy: input.audioBlobPolicy ?? mockSyncState.audioBlobPolicy,
+        autoWatch: input.autoWatch ?? mockSyncState.autoWatch,
+        lastSyncAt: mockSyncState.lastSyncAt,
+        lastPushedOps: mockSyncState.lastPushedOps,
+        lastPulledOps: mockSyncState.lastPulledOps,
+      };
+      return buildMockSyncStatus();
+    },
+    runSyncNow: async () => {
+      if (!mockSyncState.configured || !mockSyncState.hasSyncKey) {
+        throw new Error("Configure sync folder and recovery passphrase first.");
+      }
+      const nowIso = new Date().toISOString();
+      mockSyncState.lastSyncAt = nowIso;
+      mockSyncState.lastPushedOps += 4;
+      mockSyncState.lastPulledOps += 2;
+      syncListeners.forEach((cb) => cb());
+      return {
+        pushedOps: 4,
+        pulledOps: 2,
+        mergedCaptures: 1,
+        conflictsResolved: 0,
+        blobsUploaded:
+          mockSyncState.audioBlobPolicy === "text_and_context_only" ? 0 : 1,
+        remoteBlobsAvailable:
+          mockSyncState.audioBlobPolicy === "text_and_context_only" ? 0 : 2,
+        snapshotWritten: true,
+        syncedAt: nowIso,
+      };
+    },
+    clearSyncKey: async () => {
+      mockSyncState.hasSyncKey = false;
+      mockSyncState.enabled = false;
+      return buildMockSyncStatus();
+    },
+    fetchSyncedAudioBlob: async (captureId) => ({
+      captureId,
+      restoredMediaPath: `/tmp/vh-synced/${captureId}.opus`,
+      bytesRestored: 184_320,
+    }),
+    subscribeSyncUpdated: async (onUpdated) => {
+      syncListeners.add(onUpdated);
+      return () => {
+        syncListeners.delete(onUpdated);
+      };
+    },
     setGoogleCalendarToken: async (token) => {
       if (!token.trim()) throw new Error("Google Calendar token cannot be empty");
       googleCalendarTokenSecret = token.trim();
@@ -6669,21 +6907,21 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       return { sanitizedText: text, replacements };
     },
     checkForAppUpdate: async () => ({
-      currentVersion: "1.9.0",
-      latestVersion: "1.9.0",
+      currentVersion: "2.0.0",
+      latestVersion: "2.0.0",
       updateAvailable: false,
-      releaseName: "Voice Harness v1.9.0",
-      releaseUrl: "https://github.com/diononline-un/voice-harness/releases/tag/v1.9.0",
+      releaseName: "Voice Harness v2.0.0",
+      releaseUrl: "https://github.com/diononline-un/voice-harness/releases/tag/v2.0.0",
       releaseNotes:
-        "Brand icons across AppImage/Tray/Desktop, Close-to-Tray & Login Autostart, Mainframe Settings (zero pop-out, zero magnetic controls), floating top controls, custom Note right-click & Drag-and-Drop, Auto-Tag pipeline, 1-click Notion-Ready Export, full Project Workspace View, and v2.0 Multi-Device roadmap.",
+        "Virtual Voice Harness Output device, encrypted local-first multi-device sync, cross-platform desktop support (Linux, macOS, Windows), and 60m + 500-capture stress benchmark.",
       publishedAt: new Date().toISOString(),
       installChannel: "app_image",
-      assetName: "VoiceHarness_1.9.0_amd64.AppImage",
+      assetName: "VoiceHarness_2.0.0_amd64.AppImage",
       assetDownloadUrl:
-        "https://github.com/diononline-un/voice-harness/releases/download/v1.9.0/VoiceHarness_1.9.0_amd64.AppImage",
+        "https://github.com/diononline-un/voice-harness/releases/download/v2.0.0/VoiceHarness_2.0.0_amd64.AppImage",
       assetSizeBytes: 58_400_000,
       linuxUpdateCommand:
-        "chmod +x ~/.config/voice-harness/updates/VoiceHarness_1.9.0_amd64.AppImage && ~/.config/voice-harness/updates/VoiceHarness_1.9.0_amd64.AppImage",
+        "chmod +x ~/.config/voice-harness/updates/VoiceHarness_2.0.0_amd64.AppImage && ~/.config/voice-harness/updates/VoiceHarness_2.0.0_amd64.AppImage",
       checkedAt: new Date().toISOString(),
     }),
     downloadAppUpdateAsset: async (info, onProgress) => {

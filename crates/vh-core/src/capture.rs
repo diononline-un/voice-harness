@@ -38,8 +38,8 @@ use crate::source_rules::{
     build_recording_setup_proposal, RecordingSetupProposal, SourceRuleMatchResult,
 };
 use crate::traits::{
-    AudioCaptureSource, AudioInputDevice, CaptureSessionArtifacts, CaptureSessionConfig,
-    DetectedAudioStream,
+    AudioCaptureSource, AudioInputDevice, AudioOutputDevice, CaptureSessionArtifacts,
+    CaptureSessionConfig, DetectedAudioStream,
 };
 
 /// Native PipeWire & Opus live capture sample rate (`48,000 Hz`).
@@ -756,6 +756,32 @@ impl AudioCaptureSource for FixtureAudioCaptureSource {
         ])
     }
 
+    async fn list_output_devices(&self) -> VhResult<Vec<AudioOutputDevice>> {
+        Ok(vec![
+            AudioOutputDevice {
+                id: "default".to_string(),
+                name: "Follow System Default".to_string(),
+                description: "Routes passthrough to active desktop speakers or headphones".to_string(),
+                is_default: true,
+                is_virtual: false,
+            },
+            AudioOutputDevice {
+                id: "alsa_output.usb-studio-headphones".to_string(),
+                name: "USB-C Studio Headphones".to_string(),
+                description: "USB Audio · Stereo 48 kHz".to_string(),
+                is_default: false,
+                is_virtual: false,
+            },
+            AudioOutputDevice {
+                id: "alsa_output.pci-desktop-monitors".to_string(),
+                name: "Desktop Monitors".to_string(),
+                description: "Line Out · Stereo 48 kHz".to_string(),
+                is_default: false,
+                is_virtual: false,
+            },
+        ])
+    }
+
     async fn start_session(&self, config: CaptureSessionConfig) -> VhResult<()> {
         let is_dual = config.capture_kind == CaptureKind::CaptureMeeting
             && !config.selected_stream_node_ids.is_empty();
@@ -1413,17 +1439,10 @@ impl VhService {
         }
 
         let proposal = self.inspect_recording_setup(&req.workspace_id).await?;
-        let selected_ids = match req.selected_stream_node_ids {
+        let mut selected_ids = match req.selected_stream_node_ids {
             Some(explicit_ids) => explicit_ids,
             None => proposal.preselected_stream_node_ids.clone(),
         };
-
-        let selected_streams: Vec<DetectedAudioStream> = proposal
-            .detected_streams
-            .iter()
-            .filter(|s| selected_ids.contains(&s.node_id))
-            .cloned()
-            .collect();
 
         let capture_kind = req.capture_kind.unwrap_or_else(|| {
             if !selected_ids.is_empty() {
@@ -1432,6 +1451,43 @@ impl VhService {
                 CaptureKind::CaptureSingle
             }
         });
+
+        let mut selected_streams: Vec<DetectedAudioStream> = proposal
+            .detected_streams
+            .iter()
+            .filter(|s| selected_ids.contains(&s.node_id))
+            .cloned()
+            .collect();
+
+        // Auto-tap the opt-in `Voice Harness Output` virtual sink for Track 1 during meetings.
+        if capture_kind == CaptureKind::CaptureMeeting {
+            if let Ok(vo_cfg) = self.get_virtual_output_config() {
+                let vo_status =
+                    crate::pipewire_virtual_sink::global_virtual_output_manager().snapshot(&vo_cfg);
+                let token = crate::pipewire_virtual_sink::VIRTUAL_OUTPUT_STREAM_TOKEN;
+                let already_selected = selected_ids.iter().any(|id| id == token);
+                if vo_cfg.enabled
+                    && vo_cfg.auto_tap_on_record
+                    && !already_selected
+                    && (vo_status.has_active_signal || selected_ids.is_empty())
+                {
+                    selected_ids.insert(0, token.to_string());
+                    selected_streams.insert(
+                        0,
+                        DetectedAudioStream {
+                            node_id: token.to_string(),
+                            portal_app_id: None,
+                            application_id: Some("io.diononline.voice-harness.output".into()),
+                            binary_name: None,
+                            display_name: crate::pipewire_virtual_sink::VIRTUAL_OUTPUT_DESCRIPTION
+                                .to_string(),
+                            has_active_output: true,
+                            has_active_mic: false,
+                        },
+                    );
+                }
+            }
+        }
 
         let lock_rule = req.lock_rule_destination.unwrap_or(true);
         let (target_area, target_sub_area) = match req.target_area {

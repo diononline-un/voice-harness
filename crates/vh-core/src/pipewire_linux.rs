@@ -31,8 +31,12 @@ use crate::error::{VhError, VhResult};
 use crate::models::CaptureKind;
 use crate::source_rules::{normalize_binary_basename, prioritize_detected_streams};
 use crate::traits::{
-    AudioCaptureSource, AudioInputDevice, CaptureSessionArtifacts, CaptureSessionConfig,
-    DetectedAudioStream,
+    AudioCaptureSource, AudioInputDevice, AudioOutputDevice, CaptureSessionArtifacts,
+    CaptureSessionConfig, DetectedAudioStream,
+};
+use crate::pipewire_virtual_sink::{
+    build_virtual_output_monitor_capture_props, is_forbidden_passthrough_target,
+    VIRTUAL_OUTPUT_NODE_NAME, VIRTUAL_OUTPUT_STREAM_TOKEN,
 };
 
 // ============================================================================
@@ -135,7 +139,7 @@ pub fn resolve_pipewire_app_identity(
     client_props: &BTreeMap<String, String>,
 ) -> Option<ResolvedPipewireIdentity> {
     if let Some(node_name) = non_empty_prop(node_props, "node.name") {
-        if node_name.starts_with("voice-harness.") {
+        if node_name.starts_with("voice-harness.") || is_forbidden_passthrough_target(node_name) {
             return None;
         }
     }
@@ -719,6 +723,85 @@ mod pw_native {
         Ok(list)
     }
 
+    pub(super) fn enumerate_output_devices_blocking() -> VhResult<Vec<AudioOutputDevice>> {
+        pw::init();
+        let mainloop = pw::main_loop::MainLoopRc::new(None)
+            .map_err(|e| VhError::Provider(format!("PipeWire MainLoop init failed: {e}")))?;
+        let context = pw::context::ContextRc::new(&mainloop, None)
+            .map_err(|e| VhError::Provider(format!("PipeWire Context init failed: {e}")))?;
+        let core = context
+            .connect_rc(None)
+            .map_err(|e| VhError::Provider(format!("PipeWire Core connect failed: {e}")))?;
+        let registry = core
+            .get_registry_rc()
+            .map_err(|e| VhError::Provider(format!("PipeWire Registry bind failed: {e}")))?;
+
+        let sinks: Rc<RefCell<Vec<AudioOutputDevice>>> = Rc::new(RefCell::new(Vec::new()));
+        let sinks_cb = Rc::clone(&sinks);
+
+        let _reg_listener = registry
+            .add_listener_local()
+            .global(move |global| {
+                if global.type_ != ObjectType::Node {
+                    return;
+                }
+                let global_props = global.props.map(dict_to_btreemap).unwrap_or_default();
+                let media_class = global_props
+                    .get("media.class")
+                    .map(String::as_str)
+                    .unwrap_or("");
+                if media_class != "Audio/Sink" {
+                    return;
+                }
+                let node_name = global_props
+                    .get("node.name")
+                    .cloned()
+                    .unwrap_or_else(|| format!("sink-{}", global.id));
+                let is_virtual = global_props
+                    .get("node.virtual")
+                    .map(|v| v == "true")
+                    .unwrap_or(false)
+                    || is_forbidden_passthrough_target(&node_name);
+                if is_forbidden_passthrough_target(&node_name) {
+                    return;
+                }
+                let display_name = global_props
+                    .get("node.description")
+                    .or_else(|| global_props.get("node.nick"))
+                    .or_else(|| global_props.get("device.description"))
+                    .cloned()
+                    .unwrap_or_else(|| node_name.clone());
+                let desc = global_props
+                    .get("device.product.name")
+                    .or_else(|| global_props.get("media.class"))
+                    .cloned()
+                    .unwrap_or_else(|| "PipeWire Audio Output".to_string());
+                sinks_cb.borrow_mut().push(AudioOutputDevice {
+                    id: node_name,
+                    name: display_name,
+                    description: desc,
+                    is_default: false,
+                    is_virtual,
+                });
+            })
+            .register();
+
+        do_roundtrip(&mainloop, &core)?;
+
+        let mut list = vec![AudioOutputDevice {
+            id: "default".to_string(),
+            name: "Follow System Default".to_string(),
+            description: "Routes passthrough to active desktop speakers or headphones".to_string(),
+            is_default: true,
+            is_virtual: false,
+        }];
+        let mut discovered = sinks.borrow().clone();
+        discovered.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        discovered.dedup_by(|a, b| a.id == b.id);
+        list.extend(discovered);
+        Ok(list)
+    }
+
     fn build_f32_mono_48k_pod_bytes() -> VhResult<Vec<u8>> {
         let mut audio_info = spa::param::audio::AudioInfoRaw::new();
         audio_info.set_format(spa::param::audio::AudioFormat::F32LE);
@@ -837,6 +920,10 @@ mod pw_native {
                 }
             };
 
+            let use_virtual_output_tap = config
+                .selected_stream_node_ids
+                .iter()
+                .any(|s| s.trim() == VIRTUAL_OUTPUT_STREAM_TOKEN);
             let target_node_ids: Vec<u32> = config
                 .selected_stream_node_ids
                 .iter()
@@ -847,7 +934,57 @@ mod pw_native {
             let mut passive_links: Vec<pw::link::Link> = Vec::new();
             let mut _app_stream_holder = None;
 
+            struct StreamState {
+                format: spa::param::audio::AudioInfoRaw,
+                producer: SpscAudioProducer,
+            }
+
             if config.capture_kind == CaptureKind::CaptureMeeting
+                && use_virtual_output_tap
+                && app_prod_opt.is_some()
+            {
+                let tap_props = props_box_from_map(&build_virtual_output_monitor_capture_props(
+                    VIRTUAL_OUTPUT_NODE_NAME,
+                ));
+                if let (Ok(app_stream), Some(app_prod)) = (
+                    pw::stream::StreamBox::new(&core, "voice-harness-app", tap_props),
+                    app_prod_opt,
+                ) {
+                    let app_state = StreamState {
+                        format: Default::default(),
+                        producer: app_prod,
+                    };
+                    if let Ok(app_listener) = app_stream
+                        .add_local_listener_with_user_data(app_state)
+                        .param_changed(|_, state, id, param| {
+                            if let Some(pod) = param {
+                                if id == spa::param::ParamType::Format.as_raw() {
+                                    let _ = state.format.parse(pod);
+                                }
+                            }
+                        })
+                        .process(|stream, state| {
+                            let ch = state.format.channels().max(1);
+                            push_stream_buffer_to_spsc(stream, ch, &mut state.producer);
+                        })
+                        .register()
+                    {
+                        if let Some(pod) = Pod::from_bytes(&pod_bytes) {
+                            let mut params = [pod];
+                            let _ = app_stream.connect(
+                                Direction::Input,
+                                None,
+                                pw::stream::StreamFlags::AUTOCONNECT
+                                    | pw::stream::StreamFlags::MAP_BUFFERS
+                                    | pw::stream::StreamFlags::DONT_RECONNECT
+                                    | pw::stream::StreamFlags::RT_PROCESS,
+                                &mut params,
+                            );
+                        }
+                        _app_stream_holder = Some((app_stream, app_listener));
+                    }
+                }
+            } else if config.capture_kind == CaptureKind::CaptureMeeting
                 && !target_node_ids.is_empty()
                 && app_prod_opt.is_some()
             {
@@ -954,10 +1091,6 @@ mod pw_native {
                             pw::stream::StreamBox::new(&core, "voice-harness-app", app_props),
                             app_prod_opt,
                         ) {
-                            struct StreamState {
-                                format: spa::param::audio::AudioInfoRaw,
-                                producer: SpscAudioProducer,
-                            }
                             let app_state = StreamState {
                                 format: Default::default(),
                                 producer: app_prod,
@@ -1129,6 +1262,34 @@ impl AudioCaptureSource for LinuxPipewireCaptureSource {
             tokio::task::spawn_blocking(pw_native::enumerate_input_devices_blocking)
                 .await
                 .map_err(|e| VhError::Concurrency(format!("PipeWire device join error: {e}")))?
+        }
+
+        #[cfg(not(all(target_os = "linux", feature = "pipewire-linux")))]
+        {
+            Ok(fallback())
+        }
+    }
+
+    async fn list_output_devices(&self) -> VhResult<Vec<AudioOutputDevice>> {
+        let fallback = || {
+            vec![AudioOutputDevice {
+                id: "default".to_string(),
+                name: "Follow System Default".to_string(),
+                description: "Routes passthrough to active desktop speakers or headphones"
+                    .to_string(),
+                is_default: true,
+                is_virtual: false,
+            }]
+        };
+        if !self.has_live_daemon_socket() {
+            return Ok(fallback());
+        }
+
+        #[cfg(all(target_os = "linux", feature = "pipewire-linux"))]
+        {
+            tokio::task::spawn_blocking(pw_native::enumerate_output_devices_blocking)
+                .await
+                .map_err(|e| VhError::Concurrency(format!("PipeWire output device join error: {e}")))?
         }
 
         #[cfg(not(all(target_os = "linux", feature = "pipewire-linux")))]
@@ -1467,7 +1628,18 @@ pub fn drain_capture_rings(
 }
 
 pub fn default_platform_capture_source() -> Arc<dyn AudioCaptureSource> {
-    Arc::new(LinuxPipewireCaptureSource::new())
+    #[cfg(target_os = "macos")]
+    {
+        return Arc::new(crate::coreaudio_macos::MacOsCoreAudioCaptureSource::new());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        return Arc::new(crate::wasapi_windows::WindowsWasapiCaptureSource::new());
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        Arc::new(LinuxPipewireCaptureSource::new())
+    }
 }
 
 #[cfg(test)]

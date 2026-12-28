@@ -356,25 +356,37 @@ impl VhService {
                 .collect::<Vec<_>>()
                 .join(" AND ");
 
-            let mut stmt = conn.prepare(
-                "SELECT archive_fts.entity_kind,
-                        archive_fts.entity_id,
-                        archive_fts.capture_id,
+            let mut stmt = conn.prepare_cached(
+                "SELECT f.entity_kind,
+                        f.entity_id,
+                        f.capture_id,
                         c.title,
                         c.area,
                         c.sub_area,
-                        archive_fts.start_ms,
-                        archive_fts.title,
-                        archive_fts.body,
-                        archive_fts.tags,
-                        archive_fts.speaker_name,
-                        bm25(archive_fts) AS score
-                 FROM archive_fts
-                 INNER JOIN captures c ON c.id = archive_fts.capture_id
-                 WHERE archive_fts.workspace_id = ?1
-                   AND archive_fts MATCH ?2
-                 ORDER BY score ASC, archive_fts.start_ms ASC
-                 LIMIT ?3",
+                        f.start_ms,
+                        f.title,
+                        f.body,
+                        f.tags,
+                        f.speaker_name,
+                        f.score
+                 FROM (
+                     SELECT entity_kind,
+                            entity_id,
+                            capture_id,
+                            start_ms,
+                            title,
+                            body,
+                            tags,
+                            speaker_name,
+                            bm25(archive_fts) AS score
+                     FROM archive_fts
+                     WHERE workspace_id = ?1
+                       AND archive_fts MATCH ?2
+                     ORDER BY rank
+                     LIMIT ?3
+                 ) f
+                 INNER JOIN captures c ON c.id = f.capture_id
+                 ORDER BY f.score ASC, f.start_ms ASC",
             )?;
 
             let rows = stmt.query_map(params![workspace_id, fts_expr, (limit * 2) as i64], |r| {

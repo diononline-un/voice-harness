@@ -1670,5 +1670,93 @@ export interface NotionReadyExport {
   excludedPrivateNotes: boolean;
 }
 
+export interface AudioOutputDevice {
+  id: string;
+  name: string;
+  description: string;
+  isDefault: boolean;
+  isVirtual: boolean;
+}
 
+export interface VirtualOutputConfig {
+  enabled: boolean;
+  passthroughSinkId: string | null;
+  autoTapOnRecord: boolean;
+}
+
+export interface VirtualOutputStatus {
+  enabled: boolean;
+  active: boolean;
+  deviceName: string;
+  nodeName: string;
+  passthroughSinkId: string | null;
+  effectivePassthroughId: string;
+  effectivePassthroughLabel: string;
+  autoTapOnRecord: boolean;
+  liveSignalLevel: number;
+  hasActiveSignal: boolean;
+  estimatedLatencyMs: number;
+  failoverNotice: string | null;
+  platformMode: string;
+  platformNote: string;
+}
+
+export type SyncAudioBlobPolicy =
+  | "text_and_context_only"
+  | "last_30_days_audio"
+  | "full_audio_archive";
+
+export interface ConfigureSyncInput {
+  workspaceId: string;
+  enabled: boolean;
+  syncFolder: string;
+  passphrase?: string | null;
+  includePrivateNotes?: boolean;
+  audioBlobPolicy?: SyncAudioBlobPolicy;
+  autoWatch?: boolean;
+}
+
+export interface SyncPeerSummary {
+  deviceId: string;
+  lastHlcWallMs: number;
+  segmentCount: number;
+  lastSeenAt: string;
+}
+
+export interface SyncStatusSnapshot {
+  configured: boolean;
+  enabled: boolean;
+  hasSyncKey: boolean;
+  workspaceUuid: string | null;
+  syncFolder: string;
+  deviceId: string;
+  deviceName: string;
+  includePrivateNotes: boolean;
+  audioBlobPolicy: SyncAudioBlobPolicy;
+  autoWatch: boolean;
+  peers: SyncPeerSummary[];
+  lastSyncAt: string | null;
+  lastPushedOps: number;
+  lastPulledOps: number;
+  localBlobCount: number;
+  remoteBlobCount: number;
+  lastError: string | null;
+}
+
+export interface SyncRunReport {
+  pushedOps: number;
+  pulledOps: number;
+  mergedCaptures: number;
+  conflictsResolved: number;
+  blobsUploaded: number;
+  remoteBlobsAvailable: number;
+  snapshotWritten: boolean;
+  syncedAt: string;
+}
+
+export interface SyncBlobFetchResult {
+  captureId: string;
+  restoredMediaPath: string;
+  bytesRestored: number;
+}
 

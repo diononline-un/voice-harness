@@ -384,6 +384,39 @@ fn hydrate_workspace_hub_in_conn(
     now_iso: &str,
 ) -> VhResult<()> {
     // 1. Hydrate Persons from non-self named speakers across workspace captures
+    let mut existing_persons: HashMap<String, (String, String)> = HashMap::new();
+    {
+        let mut p_stmt = conn.prepare(
+            "SELECT id, name, last_seen_at FROM persons WHERE workspace_id = ?1",
+        )?;
+        let rows = p_stmt.query_map(params![workspace_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (id, name, last_seen_at) = row?;
+            existing_persons.insert(name.to_lowercase(), (id, last_seen_at));
+        }
+    }
+    let mut existing_cap_persons: HashSet<(String, String)> = HashSet::new();
+    {
+        let mut cp_stmt = conn.prepare(
+            "SELECT cp.capture_id, cp.person_id
+             FROM capture_persons cp
+             JOIN captures c ON c.id = cp.capture_id
+             WHERE c.workspace_id = ?1",
+        )?;
+        let rows = cp_stmt.query_map(params![workspace_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            existing_cap_persons.insert(row?);
+        }
+    }
+
     let mut spk_stmt = conn.prepare(
         "SELECT s.name, c.id, c.recorded_at
          FROM speakers s
@@ -399,42 +432,68 @@ fn hydrate_workspace_hub_in_conn(
             continue;
         }
         let clean = name.trim();
-        let existing_id: Option<String> = conn
-            .query_row(
+        let key = clean.to_lowercase();
+        let person_id = if let Some((id, last_seen)) = existing_persons.get_mut(&key) {
+            if rec_at > *last_seen {
+                conn.execute(
+                    "UPDATE persons SET last_seen_at = ?1 WHERE id = ?2",
+                    params![rec_at, id.as_str()],
+                )?;
+                *last_seen = rec_at;
+            }
+            id.clone()
+        } else {
+            let id = format!("per-{}", Uuid::new_v4());
+            conn.execute(
+                "INSERT OR IGNORE INTO persons (id, workspace_id, name, email, role_or_org, notes, first_seen_at, last_seen_at, created_at)
+                 VALUES (?1, ?2, ?3, NULL, '', '', ?4, ?4, ?5)",
+                params![id, workspace_id, clean, rec_at, now_iso],
+            )?;
+            let actual_id: String = conn.query_row(
                 "SELECT id FROM persons WHERE workspace_id = ?1 AND LOWER(name) = LOWER(?2) LIMIT 1",
                 params![workspace_id, clean],
                 |r| r.get(0),
-            )
-            .optional()?;
-        let person_id = match existing_id {
-            Some(id) => {
-                conn.execute(
-                    "UPDATE persons SET last_seen_at = CASE WHEN ?1 > last_seen_at THEN ?1 ELSE last_seen_at END WHERE id = ?2",
-                    params![rec_at, id],
-                )?;
-                id
-            }
-            None => {
-                let id = format!("per-{}", Uuid::new_v4());
-                conn.execute(
-                    "INSERT OR IGNORE INTO persons (id, workspace_id, name, email, role_or_org, notes, first_seen_at, last_seen_at, created_at)
-                     VALUES (?1, ?2, ?3, NULL, '', '', ?4, ?4, ?5)",
-                    params![id, workspace_id, clean, rec_at, now_iso],
-                )?;
-                conn.query_row(
-                    "SELECT id FROM persons WHERE workspace_id = ?1 AND LOWER(name) = LOWER(?2) LIMIT 1",
-                    params![workspace_id, clean],
-                    |r| r.get(0),
-                )?
-            }
+            )?;
+            existing_persons.insert(key, (actual_id.clone(), rec_at));
+            actual_id
         };
-        conn.execute(
-            "INSERT OR IGNORE INTO capture_persons (capture_id, person_id) VALUES (?1, ?2)",
-            params![cap_id, person_id],
-        )?;
+        if existing_cap_persons.insert((cap_id.clone(), person_id.clone())) {
+            conn.execute(
+                "INSERT OR IGNORE INTO capture_persons (capture_id, person_id) VALUES (?1, ?2)",
+                params![cap_id, person_id],
+            )?;
+        }
     }
 
     // 2. Hydrate Projects (Topic Clusters) from capture folders and project_tracks
+    let mut existing_projects: HashMap<String, String> = HashMap::new();
+    {
+        let mut pr_stmt =
+            conn.prepare("SELECT id, name FROM projects WHERE workspace_id = ?1")?;
+        let rows = pr_stmt.query_map(params![workspace_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (id, name) = row?;
+            existing_projects.insert(name.to_lowercase(), id);
+        }
+    }
+    let mut existing_cap_projects: HashSet<(String, String)> = HashSet::new();
+    {
+        let mut cpr_stmt = conn.prepare(
+            "SELECT cp.capture_id, cp.project_id
+             FROM capture_projects cp
+             JOIN captures c ON c.id = cp.capture_id
+             WHERE c.workspace_id = ?1",
+        )?;
+        let rows = cpr_stmt.query_map(params![workspace_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            existing_cap_projects.insert(row?);
+        }
+    }
+
     let mut fld_stmt = conn.prepare(
         "SELECT id, folder, recorded_at FROM captures
          WHERE workspace_id = ?1 AND folder IS NOT NULL AND TRIM(folder) != ''",
@@ -445,33 +504,30 @@ fn hydrate_workspace_hub_in_conn(
 
     for (cap_id, folder, rec_at) in fld_rows {
         let proj_name = folder.trim();
-        let existing_id: Option<String> = conn
-            .query_row(
+        let key = proj_name.to_lowercase();
+        let proj_id = if let Some(id) = existing_projects.get(&key) {
+            id.clone()
+        } else {
+            let id = format!("prj-{}", Uuid::new_v4());
+            conn.execute(
+                "INSERT OR IGNORE INTO projects (id, workspace_id, name, description, status, rolling_brief, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, '', 'active', '', ?4, ?4)",
+                params![id, workspace_id, proj_name, rec_at],
+            )?;
+            let actual_id: String = conn.query_row(
                 "SELECT id FROM projects WHERE workspace_id = ?1 AND LOWER(name) = LOWER(?2) LIMIT 1",
                 params![workspace_id, proj_name],
                 |r| r.get(0),
-            )
-            .optional()?;
-        let proj_id = match existing_id {
-            Some(id) => id,
-            None => {
-                let id = format!("prj-{}", Uuid::new_v4());
-                conn.execute(
-                    "INSERT OR IGNORE INTO projects (id, workspace_id, name, description, status, rolling_brief, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, '', 'active', '', ?4, ?4)",
-                    params![id, workspace_id, proj_name, rec_at],
-                )?;
-                conn.query_row(
-                    "SELECT id FROM projects WHERE workspace_id = ?1 AND LOWER(name) = LOWER(?2) LIMIT 1",
-                    params![workspace_id, proj_name],
-                    |r| r.get(0),
-                )?
-            }
+            )?;
+            existing_projects.insert(key, actual_id.clone());
+            actual_id
         };
-        conn.execute(
-            "INSERT OR IGNORE INTO capture_projects (capture_id, project_id) VALUES (?1, ?2)",
-            params![cap_id, proj_id],
-        )?;
+        if existing_cap_projects.insert((cap_id.clone(), proj_id.clone())) {
+            conn.execute(
+                "INSERT OR IGNORE INTO capture_projects (capture_id, project_id) VALUES (?1, ?2)",
+                params![cap_id, proj_id],
+            )?;
+        }
     }
 
     // 3. Seed commitments from existing tasks table if commitments is empty for that task
@@ -1592,7 +1648,7 @@ fn load_persons_hub_in_conn(
     workspace_id: &str,
     commitments: &[CommitmentItem],
 ) -> VhResult<Vec<PersonHubSummary>> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT id, workspace_id, name, email, role_or_org, notes, first_seen_at, last_seen_at
          FROM persons
          WHERE workspace_id = ?1
@@ -1613,46 +1669,77 @@ fn load_persons_hub_in_conn(
         })?
         .collect::<Result<_, _>>()?;
 
-    let mut out = Vec::with_capacity(raw.len());
-    for (id, ws_id, name, email, role_or_org, notes, first_seen_at, last_seen_at) in raw {
-        let mut cap_stmt = conn.prepare(
-            "SELECT c.id, c.duration_ms
+    let mut caps_by_person: HashMap<String, (Vec<String>, i64)> = HashMap::new();
+    {
+        let mut cap_stmt = conn.prepare_cached(
+            "SELECT cp.person_id, c.id, c.duration_ms
              FROM capture_persons cp
              JOIN captures c ON c.id = cp.capture_id
-             WHERE cp.person_id = ?1
+             WHERE c.workspace_id = ?1
              ORDER BY c.recorded_at DESC",
         )?;
-        let cap_rows: Vec<(String, i64)> = cap_stmt
-            .query_map(params![id], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<Result<_, _>>()?;
-        let total_meeting_ms: i64 = cap_rows.iter().map(|(_, d)| *d).sum();
-        let capture_ids: Vec<String> = cap_rows.into_iter().map(|(cid, _)| cid).collect();
-        let cap_set: HashSet<&str> = capture_ids.iter().map(String::as_str).collect();
+        let rows = cap_stmt.query_map(params![workspace_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (pid, cid, dur) = row?;
+            let entry = caps_by_person.entry(pid).or_insert_with(|| (Vec::new(), 0));
+            entry.0.push(cid);
+            entry.1 += dur;
+        }
+    }
 
-        let person_comms: Vec<&CommitmentItem> = commitments
-            .iter()
-            .filter(|cm| {
-                cm.person_id.as_deref() == Some(id.as_str())
-                    || cm
-                        .capture_id
-                        .as_deref()
-                        .map(|cid| cap_set.contains(cid))
-                        .unwrap_or(false)
-            })
-            .collect();
+    let mut comms_by_person: HashMap<&str, Vec<usize>> = HashMap::new();
+    let mut comms_by_capture: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (idx, cm) in commitments.iter().enumerate() {
+        if let Some(pid) = cm.person_id.as_deref() {
+            comms_by_person.entry(pid).or_default().push(idx);
+        }
+        if let Some(cid) = cm.capture_id.as_deref() {
+            comms_by_capture.entry(cid).or_default().push(idx);
+        }
+    }
 
-        let open_i_owe_count = person_comms
-            .iter()
-            .filter(|c| c.status == "open" && c.direction == "i_owe")
-            .count();
-        let open_they_owe_count = person_comms
-            .iter()
-            .filter(|c| c.status == "open" && c.direction == "they_owe")
-            .count();
-        let deferred_count = person_comms
-            .iter()
-            .filter(|c| c.times_deferred > 0)
-            .count();
+    let mut out = Vec::with_capacity(raw.len());
+    let mut seen_idx: HashSet<usize> = HashSet::new();
+    for (id, ws_id, name, email, role_or_org, notes, first_seen_at, last_seen_at) in raw {
+        let (capture_ids, total_meeting_ms) = caps_by_person.remove(&id).unwrap_or_default();
+        seen_idx.clear();
+        let mut open_i_owe_count = 0usize;
+        let mut open_they_owe_count = 0usize;
+        let mut deferred_count = 0usize;
+
+        let mut accumulate = |idx: usize| {
+            if seen_idx.insert(idx) {
+                let c = &commitments[idx];
+                if c.status == "open" {
+                    if c.direction == "i_owe" {
+                        open_i_owe_count += 1;
+                    } else if c.direction == "they_owe" {
+                        open_they_owe_count += 1;
+                    }
+                }
+                if c.times_deferred > 0 {
+                    deferred_count += 1;
+                }
+            }
+        };
+        if let Some(list) = comms_by_person.get(id.as_str()) {
+            for &idx in list {
+                accumulate(idx);
+            }
+        }
+        for cid in &capture_ids {
+            if let Some(list) = comms_by_capture.get(cid.as_str()) {
+                for &idx in list {
+                    accumulate(idx);
+                }
+            }
+        }
 
         out.push(PersonHubSummary {
             id,
@@ -1681,7 +1768,7 @@ fn load_projects_hub_in_conn(
     now: DateTime<Utc>,
 ) -> VhResult<Vec<ProjectHubSummary>> {
     let now_iso = now.to_rfc3339_opts(SecondsFormat::Secs, true);
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT id, workspace_id, name, description, status, rolling_brief, updated_at
          FROM projects
          WHERE workspace_id = ?1
@@ -1701,103 +1788,173 @@ fn load_projects_hub_in_conn(
         })?
         .collect::<Result<_, _>>()?;
 
-    let mut out = Vec::with_capacity(raw.len());
-    for (id, ws_id, name, description, status, rolling_brief, updated_at) in raw {
-        let mut cap_stmt = conn.prepare(
-            "SELECT c.id, c.duration_ms
+    let mut caps_by_project: HashMap<String, (Vec<String>, i64)> = HashMap::new();
+    {
+        let mut cap_stmt = conn.prepare_cached(
+            "SELECT cp.project_id, c.id, c.duration_ms
              FROM capture_projects cp
              JOIN captures c ON c.id = cp.capture_id
-             WHERE cp.project_id = ?1
+             WHERE c.workspace_id = ?1
              ORDER BY c.recorded_at DESC",
         )?;
-        let cap_rows: Vec<(String, i64)> = cap_stmt
-            .query_map(params![id], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<Result<_, _>>()?;
-        let total_meeting_ms: i64 = cap_rows.iter().map(|(_, d)| *d).sum();
-        let capture_ids: Vec<String> = cap_rows.into_iter().map(|(cid, _)| cid).collect();
-        let cap_set: HashSet<&str> = capture_ids.iter().map(String::as_str).collect();
+        let rows = cap_stmt.query_map(params![workspace_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (pid, cid, dur) = row?;
+            let entry = caps_by_project.entry(pid).or_insert_with(|| (Vec::new(), 0));
+            entry.0.push(cid);
+            entry.1 += dur;
+        }
+    }
+
+    let mut tags_by_capture: HashMap<String, Vec<String>> = HashMap::new();
+    {
+        let mut t_stmt = conn.prepare_cached(
+            "SELECT ct.capture_id, t.name
+             FROM capture_tags ct
+             JOIN tags t ON t.id = ct.tag_id
+             JOIN captures c ON c.id = ct.capture_id
+             WHERE c.workspace_id = ?1",
+        )?;
+        let rows = t_stmt.query_map(params![workspace_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (cid, tag) = row?;
+            tags_by_capture.entry(cid).or_default().push(tag);
+        }
+    }
+
+    let mut speakers_by_capture: HashMap<String, Vec<(String, bool, i64)>> = HashMap::new();
+    {
+        let mut s_stmt = conn.prepare_cached(
+            "SELECT s.capture_id, s.name, s.is_self, s.talk_ms
+             FROM speakers s
+             JOIN captures c ON c.id = s.capture_id
+             WHERE c.workspace_id = ?1",
+        )?;
+        let rows = s_stmt.query_map(params![workspace_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)? != 0,
+                r.get::<_, i64>(3)?,
+            ))
+        })?;
+        for row in rows {
+            let (cid, name, is_self, talk_ms) = row?;
+            speakers_by_capture
+                .entry(cid)
+                .or_default()
+                .push((name, is_self, talk_ms));
+        }
+    }
+
+    let mut comms_by_project: HashMap<&str, Vec<usize>> = HashMap::new();
+    let mut comms_by_capture: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (idx, cm) in commitments.iter().enumerate() {
+        if let Some(pid) = cm.project_id.as_deref() {
+            comms_by_project.entry(pid).or_default().push(idx);
+        }
+        if let Some(cid) = cm.capture_id.as_deref() {
+            comms_by_capture.entry(cid).or_default().push(idx);
+        }
+    }
+
+    let mut out = Vec::with_capacity(raw.len());
+    let mut seen_idx: HashSet<usize> = HashSet::new();
+    for (id, ws_id, name, description, status, rolling_brief, updated_at) in raw {
+        let (capture_ids, total_meeting_ms) = caps_by_project.remove(&id).unwrap_or_default();
 
         // Recurring topics across >=2 captures in this project
-        let mut tag_counts: HashMap<String, usize> = HashMap::new();
-        let mut person_set: HashSet<String> = HashSet::new();
+        let mut tag_counts: HashMap<&str, usize> = HashMap::new();
+        let mut person_set: HashSet<&str> = HashSet::new();
         let mut one_way_no_decision_streak = 0usize;
 
         for cid in &capture_ids {
-            let mut t_stmt = conn.prepare(
-                "SELECT t.name FROM capture_tags ct JOIN tags t ON t.id = ct.tag_id WHERE ct.capture_id = ?1",
-            )?;
-            let tags: Vec<String> = t_stmt
-                .query_map(params![cid], |r| r.get(0))?
-                .collect::<Result<_, _>>()?;
-            for tg in tags {
-                *tag_counts.entry(tg).or_insert(0) += 1;
-            }
-
-            let mut s_stmt = conn.prepare(
-                "SELECT name, is_self, talk_ms FROM speakers WHERE capture_id = ?1",
-            )?;
-            let spks: Vec<(String, bool, i64)> = s_stmt
-                .query_map(params![cid], |r| {
-                    Ok((r.get(0)?, r.get::<_, i64>(1)? != 0, r.get(2)?))
-                })?
-                .collect::<Result<_, _>>()?;
-            let total_talk: i64 = spks.iter().map(|(_, _, ms)| *ms).sum();
-            let max_talk: i64 = spks.iter().map(|(_, _, ms)| *ms).max().unwrap_or(0);
-            for (sname, is_self, _) in &spks {
-                if !is_self && !is_anonymous_speaker_name(sname) {
-                    person_set.insert(sname.clone());
+            if let Some(tags) = tags_by_capture.get(cid.as_str()) {
+                for tg in tags {
+                    *tag_counts.entry(tg.as_str()).or_insert(0) += 1;
                 }
             }
-
-            let cap_decisions: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM commitments WHERE capture_id = ?1",
-                params![cid],
-                |r| r.get(0),
-            )?;
-            if total_talk > 0 && (max_talk as f64 / total_talk as f64) >= 0.80 && cap_decisions == 0
-            {
-                one_way_no_decision_streak += 1;
+            if let Some(spks) = speakers_by_capture.get(cid.as_str()) {
+                let mut total_talk = 0i64;
+                let mut max_talk = 0i64;
+                for (sname, is_self, ms) in spks {
+                    total_talk += *ms;
+                    if *ms > max_talk {
+                        max_talk = *ms;
+                    }
+                    if !*is_self && !is_anonymous_speaker_name(sname) {
+                        person_set.insert(sname.as_str());
+                    }
+                }
+                let cap_decisions = comms_by_capture
+                    .get(cid.as_str())
+                    .map(Vec::len)
+                    .unwrap_or(0);
+                if total_talk > 0
+                    && (max_talk as f64 / total_talk as f64) >= 0.80
+                    && cap_decisions == 0
+                {
+                    one_way_no_decision_streak += 1;
+                }
             }
         }
 
-        let mut recurring_topics: Vec<(String, usize)> = tag_counts
+        let mut recurring_topics: Vec<(&str, usize)> = tag_counts
             .into_iter()
             .filter(|(_, cnt)| *cnt >= 2)
             .collect();
-        recurring_topics.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        let recurring_topics: Vec<String> =
-            recurring_topics.into_iter().take(5).map(|(t, _)| t).collect();
-
-        let proj_comms: Vec<&CommitmentItem> = commitments
-            .iter()
-            .filter(|cm| {
-                cm.project_id.as_deref() == Some(id.as_str())
-                    || cm
-                        .capture_id
-                        .as_deref()
-                        .map(|cid| cap_set.contains(cid))
-                        .unwrap_or(false)
-            })
+        recurring_topics.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+        let recurring_topics: Vec<String> = recurring_topics
+            .into_iter()
+            .take(5)
+            .map(|(t, _)| t.to_string())
             .collect();
-        let open_i_owe_count = proj_comms
-            .iter()
-            .filter(|c| c.status == "open" && c.direction == "i_owe")
-            .count();
-        let open_they_owe_count = proj_comms
-            .iter()
-            .filter(|c| c.status == "open" && c.direction == "they_owe")
-            .count();
-        let overdue_count = proj_comms
-            .iter()
-            .filter(|c| {
-                c.status == "open"
-                    && c.deadline_at
+
+        seen_idx.clear();
+        let mut open_i_owe_count = 0usize;
+        let mut open_they_owe_count = 0usize;
+        let mut overdue_count = 0usize;
+        let mut deferred_total = 0i64;
+        let mut accumulate = |idx: usize| {
+            if seen_idx.insert(idx) {
+                let c = &commitments[idx];
+                if c.status == "open" {
+                    if c.direction == "i_owe" {
+                        open_i_owe_count += 1;
+                    } else if c.direction == "they_owe" {
+                        open_they_owe_count += 1;
+                    }
+                    if c.deadline_at
                         .as_deref()
                         .map(|d| d < now_iso.as_str())
                         .unwrap_or(false)
-            })
-            .count();
-        let deferred_total: i64 = proj_comms.iter().map(|c| c.times_deferred).sum();
+                    {
+                        overdue_count += 1;
+                    }
+                }
+                deferred_total += c.times_deferred;
+            }
+        };
+        if let Some(list) = comms_by_project.get(id.as_str()) {
+            for &idx in list {
+                accumulate(idx);
+            }
+        }
+        for cid in &capture_ids {
+            if let Some(list) = comms_by_capture.get(cid.as_str()) {
+                for &idx in list {
+                    accumulate(idx);
+                }
+            }
+        }
 
         let async_candidate_notice = if one_way_no_decision_streak >= 2 {
             Some(format!(
@@ -1807,7 +1964,8 @@ fn load_projects_hub_in_conn(
             None
         };
 
-        let mut person_names: Vec<String> = person_set.into_iter().collect();
+        let mut person_names: Vec<String> =
+            person_set.into_iter().map(str::to_string).collect();
         person_names.sort();
 
         out.push(ProjectHubSummary {

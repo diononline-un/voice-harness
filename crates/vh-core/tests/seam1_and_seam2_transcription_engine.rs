@@ -291,6 +291,7 @@ fn grades_hardware_profiles_into_class_a_b_and_c_tiers_deterministically() {
         has_avx512: false,
         has_vulkan: false,
         vulkan_device_name: None,
+        has_metal: false,
     };
     let rec_a1 = recommend_for_hardware(&low_ram);
     assert_eq!(rec_a1.tier, HardwareTier::ClassA);
@@ -315,6 +316,7 @@ fn grades_hardware_profiles_into_class_a_b_and_c_tiers_deterministically() {
         has_avx512: false,
         has_vulkan: false,
         vulkan_device_name: None,
+        has_metal: false,
     };
     let rec_a2 = recommend_for_hardware(&no_avx2);
     assert_eq!(rec_a2.tier, HardwareTier::ClassA);
@@ -330,6 +332,7 @@ fn grades_hardware_profiles_into_class_a_b_and_c_tiers_deterministically() {
         has_avx512: false,
         has_vulkan: false,
         vulkan_device_name: None,
+        has_metal: false,
     };
     let rec_b = recommend_for_hardware(&mid_rig);
     assert_eq!(rec_b.tier, HardwareTier::ClassB);
@@ -353,6 +356,7 @@ fn grades_hardware_profiles_into_class_a_b_and_c_tiers_deterministically() {
         has_avx512: true,
         has_vulkan: false,
         vulkan_device_name: None,
+        has_metal: false,
     };
     let rec_c1 = recommend_for_hardware(&high_avx512);
     assert_eq!(rec_c1.tier, HardwareTier::ClassC);
@@ -375,6 +379,7 @@ fn grades_hardware_profiles_into_class_a_b_and_c_tiers_deterministically() {
         has_avx512: false,
         has_vulkan: true,
         vulkan_device_name: Some("AMD Radeon (Vulkan)".into()),
+        has_metal: false,
     };
     let rec_c2 = recommend_for_hardware(&high_vulkan);
     assert_eq!(rec_c2.tier, HardwareTier::ClassC);

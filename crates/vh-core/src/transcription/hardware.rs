@@ -116,6 +116,8 @@ pub struct HardwareProfile {
     pub has_avx512: bool,
     pub has_vulkan: bool,
     pub vulkan_device_name: Option<String>,
+    #[serde(default)]
+    pub has_metal: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -132,83 +134,141 @@ pub struct HardwareTierRecommendation {
     pub profile: HardwareProfile,
 }
 
-/// Probes Linux `/proc/cpuinfo`, `/proc/meminfo`, and `/sys/class/drm` without blocking or
-/// spawning hanging GPU/D-Bus subprocesses in headless Cloud VMs.
+/// Probes host CPU, RAM, and GPU (Linux `/proc` + `/sys/class/drm`, macOS Apple Silicon/Metal,
+/// Windows non-blocking defaults) without spawning hanging subprocesses in headless CI.
 pub fn probe_host_hardware() -> HardwareProfile {
     let logical_cores = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4);
 
-    let (mut cpu_model, mut proc_avx2, mut proc_avx512) =
-        ("Linux x86_64 CPU".to_string(), false, false);
-    if let Ok(cpuinfo) = fs::read_to_string("/proc/cpuinfo") {
-        for line in cpuinfo.lines() {
-            if let Some(rest) = line.strip_prefix("model name") {
-                if let Some((_, val)) = rest.split_once(':') {
-                    let trimmed = val.trim();
-                    if !trimmed.is_empty() {
-                        cpu_model = trimmed.to_string();
-                    }
-                }
-            } else if line.starts_with("flags") || line.starts_with("Features") {
-                if let Some((_, val)) = line.split_once(':') {
-                    for flag in val.split_whitespace() {
-                        if flag == "avx2" {
-                            proc_avx2 = true;
+    #[cfg(target_os = "macos")]
+    {
+        let is_arm64 = cfg!(target_arch = "aarch64");
+        let cpu_model = if is_arm64 {
+            "Apple Silicon (arm64 NEON + Metal)".to_string()
+        } else {
+            "macOS x86_64 CPU".to_string()
+        };
+        let total_ram_mib = std::process::Command::new("sysctl")
+            .args(["-n", "hw.memsize"])
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .map(|b| b / (1024 * 1024))
+            .unwrap_or(16_384);
+        let available_ram_mib = (total_ram_mib * 3) / 4;
+        return HardwareProfile {
+            cpu_model,
+            logical_cores,
+            available_ram_mib,
+            total_ram_mib,
+            has_avx2: !is_arm64,
+            has_avx512: false,
+            has_vulkan: false,
+            vulkan_device_name: None,
+            has_metal: is_arm64,
+        };
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        let (has_avx2, has_avx512) = (
+            std::arch::is_x86_feature_detected!("avx2"),
+            std::arch::is_x86_feature_detected!("avx512f"),
+        );
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        let (has_avx2, has_avx512) = (false, false);
+
+        return HardwareProfile {
+            cpu_model: std::env::var("PROCESSOR_IDENTIFIER")
+                .unwrap_or_else(|_| "Windows x86_64 CPU".to_string()),
+            logical_cores,
+            available_ram_mib: 12_288,
+            total_ram_mib: 16_384,
+            has_avx2,
+            has_avx512,
+            has_vulkan: false,
+            vulkan_device_name: None,
+            has_metal: false,
+        };
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let (mut cpu_model, mut proc_avx2, mut proc_avx512) =
+            ("Linux x86_64 CPU".to_string(), false, false);
+        if let Ok(cpuinfo) = fs::read_to_string("/proc/cpuinfo") {
+            for line in cpuinfo.lines() {
+                if let Some(rest) = line.strip_prefix("model name") {
+                    if let Some((_, val)) = rest.split_once(':') {
+                        let trimmed = val.trim();
+                        if !trimmed.is_empty() {
+                            cpu_model = trimmed.to_string();
                         }
-                        if flag == "avx512f" {
-                            proc_avx512 = true;
+                    }
+                } else if line.starts_with("flags") || line.starts_with("Features") {
+                    if let Some((_, val)) = line.split_once(':') {
+                        for flag in val.split_whitespace() {
+                            if flag == "avx2" {
+                                proc_avx2 = true;
+                            }
+                            if flag == "avx512f" {
+                                proc_avx512 = true;
+                            }
                         }
                     }
                 }
             }
         }
-    }
 
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    let (rt_avx2, rt_avx512) = (
-        std::arch::is_x86_feature_detected!("avx2"),
-        std::arch::is_x86_feature_detected!("avx512f"),
-    );
-    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
-    let (rt_avx2, rt_avx512) = (false, false);
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        let (rt_avx2, rt_avx512) = (
+            std::arch::is_x86_feature_detected!("avx2"),
+            std::arch::is_x86_feature_detected!("avx512f"),
+        );
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        let (rt_avx2, rt_avx512) = (false, false);
 
-    let has_avx2 = proc_avx2 || rt_avx2;
-    let has_avx512 = proc_avx512 || rt_avx512;
+        let has_avx2 = proc_avx2 || rt_avx2;
+        let has_avx512 = proc_avx512 || rt_avx512;
 
-    let (mut available_ram_mib, mut total_ram_mib) = (8_192_u64, 16_384_u64);
-    if let Ok(meminfo) = fs::read_to_string("/proc/meminfo") {
-        let mut parsed_total_kb: Option<u64> = None;
-        let mut parsed_avail_kb: Option<u64> = None;
-        let mut parsed_free_kb: Option<u64> = None;
-        for line in meminfo.lines() {
-            if let Some(rest) = line.strip_prefix("MemTotal:") {
-                parsed_total_kb = parse_meminfo_kb(rest);
-            } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
-                parsed_avail_kb = parse_meminfo_kb(rest);
-            } else if let Some(rest) = line.strip_prefix("MemFree:") {
-                parsed_free_kb = parse_meminfo_kb(rest);
+        let (mut available_ram_mib, mut total_ram_mib) = (8_192_u64, 16_384_u64);
+        if let Ok(meminfo) = fs::read_to_string("/proc/meminfo") {
+            let mut parsed_total_kb: Option<u64> = None;
+            let mut parsed_avail_kb: Option<u64> = None;
+            let mut parsed_free_kb: Option<u64> = None;
+            for line in meminfo.lines() {
+                if let Some(rest) = line.strip_prefix("MemTotal:") {
+                    parsed_total_kb = parse_meminfo_kb(rest);
+                } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
+                    parsed_avail_kb = parse_meminfo_kb(rest);
+                } else if let Some(rest) = line.strip_prefix("MemFree:") {
+                    parsed_free_kb = parse_meminfo_kb(rest);
+                }
+            }
+            if let Some(tot) = parsed_total_kb {
+                total_ram_mib = tot / 1024;
+            }
+            if let Some(avail) = parsed_avail_kb.or(parsed_free_kb) {
+                available_ram_mib = avail / 1024;
             }
         }
-        if let Some(tot) = parsed_total_kb {
-            total_ram_mib = tot / 1024;
-        }
-        if let Some(avail) = parsed_avail_kb.or(parsed_free_kb) {
-            available_ram_mib = avail / 1024;
-        }
-    }
 
-    let (has_vulkan, vulkan_device_name) = probe_drm_vulkan_gpu();
+        let (has_vulkan, vulkan_device_name) = probe_drm_vulkan_gpu();
 
-    HardwareProfile {
-        cpu_model,
-        logical_cores,
-        available_ram_mib,
-        total_ram_mib,
-        has_avx2,
-        has_avx512,
-        has_vulkan,
-        vulkan_device_name,
+        HardwareProfile {
+            cpu_model,
+            logical_cores,
+            available_ram_mib,
+            total_ram_mib,
+            has_avx2,
+            has_avx512,
+            has_vulkan,
+            vulkan_device_name,
+            has_metal: false,
+        }
     }
 }
 
@@ -276,7 +336,8 @@ fn probe_drm_vulkan_gpu() -> (bool, Option<String>) {
 ///   recommends `parakeet-ultra-Q8_0` + `cohere-transcribe-2.0` (`Q8_0`, `2243 MiB`) +
 ///   `Nemotron-3-Diarization`.
 pub fn recommend_for_hardware(profile: &HardwareProfile) -> HardwareTierRecommendation {
-    let has_vector_isa = profile.has_avx2 || profile.has_avx512;
+    let has_vector_isa = profile.has_avx2 || profile.has_avx512 || profile.has_metal;
+    let has_gpu_accel = profile.has_vulkan || profile.has_metal;
 
     if profile.available_ram_mib < 8_192 || !has_vector_isa {
         let reason = if !has_vector_isa {
@@ -307,12 +368,13 @@ pub fn recommend_for_hardware(profile: &HardwareProfile) -> HardwareTierRecommen
         };
     }
 
-    if profile.available_ram_mib >= 16_384 && (profile.has_avx512 || profile.has_vulkan) {
-        let accel = match (profile.has_avx512, profile.has_vulkan) {
-            (true, true) => "AVX-512 + Vulkan",
-            (true, false) => "AVX-512 CPU",
-            (false, true) => "AVX2 + Vulkan",
-            (false, false) => "CPU",
+    if profile.available_ram_mib >= 16_384 && (profile.has_avx512 || has_gpu_accel) {
+        let accel = match (profile.has_avx512, profile.has_vulkan, profile.has_metal) {
+            (_, _, true) => "Apple Silicon Metal",
+            (true, true, false) => "AVX-512 + Vulkan",
+            (true, false, false) => "AVX-512 CPU",
+            (false, true, false) => "AVX2 + Vulkan",
+            (false, false, false) => "CPU",
         };
         return HardwareTierRecommendation {
             tier: HardwareTier::ClassC,
@@ -339,9 +401,9 @@ pub fn recommend_for_hardware(profile: &HardwareProfile) -> HardwareTierRecommen
 
     HardwareTierRecommendation {
         tier: HardwareTier::ClassB,
-        headline: "Class B · Balanced AVX2 CPU/RAM local Q8_0".into(),
+        headline: "Class B · Balanced local Q8_0".into(),
         rationale: format!(
-            "{} MiB free RAM with AVX2 · parakeet-ultra-Q8_0 (706 MiB) + Nemotron-3-Diarization (104 MiB)",
+            "{} MiB free RAM · parakeet-ultra-Q8_0 (706 MiB) + Nemotron-3-Diarization (104 MiB)",
             profile.available_ram_mib
         ),
         prefers_cloud_stt: false,

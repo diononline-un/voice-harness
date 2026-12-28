@@ -3141,7 +3141,12 @@ mod tests {
         fs::create_dir_all(&config_dir).unwrap();
         fs::create_dir_all(&runtime_dir).unwrap();
 
-        let runtime_bin = runtime_dir.join("llama-server");
+        let bin_name = if cfg!(windows) {
+            "llama-server.exe"
+        } else {
+            "llama-server"
+        };
+        let runtime_bin = runtime_dir.join(bin_name);
         fs::write(&runtime_bin, b"#!/bin/sh\n").unwrap();
 
         let found_runtime = discover_llama_server_binary(&config_dir, None);
@@ -3653,18 +3658,24 @@ mod tests {
         let nested_bin_dir = runtime_dir.join("llama-b5000").join("build").join("bin");
         fs::create_dir_all(&nested_bin_dir).unwrap();
 
-        fs::write(nested_bin_dir.join("llama-server"), b"bin-payload").unwrap();
+        let bin_name = if cfg!(windows) {
+            "llama-server.exe"
+        } else {
+            "llama-server"
+        };
+        fs::write(nested_bin_dir.join(bin_name), b"bin-payload").unwrap();
         fs::write(nested_bin_dir.join("libllama.so"), b"libllama").unwrap();
         fs::write(nested_bin_dir.join("libggml.so.0"), b"libggml").unwrap();
         fs::write(nested_bin_dir.join("libggml-vulkan.so"), b"libggml-vk").unwrap();
         fs::write(nested_bin_dir.join("libllama.dylib"), b"dylib").unwrap();
+        fs::write(nested_bin_dir.join("llama.dll"), b"dll").unwrap();
         fs::write(nested_bin_dir.join("README.md"), b"ignore-me").unwrap();
 
         assert!(promote_extracted_llama_runtime_from_dir(
             &nested_bin_dir,
             &runtime_dir
         ));
-        assert_eq!(fs::read(runtime_dir.join("llama-server")).unwrap(), b"bin-payload");
+        assert_eq!(fs::read(runtime_dir.join(bin_name)).unwrap(), b"bin-payload");
         assert_eq!(fs::read(runtime_dir.join("libllama.so")).unwrap(), b"libllama");
         assert_eq!(fs::read(runtime_dir.join("libggml.so.0")).unwrap(), b"libggml");
         assert_eq!(
@@ -3672,6 +3683,7 @@ mod tests {
             b"libggml-vk"
         );
         assert_eq!(fs::read(runtime_dir.join("libllama.dylib")).unwrap(), b"dylib");
+        assert_eq!(fs::read(runtime_dir.join("llama.dll")).unwrap(), b"dll");
         assert!(!runtime_dir.join("README.md").exists());
 
         // Missing binary returns false without copying anything.

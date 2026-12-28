@@ -6962,21 +6962,21 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       return { sanitizedText: text, replacements };
     },
     checkForAppUpdate: async () => ({
-      currentVersion: "2.1.1",
-      latestVersion: "2.1.1",
+      currentVersion: "2.1.2",
+      latestVersion: "2.1.2",
       updateAvailable: false,
-      releaseName: "Voice Harness v2.1.1",
-      releaseUrl: "https://github.com/diononline-un/voice-harness/releases/tag/v2.1.1",
+      releaseName: "Voice Harness v2.1.2",
+      releaseUrl: "https://github.com/diononline-un/voice-harness/releases/tag/v2.1.2",
       releaseNotes:
         "Statically bundled libopus on macOS/Windows for full multi-OS release builds, Contextual Companion Pill (0-FPS idle), detachable Live Scratchpad with interactive Hybrid Notes checklists and firewalled Private Notes, and live timestamp markers.",
       publishedAt: new Date().toISOString(),
       installChannel: "app_image",
-      assetName: "VoiceHarness_2.1.1_amd64.AppImage",
+      assetName: "VoiceHarness_2.1.2_amd64.AppImage",
       assetDownloadUrl:
-        "https://github.com/diononline-un/voice-harness/releases/download/v2.1.1/VoiceHarness_2.1.1_amd64.AppImage",
+        "https://github.com/diononline-un/voice-harness/releases/download/v2.1.2/VoiceHarness_2.1.2_amd64.AppImage",
       assetSizeBytes: 58_400_000,
       linuxUpdateCommand:
-        "chmod +x ~/.config/voice-harness/updates/VoiceHarness_2.1.1_amd64.AppImage && ~/.config/voice-harness/updates/VoiceHarness_2.1.1_amd64.AppImage",
+        "chmod +x ~/.config/voice-harness/updates/VoiceHarness_2.1.2_amd64.AppImage && ~/.config/voice-harness/updates/VoiceHarness_2.1.2_amd64.AppImage",
       checkedAt: new Date().toISOString(),
     }),
     downloadAppUpdateAsset: async (info, onProgress) => {

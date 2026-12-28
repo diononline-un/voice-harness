@@ -504,65 +504,68 @@ pub fn paste_dictated_text(text: &str, style: PasteShortcutStyle) -> DictationPa
         };
     }
 
-    let _guard = PASTE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let touch_primary = style == PasteShortcutStyle::ShiftInsert;
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _guard = PASTE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let touch_primary = style == PasteShortcutStyle::ShiftInsert;
 
-    let saved_regular = read_wayland_clipboard(false);
-    let saved_primary = if touch_primary {
-        Some(read_wayland_clipboard(true))
-    } else {
-        None
-    };
-
-    if let Err(err) = write_wayland_clipboard(text, false) {
-        return DictationPasteResult {
-            pasted: false,
-            method: "unavailable".to_string(),
-            clipboard_restored: true,
-            message: format!("Clipboard unavailable ({err})"),
+        let saved_regular = read_wayland_clipboard(false);
+        let saved_primary = if touch_primary {
+            Some(read_wayland_clipboard(true))
+        } else {
+            None
         };
-    }
 
-    // RAII guard ensures original clipboard is restored on any unwind/panic.
-    let restore_guard = ClipboardRestoreGuard {
-        saved_regular,
-        saved_primary,
-        armed: true,
-    };
-
-    if touch_primary {
-        let _ = write_wayland_clipboard(text, true);
-    }
-
-    thread::sleep(Duration::from_millis(PASTE_PRE_DELAY_MS));
-
-    let pasted_method = if !is_gnome_or_kde_desktop() && try_paste_wtype(style) {
-        Some("wtype")
-    } else if try_paste_dotool(style) {
-        Some("dotool")
-    } else if try_paste_ydotool(style) {
-        Some("ydotool")
-    } else {
-        None
-    };
-
-    if let Some(method) = pasted_method {
-        thread::sleep(Duration::from_millis(PASTE_POST_DELAY_MS));
-        let clipboard_restored = restore_guard.restore_now();
-        DictationPasteResult {
-            pasted: true,
-            method: method.to_string(),
-            clipboard_restored,
-            message: format!("Pasted via {method}"),
+        if let Err(err) = write_wayland_clipboard(text, false) {
+            return DictationPasteResult {
+                pasted: false,
+                method: "unavailable".to_string(),
+                clipboard_restored: true,
+                message: format!("Clipboard unavailable ({err})"),
+            };
         }
-    } else {
-        // Leave dictated text on the clipboard so the user can press Ctrl+V immediately.
-        restore_guard.disarm();
-        DictationPasteResult {
-            pasted: false,
-            method: "clipboard_only".to_string(),
-            clipboard_restored: false,
-            message: "Copied to clipboard — press Ctrl+V to paste".to_string(),
+
+        // RAII guard ensures original clipboard is restored on any unwind/panic.
+        let restore_guard = ClipboardRestoreGuard {
+            saved_regular,
+            saved_primary,
+            armed: true,
+        };
+
+        if touch_primary {
+            let _ = write_wayland_clipboard(text, true);
+        }
+
+        thread::sleep(Duration::from_millis(PASTE_PRE_DELAY_MS));
+
+        let pasted_method = if !is_gnome_or_kde_desktop() && try_paste_wtype(style) {
+            Some("wtype")
+        } else if try_paste_dotool(style) {
+            Some("dotool")
+        } else if try_paste_ydotool(style) {
+            Some("ydotool")
+        } else {
+            None
+        };
+
+        if let Some(method) = pasted_method {
+            thread::sleep(Duration::from_millis(PASTE_POST_DELAY_MS));
+            let clipboard_restored = restore_guard.restore_now();
+            DictationPasteResult {
+                pasted: true,
+                method: method.to_string(),
+                clipboard_restored,
+                message: format!("Pasted via {method}"),
+            }
+        } else {
+            // Leave dictated text on the clipboard so the user can press Ctrl+V immediately.
+            restore_guard.disarm();
+            DictationPasteResult {
+                pasted: false,
+                method: "clipboard_only".to_string(),
+                clipboard_restored: false,
+                message: "Copied to clipboard — press Ctrl+V to paste".to_string(),
+            }
         }
     }
 }

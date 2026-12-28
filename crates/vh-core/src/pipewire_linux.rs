@@ -24,11 +24,12 @@ use std::sync::{Arc, Mutex};
 #[cfg(all(target_os = "linux", feature = "pipewire-linux"))]
 use std::time::Duration;
 
+#[cfg(any(test, all(target_os = "linux", feature = "pipewire-linux")))]
+use crate::capture::{spsc_ring_pair, OPUS_FRAME_SAMPLES_48K};
 #[cfg(all(target_os = "linux", feature = "pipewire-linux"))]
 use crate::capture::{LIVE_CAPTURE_SAMPLE_RATE_HZ, SpscAudioProducer};
 use crate::capture::{
-    spsc_ring_pair, FinalizedOpusArtifact, OpusTrackWriter, SpscAudioConsumer,
-    SpscLevelObserver, OPUS_FRAME_SAMPLES_48K,
+    FinalizedOpusArtifact, OpusTrackWriter, SpscAudioConsumer, SpscLevelObserver,
 };
 use crate::error::{VhError, VhResult};
 #[cfg(all(target_os = "linux", feature = "pipewire-linux"))]

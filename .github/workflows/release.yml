@@ -94,12 +94,27 @@ jobs:
       - name: Verify Rust workspace
         run: cargo test --workspace -q
 
+      - name: Configure optional signing secrets
+        shell: bash
+        run: |
+          export_if_set() {
+            local key="$1"
+            local val="$2"
+            if [ -n "$val" ]; then
+              {
+                echo "${key}<<VH_SECRET_EOF"
+                printf '%s\n' "$val"
+                echo "VH_SECRET_EOF"
+              } >> "$GITHUB_ENV"
+            fi
+          }
+          export_if_set TAURI_SIGNING_PRIVATE_KEY "${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}"
+          export_if_set TAURI_SIGNING_PRIVATE_KEY_PASSWORD "${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}"
+
       - name: Build Tauri v2 Linux bundles & upload release assets
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           NO_STRIP: true
           APPIMAGE_EXTRACT_AND_RUN: 1
         with:
@@ -115,6 +130,7 @@ jobs:
         with:
           name: updater-linux
           path: |
+            target/release/bundle/appimage/*.AppImage*
             src-tauri/target/release/bundle/appimage/*.AppImage*
           if-no-files-found: ignore
 
@@ -153,18 +169,33 @@ jobs:
       - name: Verify vh-core unit tests
         run: cargo test -p vh-core --lib -q
 
+      - name: Configure optional signing secrets
+        shell: bash
+        run: |
+          export_if_set() {
+            local key="$1"
+            local val="$2"
+            if [ -n "$val" ]; then
+              {
+                echo "${key}<<VH_SECRET_EOF"
+                printf '%s\n' "$val"
+                echo "VH_SECRET_EOF"
+              } >> "$GITHUB_ENV"
+            fi
+          }
+          export_if_set TAURI_SIGNING_PRIVATE_KEY "${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}"
+          export_if_set TAURI_SIGNING_PRIVATE_KEY_PASSWORD "${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}"
+          export_if_set APPLE_CERTIFICATE "${{ secrets.APPLE_CERTIFICATE }}"
+          export_if_set APPLE_CERTIFICATE_PASSWORD "${{ secrets.APPLE_CERTIFICATE_PASSWORD }}"
+          export_if_set APPLE_SIGNING_IDENTITY "${{ secrets.APPLE_SIGNING_IDENTITY }}"
+          export_if_set APPLE_ID "${{ secrets.APPLE_ID }}"
+          export_if_set APPLE_PASSWORD "${{ secrets.APPLE_PASSWORD }}"
+          export_if_set APPLE_TEAM_ID "${{ secrets.APPLE_TEAM_ID }}"
+
       - name: Build Tauri v2 macOS bundles (.dmg, .app.tar.gz)
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         with:
           tagName: ${{ github.ref_name }}
           releaseName: "Voice Harness ${{ github.ref_name }}"
@@ -178,7 +209,10 @@ jobs:
         with:
           name: updater-macos
           path: |
+            target/aarch64-apple-darwin/release/bundle/macos/*.app.tar.gz*
+            target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
             src-tauri/target/aarch64-apple-darwin/release/bundle/macos/*.app.tar.gz*
+            src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
           if-no-files-found: ignore
 
   publish-windows:
@@ -213,12 +247,27 @@ jobs:
       - name: Verify vh-core unit tests
         run: cargo test -p vh-core --lib -q
 
+      - name: Configure optional signing secrets
+        shell: bash
+        run: |
+          export_if_set() {
+            local key="$1"
+            local val="$2"
+            if [ -n "$val" ]; then
+              {
+                echo "${key}<<VH_SECRET_EOF"
+                printf '%s\n' "$val"
+                echo "VH_SECRET_EOF"
+              } >> "$GITHUB_ENV"
+            fi
+          }
+          export_if_set TAURI_SIGNING_PRIVATE_KEY "${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}"
+          export_if_set TAURI_SIGNING_PRIVATE_KEY_PASSWORD "${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}"
+
       - name: Build Tauri v2 Windows bundles (.msi, -setup.exe)
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: ${{ github.ref_name }}
           releaseName: "Voice Harness ${{ github.ref_name }}"
@@ -232,6 +281,8 @@ jobs:
         with:
           name: updater-windows
           path: |
+            target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe*
+            target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi*
             src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe*
             src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi*
           if-no-files-found: ignore
@@ -260,25 +311,26 @@ jobs:
           repo = os.environ["REPO"]
           base_url = f"https://github.com/{repo}/releases/download/{tag}"
 
-          def read_sig(pattern_root, suffix):
+          def read_sig(pattern_root, suffixes):
               root = pathlib.Path(pattern_root)
               if not root.exists():
                   return None, ""
-              for p in sorted(root.rglob(f"*{suffix}")):
-                  if p.name.endswith(".sig"):
-                      continue
-                  sig_file = p.with_name(p.name + ".sig")
-                  sig = sig_file.read_text().strip() if sig_file.exists() else ""
-                  return f"{base_url}/{p.name}", sig
+              for suffix in suffixes:
+                  for p in sorted(root.rglob(f"*{suffix}")):
+                      if p.name.endswith(".sig"):
+                          continue
+                      sig_file = p.with_name(p.name + ".sig")
+                      sig = sig_file.read_text().strip() if sig_file.exists() else ""
+                      return f"{base_url}/{p.name}", sig
               return None, ""
 
           platforms = {}
-          for key, folder, ext in [
-              ("linux-x86_64", "artifacts/updater-linux", ".AppImage"),
-              ("darwin-aarch64", "artifacts/updater-macos", ".app.tar.gz"),
-              ("windows-x86_64", "artifacts/updater-windows", "-setup.exe"),
+          for key, folder, exts in [
+              ("linux-x86_64", "artifacts/updater-linux", [".AppImage"]),
+              ("darwin-aarch64", "artifacts/updater-macos", [".app.tar.gz", ".dmg"]),
+              ("windows-x86_64", "artifacts/updater-windows", ["-setup.exe", ".msi"]),
           ]:
-              url, sig = read_sig(folder, ext)
+              url, sig = read_sig(folder, exts)
               if url:
                   platforms[key] = {"url": url, "signature": sig}
 

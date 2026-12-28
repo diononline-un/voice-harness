@@ -8,7 +8,10 @@ pub const LIVE_SCRATCHPAD_LABEL: &str = "live-scratchpad";
 pub const COMPANION_STATE_EVENT: &str = "vh://companion-state";
 pub const COMPANION_ACTION_EVENT: &str = "vh://companion-action";
 
-const PILL_WIDTH_LOGICAL: f64 = 420.0;
+const COMPANION_PILL_TITLE: &str = "Voice Harness Pill";
+const LIVE_SCRATCHPAD_TITLE: &str = "Voice Harness — Live Scratchpad";
+
+const PILL_WIDTH_LOGICAL: f64 = 460.0;
 const PILL_HEIGHT_LOGICAL: f64 = 56.0;
 const PILL_TOP_MARGIN_LOGICAL: f64 = 14.0;
 const SCRATCHPAD_WIDTH_LOGICAL: f64 = 380.0;
@@ -16,6 +19,294 @@ const SCRATCHPAD_HEIGHT_LOGICAL: f64 = 460.0;
 const SCRATCHPAD_MIN_WIDTH_LOGICAL: f64 = 300.0;
 const SCRATCHPAD_MIN_HEIGHT_LOGICAL: f64 = 320.0;
 const SCRATCHPAD_MARGIN_LOGICAL: f64 = 24.0;
+
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+pub struct HyprMonitor {
+    #[serde(default)]
+    pub x: i32,
+    #[serde(default)]
+    pub y: i32,
+    #[serde(default)]
+    pub width: u32,
+    #[serde(default)]
+    pub height: u32,
+    #[serde(default = "default_scale")]
+    pub scale: f64,
+    #[serde(default)]
+    pub transform: u8,
+    #[serde(default)]
+    pub reserved: [i32; 4],
+    #[serde(default)]
+    pub focused: bool,
+}
+
+fn default_scale() -> f64 {
+    1.0
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+pub struct HyprClient {
+    #[serde(default)]
+    pub address: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub pid: u32,
+    #[serde(default)]
+    pub floating: bool,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub mapped: bool,
+}
+
+/// Computes the logical `(width, height)` of a Hyprland monitor respecting rotation and scale.
+pub fn compute_hyprland_logical_monitor_size(
+    width: u32,
+    height: u32,
+    scale: f64,
+    transform: u8,
+) -> (i32, i32) {
+    let eff_scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let (raw_w, raw_h) = if transform % 2 == 1 {
+        (height, width)
+    } else {
+        (width, height)
+    };
+    (
+        (raw_w as f64 / eff_scale).round().max(1.0) as i32,
+        (raw_h as f64 / eff_scale).round().max(1.0) as i32,
+    )
+}
+
+/// Computes floating `(x, y, w, h)` to center the Companion Pill at the top edge below reserved bars.
+pub fn compute_hyprland_pill_geometry(
+    mon: &HyprMonitor,
+    pill_w: i32,
+    pill_h: i32,
+    top_margin: i32,
+) -> (i32, i32, i32, i32) {
+    let (logical_w, _) =
+        compute_hyprland_logical_monitor_size(mon.width, mon.height, mon.scale, mon.transform);
+    let usable_w = (logical_w - mon.reserved[0] - mon.reserved[2]).max(1);
+    let clamped_w = pill_w.min((usable_w - 16).max(240)).min(usable_w);
+    let x = mon.x + mon.reserved[0] + ((usable_w - clamped_w) / 2).max(0);
+    let y = mon.y + mon.reserved[1] + top_margin.max(0);
+    (x, y, clamped_w, pill_h)
+}
+
+/// Computes floating `(x, y, w, h)` to dock the Live Scratchpad top-right inside reserved insets.
+pub fn compute_hyprland_scratchpad_geometry(
+    mon: &HyprMonitor,
+    card_w: i32,
+    card_h: i32,
+    margin: i32,
+) -> (i32, i32, i32, i32) {
+    let (logical_w, logical_h) =
+        compute_hyprland_logical_monitor_size(mon.width, mon.height, mon.scale, mon.transform);
+    let usable_w = (logical_w - mon.reserved[0] - mon.reserved[2]).max(1);
+    let usable_h = (logical_h - mon.reserved[1] - mon.reserved[3]).max(1);
+    let clamped_w = card_w.min((usable_w - margin * 2).max(280)).min(usable_w);
+    let clamped_h = card_h.min((usable_h - margin * 2).max(280)).min(usable_h);
+    let x = mon.x + mon.reserved[0] + (usable_w - clamped_w - margin).max(0);
+    let y = mon.y + mon.reserved[1] + margin.max(0);
+    (x, y, clamped_w, clamped_h)
+}
+
+/// Builds Hyprland IPC dispatch commands for floating, sizing, positioning, and pinning a companion window.
+/// Note: Hyprland requires NO space after the comma before `address:`, and `pin` is a toggle.
+pub fn build_hyprland_float_commands(
+    client: &HyprClient,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    should_pin: bool,
+    force_reposition: bool,
+) -> Vec<String> {
+    let mut cmds = Vec::new();
+    let addr = client.address.trim();
+    if addr.is_empty() {
+        return cmds;
+    }
+    if !client.floating {
+        cmds.push(format!("dispatch setfloating address:{addr}"));
+    }
+    if !client.floating || force_reposition {
+        cmds.push(format!("dispatch resizewindowpixel exact {w} {h},address:{addr}"));
+        cmds.push(format!("dispatch movewindowpixel exact {x} {y},address:{addr}"));
+    }
+    if should_pin && !client.pinned {
+        cmds.push(format!("dispatch pin address:{addr}"));
+    }
+    cmds
+}
+
+pub fn hyprland_socket_candidates(
+    xdg_runtime_dir: Option<&str>,
+    sig: Option<&str>,
+) -> Vec<std::path::PathBuf> {
+    let Some(sig_clean) = sig.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if let Some(dir) = xdg_runtime_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        out.push(
+            std::path::PathBuf::from(dir)
+                .join("hypr")
+                .join(sig_clean)
+                .join(".socket.sock"),
+        );
+    }
+    out.push(
+        std::path::PathBuf::from("/tmp/hypr")
+            .join(sig_clean)
+            .join(".socket.sock"),
+    );
+    out
+}
+
+pub fn resolve_hyprland_socket_path(
+    xdg_runtime_dir: Option<&str>,
+    sig: Option<&str>,
+) -> Option<std::path::PathBuf> {
+    hyprland_socket_candidates(xdg_runtime_dir, sig)
+        .into_iter()
+        .find(|p| p.exists())
+}
+
+#[cfg(unix)]
+fn send_hyprland_ipc_command(socket_path: &std::path::Path, cmd: &str) -> Option<String> {
+    use std::io::{Read, Write};
+    use std::net::Shutdown;
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+
+    let mut stream = UnixStream::connect(socket_path).ok()?;
+    let timeout = Some(Duration::from_millis(250));
+    let _ = stream.set_read_timeout(timeout);
+    let _ = stream.set_write_timeout(timeout);
+    stream.write_all(cmd.as_bytes()).ok()?;
+    let _ = stream.shutdown(Shutdown::Write);
+    let mut resp = String::new();
+    stream.read_to_string(&mut resp).ok()?;
+    Some(resp)
+}
+
+#[cfg(unix)]
+fn place_companion_window_on_hyprland_socket(
+    socket_path: &std::path::Path,
+    target_pid: u32,
+    title: &str,
+    width: i32,
+    height: i32,
+    is_pill: bool,
+    force_reposition: bool,
+) -> bool {
+    let Some(clients_json) = send_hyprland_ipc_command(socket_path, "j/clients") else {
+        return false;
+    };
+    let Ok(clients) = serde_json::from_str::<Vec<HyprClient>>(&clients_json) else {
+        return false;
+    };
+    let client = clients
+        .iter()
+        .find(|c| c.title == title && (target_pid == 0 || c.pid == target_pid) && c.mapped)
+        .or_else(|| {
+            clients
+                .iter()
+                .find(|c| c.title == title && (target_pid == 0 || c.pid == target_pid))
+        });
+    let Some(client) = client else {
+        return false;
+    };
+
+    let Some(monitors_json) = send_hyprland_ipc_command(socket_path, "j/monitors") else {
+        return false;
+    };
+    let Ok(monitors) = serde_json::from_str::<Vec<HyprMonitor>>(&monitors_json) else {
+        return false;
+    };
+    let Some(mon) = monitors.iter().find(|m| m.focused).or_else(|| monitors.first()) else {
+        return false;
+    };
+
+    let (x, y, w, h) = if is_pill {
+        compute_hyprland_pill_geometry(mon, width, height, PILL_TOP_MARGIN_LOGICAL as i32)
+    } else {
+        compute_hyprland_scratchpad_geometry(mon, width, height, SCRATCHPAD_MARGIN_LOGICAL as i32)
+    };
+
+    let cmds = build_hyprland_float_commands(client, x, y, w, h, is_pill, force_reposition);
+    for cmd in cmds {
+        let _ = send_hyprland_ipc_command(socket_path, &cmd);
+    }
+    true
+}
+
+fn apply_linux_tiling_wm_companion_placement(
+    title: &'static str,
+    width: i32,
+    height: i32,
+    is_pill: bool,
+    force_reposition: bool,
+) {
+    #[cfg(target_os = "linux")]
+    {
+        let hypr_sig = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok();
+        let xdg_runtime = std::env::var("XDG_RUNTIME_DIR").ok();
+        if let Some(socket_path) =
+            resolve_hyprland_socket_path(xdg_runtime.as_deref(), hypr_sig.as_deref())
+        {
+            let pid = std::process::id();
+            let _ = std::thread::Builder::new()
+                .name("vh-hypr-place".into())
+                .spawn(move || {
+                    for attempt in 0..15 {
+                        if place_companion_window_on_hyprland_socket(
+                            &socket_path,
+                            pid,
+                            title,
+                            width,
+                            height,
+                            is_pill,
+                            force_reposition,
+                        ) {
+                            break;
+                        }
+                        if attempt + 1 < 15 {
+                            std::thread::sleep(std::time::Duration::from_millis(40));
+                        }
+                    }
+                });
+            return;
+        }
+
+        if std::env::var_os("SWAYSOCK").is_some() {
+            let _ = std::thread::Builder::new()
+                .name("vh-sway-place".into())
+                .spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(80));
+                    let rule = if is_pill {
+                        format!(
+                            "[title=\"^{title}$\"] floating enable, resize set {width} {height}, sticky enable"
+                        )
+                    } else {
+                        format!("[title=\"^{title}$\"] floating enable, resize set {width} {height}")
+                    };
+                    let _ = std::process::Command::new("swaymsg").arg(rule).output();
+                });
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (title, width, height, is_pill, force_reposition);
+    }
+}
 
 static LAST_COMPANION_STATE: OnceLock<Mutex<Option<serde_json::Value>>> = OnceLock::new();
 
@@ -140,11 +431,14 @@ pub fn sync_companion_pill(app: &tauri::AppHandle, visible: bool) -> Result<(), 
             COMPANION_PILL_LABEL,
             WebviewUrl::App("index.html?view=companion-pill".into()),
         )
-        .title("Voice Harness Pill")
+        .title(COMPANION_PILL_TITLE)
         .inner_size(PILL_WIDTH_LOGICAL, PILL_HEIGHT_LOGICAL)
+        .min_inner_size(PILL_WIDTH_LOGICAL, PILL_HEIGHT_LOGICAL)
+        .max_inner_size(PILL_WIDTH_LOGICAL, PILL_HEIGHT_LOGICAL)
         .resizable(false)
         .decorations(false)
         .transparent(true)
+        .background_color(tauri::window::Color(0, 0, 0, 0))
         .always_on_top(true)
         .skip_taskbar(true)
         .focused(false)
@@ -155,6 +449,13 @@ pub fn sync_companion_pill(app: &tauri::AppHandle, visible: bool) -> Result<(), 
 
     position_pill_top_center(app, &win);
     let _ = win.show();
+    apply_linux_tiling_wm_companion_placement(
+        COMPANION_PILL_TITLE,
+        PILL_WIDTH_LOGICAL as i32,
+        PILL_HEIGHT_LOGICAL as i32,
+        true,
+        true,
+    );
     if let Some(state) = load_companion_state() {
         let _ = app.emit_to(COMPANION_PILL_LABEL, COMPANION_STATE_EVENT, state);
     }
@@ -172,12 +473,13 @@ pub fn open_live_scratchpad(app: &tauri::AppHandle) -> Result<(), String> {
             LIVE_SCRATCHPAD_LABEL,
             WebviewUrl::App("index.html?view=live-scratchpad".into()),
         )
-        .title("Voice Harness — Live Scratchpad")
+        .title(LIVE_SCRATCHPAD_TITLE)
         .inner_size(SCRATCHPAD_WIDTH_LOGICAL, SCRATCHPAD_HEIGHT_LOGICAL)
         .min_inner_size(SCRATCHPAD_MIN_WIDTH_LOGICAL, SCRATCHPAD_MIN_HEIGHT_LOGICAL)
         .resizable(true)
         .decorations(false)
         .transparent(true)
+        .background_color(tauri::window::Color(0, 0, 0, 0))
         .always_on_top(true)
         .skip_taskbar(false)
         .visible(false)
@@ -189,6 +491,13 @@ pub fn open_live_scratchpad(app: &tauri::AppHandle) -> Result<(), String> {
         position_scratchpad_top_right(app, &win);
     }
     let _ = win.show();
+    apply_linux_tiling_wm_companion_placement(
+        LIVE_SCRATCHPAD_TITLE,
+        SCRATCHPAD_WIDTH_LOGICAL as i32,
+        SCRATCHPAD_HEIGHT_LOGICAL as i32,
+        false,
+        created,
+    );
     let _ = win.unminimize();
     let _ = win.set_focus();
     if let Some(state) = load_companion_state() {
@@ -305,5 +614,200 @@ mod tests {
         let sample = serde_json::json!({ "recordingState": "recording", "elapsedMs": 12000 });
         store_companion_state(sample.clone());
         assert_eq!(load_companion_state(), Some(sample));
+    }
+
+    #[test]
+    fn hyprland_pill_geometry_handles_portrait_rotation_scale_and_waybar_reserved() {
+        // Landscape 1080p with 32px top Waybar
+        let landscape = HyprMonitor {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            scale: 1.0,
+            transform: 0,
+            reserved: [0, 32, 0, 0],
+            focused: true,
+        };
+        assert_eq!(
+            compute_hyprland_pill_geometry(&landscape, 460, 56, 14),
+            (730, 46, 460, 56)
+        );
+
+        // Portrait 1080x1920 rotated 90° (transform=1) with 40px top bar on secondary monitor
+        let portrait = HyprMonitor {
+            x: 1920,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            scale: 1.0,
+            transform: 1,
+            reserved: [0, 40, 0, 0],
+            focused: true,
+        };
+        assert_eq!(
+            compute_hyprland_logical_monitor_size(portrait.width, portrait.height, portrait.scale, portrait.transform),
+            (1080, 1920)
+        );
+        assert_eq!(
+            compute_hyprland_pill_geometry(&portrait, 460, 56, 14),
+            (1920 + 310, 54, 460, 56)
+        );
+
+        // HiDPI 4K at 2x scale
+        let hidpi = HyprMonitor {
+            x: 0,
+            y: 0,
+            width: 3840,
+            height: 2160,
+            scale: 2.0,
+            transform: 0,
+            reserved: [0, 28, 0, 0],
+            focused: false,
+        };
+        assert_eq!(
+            compute_hyprland_pill_geometry(&hidpi, 460, 56, 14),
+            (730, 42, 460, 56)
+        );
+
+        // Narrow monitor clamps pill width
+        let narrow = HyprMonitor {
+            x: 0,
+            y: 0,
+            width: 360,
+            height: 800,
+            scale: 1.0,
+            transform: 0,
+            reserved: [10, 20, 10, 0],
+            focused: true,
+        };
+        assert_eq!(
+            compute_hyprland_pill_geometry(&narrow, 460, 56, 14),
+            (10 + 8, 34, 324, 56)
+        );
+
+        // Scratchpad docks top-right inside reserved insets
+        assert_eq!(
+            compute_hyprland_scratchpad_geometry(&portrait, 380, 460, 24),
+            (1920 + 1080 - 380 - 24, 40 + 24, 380, 460)
+        );
+    }
+
+    #[test]
+    fn hyprland_float_commands_respect_pin_state_and_comma_syntax() {
+        let tiled = HyprClient {
+            address: "0xabc123".into(),
+            title: COMPANION_PILL_TITLE.into(),
+            pid: 42,
+            floating: false,
+            pinned: false,
+            mapped: true,
+        };
+        assert_eq!(
+            build_hyprland_float_commands(&tiled, 730, 46, 460, 56, true, true),
+            vec![
+                "dispatch setfloating address:0xabc123",
+                "dispatch resizewindowpixel exact 460 56,address:0xabc123",
+                "dispatch movewindowpixel exact 730 46,address:0xabc123",
+                "dispatch pin address:0xabc123",
+            ]
+        );
+
+        // Already floating & pinned pill skips setfloating and pin (since pin is a toggle!)
+        let already_pinned = HyprClient {
+            floating: true,
+            pinned: true,
+            ..tiled.clone()
+        };
+        assert_eq!(
+            build_hyprland_float_commands(&already_pinned, 730, 46, 460, 56, true, true),
+            vec![
+                "dispatch resizewindowpixel exact 460 56,address:0xabc123",
+                "dispatch movewindowpixel exact 730 46,address:0xabc123",
+            ]
+        );
+
+        // Existing floating scratchpad without force_reposition preserves user move/resize
+        let moved_scratchpad = HyprClient {
+            title: LIVE_SCRATCHPAD_TITLE.into(),
+            floating: true,
+            pinned: false,
+            ..tiled
+        };
+        assert!(build_hyprland_float_commands(&moved_scratchpad, 100, 100, 380, 460, false, false).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hyprland_ipc_roundtrip_over_mock_unix_socket() {
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixListener;
+        use std::sync::{Arc, Mutex};
+
+        let dir = tempfile::tempdir().unwrap();
+        let sock_path = dir.path().join(".socket.sock");
+        let listener = UnixListener::bind(&sock_path).unwrap();
+        let received = Arc::new(Mutex::new(Vec::<String>::new()));
+        let received_srv = Arc::clone(&received);
+
+        let server = std::thread::spawn(move || {
+            for stream in listener.incoming().take(6).flatten() {
+                let mut stream = stream;
+                let mut req = String::new();
+                let _ = stream.read_to_string(&mut req);
+                received_srv.lock().unwrap().push(req.clone());
+                let resp = match req.as_str() {
+                    "j/clients" => serde_json::json!([
+                        {
+                            "address": "0xdeadbeef",
+                            "title": "Voice Harness Pill",
+                            "pid": 1234,
+                            "floating": false,
+                            "pinned": false,
+                            "mapped": true
+                        }
+                    ])
+                    .to_string(),
+                    "j/monitors" => serde_json::json!([
+                        {
+                            "x": 0,
+                            "y": 0,
+                            "width": 1080,
+                            "height": 1920,
+                            "scale": 1.0,
+                            "transform": 0,
+                            "reserved": [0, 36, 0, 0],
+                            "focused": true
+                        }
+                    ])
+                    .to_string(),
+                    _ => "ok".to_string(),
+                };
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        assert!(place_companion_window_on_hyprland_socket(
+            &sock_path,
+            1234,
+            COMPANION_PILL_TITLE,
+            460,
+            56,
+            true,
+            true,
+        ));
+        server.join().unwrap();
+
+        assert_eq!(
+            *received.lock().unwrap(),
+            vec![
+                "j/clients",
+                "j/monitors",
+                "dispatch setfloating address:0xdeadbeef",
+                "dispatch resizewindowpixel exact 460 56,address:0xdeadbeef",
+                "dispatch movewindowpixel exact 310 50,address:0xdeadbeef",
+                "dispatch pin address:0xdeadbeef",
+            ]
+        );
     }
 }

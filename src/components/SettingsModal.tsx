@@ -2877,7 +2877,7 @@ export function SettingsModal({
                     <div className="vh-setting-copy">
                       <h3 className="vh-setting-heading">App Updates</h3>
                       <p className="vh-muted-copy">
-                        <strong className="num">v{localUpdateInfo?.currentVersion ?? "2.1.4"}</strong>
+                        <strong className="num">v{localUpdateInfo?.currentVersion ?? "2.1.5"}</strong>
                         {localUpdateInfo
                           ? ` · ${localUpdateInfo.installChannel} · Latest v${localUpdateInfo.latestVersion}`
                           : " · GitHub Releases"}

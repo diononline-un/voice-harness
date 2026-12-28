@@ -4,7 +4,7 @@
 
 Voice Harness turns live meetings, quick voice dictations, and imported audio into searchable project context, tracked commitments, and structured notes — running locally on your machine with zero meeting bots and zero cloud lock-in.
 
-> **Current release:** `v2.1.4` · **Platforms:** Linux (`.AppImage`, `.deb`, `.rpm`) · macOS Apple Silicon (`.dmg`, `.app.tar.gz`) · Windows x64 (`-setup.exe`, `.msi`) · **License:** MIT  
+> **Current release:** `v2.1.5` · **Platforms:** Linux (`.AppImage`, `.deb`, `.rpm`) · macOS Apple Silicon (`.dmg`, `.app.tar.gz`) · Windows x64 (`-setup.exe`, `.msi`) · **License:** MIT  
 > **Stack:** Tauri v2 · Rust (`vh-core`) · PipeWire / CoreAudio / WASAPI (`cpal 0.18`) · SQLite FTS5 · `XChaCha20-Poly1305` Sync · `transcribe.cpp` · `llama.cpp` · React 18 / TypeScript
 
 ![Voice Harness — Problem to Local-First Solution](docs/assets/voice-harness-problem-solution.svg)
@@ -111,8 +111,9 @@ Measured by the repeatable 5-stage stress harness ([podcast_stress_harness.rs](c
 
 ---
 
-## Capabilities Shipped (`v2.1.4`)
+## Capabilities Shipped (`v2.1.5`)
 
+- **Hyprland / Wayland Tiling-WM Companion Pill Fix (`v2.1.5`):** Sets Wayland fixed-size hints (`min_inner_size == max_inner_size` at `460 × 56 px`) and transparent window backgrounds, auto-floats/resizes/centers the Companion Pill (below Waybar/reserved bars, portrait-monitor aware) and pins it across workspaces via Hyprland IPC (plus Sway fallback), docks the Live Scratchpad top-right, and locks `.vh-companion-pill.is-standalone` to `48 px` height so tiling WMs can never stretch it to `100vh`.
 - **Single-Instance Enforcement, Instant `Notes` & Persistent Updates (`v2.1.4`):** Process-wide single-instance lock (`flock` on Unix / named mutex on Windows) forwards duplicate launches to show the existing window with safe `--relaunch` handoff; `<audio>`/`<video>` mount lazily only on `Play` and GStreamer reuses a single persistent scanner (`GST_REGISTRY_REUSE_PLUGIN_SCANNER=yes`) so opening `Notes` is instantaneous; Linux AppImage updates persist to `~/.local/share/voice-harness/VoiceHarness.AppImage` (following symlinks, updating `.desktop` launchers/autostart/XDG overrides/`~/.local/bin/voice-harness`, and self-promoting from `updates/` on startup) so quitting never regresses to an older build.
 - **Linux AppImage Stability, Lazy Media Loading & Crash Diagnostics (`v2.1.3`):** Bundles GStreamer media plugins (`bundleMediaFramework: true`) with an isolated AppImage registry cache and startup env safeguards so WebKitGTK never crashes when opening `Notes`, switches audio/video elements to `preload="none"`, sanitizes stale AppImage GTK/GStreamer env vars across 1-click update relaunches, resolves exact GitHub asset URLs in `latest.json`, and adds a React `ErrorBoundary` plus Rust `<config_dir>/crash.log` panic logging.
 - **Contextual Companion Pill, Detachable Live Scratchpad & Flagged Moments (`v2.1.2`):** Always-on-top glassy status pill shown only while recording, dictating, transcribing, or confirming a detected call (0-FPS idle, toggleable in `Settings → Audio & Look`) with live `Mic | Sys` RMS meters, silence alerts, `Flag [MM:SS]` timestamp markers, and a detachable always-on-top **Live Scratchpad** supporting interactive `- [ ]` / `- [x]` checklists in `Hybrid Notes` plus a 1-click switch to blurred, firewalled `Private Notes` (`capture_private_notes`).
@@ -159,6 +160,11 @@ Bind your desktop hotkey directly to the IPC control CLI — zero background key
 - **Hyprland (`hyprland.conf`):**
   ```conf
   bind = SUPER, D, exec, voice-harness --toggle-dictate
+  ```
+  Voice Harness automatically floats, sizes, pins, and top-centers the `Voice Harness Pill` (and floats the `Live Scratchpad`) via Hyprland IPC. Optional static rules for zero-flash first frame (Hyprland 0.53+):
+  ```conf
+  windowrule = float on, pin on, size 460 56, match:title ^(Voice Harness Pill)$
+  windowrule = float on, size 380 460, match:title ^(Voice Harness — Live Scratchpad)$
   ```
 - **niri (`config.kdl`):**
   ```kdl

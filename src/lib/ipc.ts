@@ -6962,21 +6962,21 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       return { sanitizedText: text, replacements };
     },
     checkForAppUpdate: async () => ({
-      currentVersion: "2.1.4",
-      latestVersion: "2.1.4",
+      currentVersion: "2.1.5",
+      latestVersion: "2.1.5",
       updateAvailable: false,
-      releaseName: "Voice Harness v2.1.4",
-      releaseUrl: "https://github.com/diononline-un/voice-harness/releases/tag/v2.1.4",
+      releaseName: "Voice Harness v2.1.5",
+      releaseUrl: "https://github.com/diononline-un/voice-harness/releases/tag/v2.1.5",
       releaseNotes:
-        "Single-instance desktop enforcement with window focus forwarding, instant Notes opening (lazy-mounted media + persistent GStreamer scanner reuse), and persistent Linux AppImage updates that sync desktop launchers and self-promote from updates/ so quitting never regresses to an older build.",
+        "Fixes the Companion Pill stretching on Hyprland and other Wayland tiling window managers by adding Wayland fixed-size hints, transparent window backgrounds, automatic Hyprland IPC floating/pinning/top-center placement below reserved bars (including portrait monitors), Sway fallback rules, and a strict 48 px CSS height guard.",
       publishedAt: new Date().toISOString(),
       installChannel: "app_image",
-      assetName: "Voice.Harness_2.1.4_amd64.AppImage",
+      assetName: "Voice.Harness_2.1.5_amd64.AppImage",
       assetDownloadUrl:
-        "https://github.com/diononline-un/voice-harness/releases/download/v2.1.4/Voice.Harness_2.1.4_amd64.AppImage",
-      assetSizeBytes: 171_715_064,
+        "https://github.com/diononline-un/voice-harness/releases/download/v2.1.5/Voice.Harness_2.1.5_amd64.AppImage",
+      assetSizeBytes: 171_739_640,
       linuxUpdateCommand:
-        "chmod +x ~/.config/voice-harness/updates/Voice.Harness_2.1.4_amd64.AppImage && ~/.config/voice-harness/updates/Voice.Harness_2.1.4_amd64.AppImage",
+        "chmod +x ~/.config/voice-harness/updates/Voice.Harness_2.1.5_amd64.AppImage && ~/.config/voice-harness/updates/Voice.Harness_2.1.5_amd64.AppImage",
       checkedAt: new Date().toISOString(),
     }),
     downloadAppUpdateAsset: async (info, onProgress) => {

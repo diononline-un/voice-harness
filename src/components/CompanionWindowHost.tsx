@@ -31,7 +31,10 @@ const FALLBACK_STATE: CompanionStatePayload = {
   lastSavedLabel: "Saved locally",
 };
 
-function applyCompanionTheme(state: CompanionStatePayload): void {
+function applyCompanionTheme(
+  state: CompanionStatePayload,
+  view: "companion-pill" | "live-scratchpad"
+): void {
   const root = document.documentElement;
   root.dataset.theme = state.theme;
   root.dataset.accent = state.accent;
@@ -39,6 +42,22 @@ function applyCompanionTheme(state: CompanionStatePayload): void {
   root.style.setProperty("--glass-blur", `${state.glassBlurPx}px`);
   root.classList.add("vh-companion-window-body");
   document.body.classList.add("vh-companion-window-body");
+  root.classList.toggle(
+    "vh-companion-view-companion-pill",
+    view === "companion-pill"
+  );
+  document.body.classList.toggle(
+    "vh-companion-view-companion-pill",
+    view === "companion-pill"
+  );
+  root.classList.toggle(
+    "vh-companion-view-live-scratchpad",
+    view === "live-scratchpad"
+  );
+  document.body.classList.toggle(
+    "vh-companion-view-live-scratchpad",
+    view === "live-scratchpad"
+  );
 
   const styleId = "vh-user-theme-css";
   let styleEl = document.getElementById(styleId) as HTMLStyleElement | null;
@@ -58,7 +77,7 @@ export function CompanionWindowHost({
   const [state, setState] = useState<CompanionStatePayload>(FALLBACK_STATE);
 
   useEffect(() => {
-    applyCompanionTheme(FALLBACK_STATE);
+    applyCompanionTheme(FALLBACK_STATE, view);
     let active = true;
     let unsub: (() => void) | null = null;
 
@@ -67,7 +86,7 @@ export function CompanionWindowHost({
       .then((cached) => {
         if (!active || !cached) return;
         setState(cached);
-        applyCompanionTheme(cached);
+        applyCompanionTheme(cached, view);
       })
       .catch(() => {});
 
@@ -75,7 +94,7 @@ export function CompanionWindowHost({
       .subscribeCompanionState((next) => {
         if (!active) return;
         setState(next);
-        applyCompanionTheme(next);
+        applyCompanionTheme(next, view);
       })
       .then((fn) => {
         if (active) {
@@ -90,7 +109,7 @@ export function CompanionWindowHost({
       active = false;
       if (unsub) unsub();
     };
-  }, []);
+  }, [view]);
 
   const handleAction = useCallback((action: CompanionActionPayload) => {
     if (action.type === "update_meeting_notes") {

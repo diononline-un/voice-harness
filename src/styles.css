@@ -6484,6 +6484,16 @@ body.vh-companion-window-body {
   padding: 0;
 }
 
+body.vh-companion-window-body #root {
+  background: transparent;
+}
+
+body.vh-companion-view-companion-pill #root {
+  align-items: center;
+  justify-content: center;
+  padding: 4px;
+}
+
 .vh-companion-pill {
   display: inline-flex;
   align-items: center;
@@ -6512,9 +6522,13 @@ body.vh-companion-window-body {
 }
 
 .vh-companion-pill.is-standalone {
-  width: 100%;
-  height: 100vh;
+  width: min(100%, 460px);
   max-width: 100vw;
+  height: 48px;
+  min-height: 44px;
+  max-height: 56px;
+  flex-shrink: 0;
+  overflow: hidden;
   box-shadow: none;
 }
 

@@ -326,11 +326,11 @@ jobs:
               for asset in uploaded_assets:
                   name = asset.get("name", "")
                   if name == local_name or name == normalized:
-                      return asset.get("url")
+                      return f"{base_url}/{name}"
               for asset in uploaded_assets:
                   name = asset.get("name", "")
                   if name.endswith(suffix) and not name.endswith(".sig"):
-                      return asset.get("url")
+                      return f"{base_url}/{name}"
               return f"{base_url}/{normalized}"
 
           def read_sig(pattern_root, suffixes):

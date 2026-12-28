@@ -321,7 +321,7 @@ impl CpalCaptureSession {
             (None, None, None)
         };
 
-        let preferred_mic_id = config.preferred_mic_device_id.clone();
+        let preferred_mic_id = config.mic_device_id.clone();
 
         // Probe whether loopback is genuinely available before creating the Opus header channel count.
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<VhResult<u8>>();

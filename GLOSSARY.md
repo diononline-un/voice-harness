@@ -84,3 +84,14 @@ _Avoid_: Macro, plugin
 Transport-agnostic, client-side encrypted multi-device synchronization (`Argon2id` + `XChaCha20-Poly1305`) using append-only HLC-ordered CRDT operation logs, `OrSetRemove`, `TombstoneEntity`, and opt-in encrypted `.opus` blobs over user-owned folders.
 _Avoid_: Cloud account sync, raw SQLite copy
 
+**Companion Pill**:
+A compact, always-on-top status capsule that appears only while recording, dictating, transcribing, or confirming a detected call (0-FPS idle), exposing live `Mic | Sys` RMS bars, silence alerts, **Pause / Resume**, **Stop**, **Flag Moment**, and **Pop out Live Scratchpad** controls.
+_Avoid_: Desktop widget bar, notch launcher
+
+**Live Scratchpad**:
+A detachable always-on-top floating note window synced with the active **Capture**'s `My Notes` (`meeting_notes_md`) with interactive Markdown checklists and **Flagged Moments**, plus a 1-click switch to blurred, firewalled **Private Notes** (`capture_private_notes`).
+_Avoid_: Sticky note, system notepad
+
+**Flagged Moment**:
+A timestamped `[MM:SS]` bookmark dropped during an active **Capture** from the **Companion Pill**, live banner, or **Live Scratchpad**, appended cleanly to `meeting_notes_md` when recording stops.
+_Avoid_: Clip pin, ad-hoc marker

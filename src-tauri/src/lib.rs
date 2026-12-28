@@ -1,4 +1,5 @@
 pub mod commands;
+pub mod companion_windows;
 pub mod paste;
 pub mod tray_and_trigger;
 pub mod webkit_renderer;
@@ -171,7 +172,12 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if crate::tray_and_trigger::should_hide_on_window_close() {
+                if companion_windows::is_companion_window_label(window.label()) {
+                    if !crate::tray_and_trigger::is_app_quitting() {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                } else if crate::tray_and_trigger::should_hide_on_window_close() {
                     api.prevent_close();
                     let _ = window.hide();
                 }
@@ -357,11 +363,18 @@ pub fn run() {
             commands::run_sync_now,
             commands::clear_sync_key,
             commands::fetch_synced_audio_blob,
+            commands::sync_companion_pill,
+            commands::open_live_scratchpad,
+            commands::hide_live_scratchpad,
+            commands::publish_companion_state,
+            commands::get_companion_state,
+            commands::dispatch_companion_action,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Voice Harness Tauri application")
-        .run(|_app_handle, event| {
+        .run(|app_handle, event| {
             if let tauri::RunEvent::Exit = event {
+                companion_windows::hide_all_companion_windows(app_handle);
                 vh_core::pipewire_virtual_sink::shutdown_virtual_output_sink();
                 tray_and_trigger::cleanup_control_socket();
                 vh_core::local_llm::shutdown_managed_local_llm_sidecar();

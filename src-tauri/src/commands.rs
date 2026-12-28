@@ -2228,3 +2228,43 @@ pub fn fetch_synced_audio_blob(
         .fetch_synced_audio_blob(&capture_id)
         .map_err(map_err)
 }
+
+// ============================================================================
+// v2.1 — Contextual Companion Pill & Detachable Live Scratchpad
+// ============================================================================
+
+#[tauri::command]
+pub fn sync_companion_pill(app: tauri::AppHandle, visible: bool) -> Result<(), String> {
+    crate::companion_windows::sync_companion_pill(&app, visible)
+}
+
+#[tauri::command]
+pub fn open_live_scratchpad(app: tauri::AppHandle) -> Result<(), String> {
+    crate::companion_windows::open_live_scratchpad(&app)
+}
+
+#[tauri::command]
+pub fn hide_live_scratchpad(app: tauri::AppHandle) -> Result<(), String> {
+    crate::companion_windows::hide_live_scratchpad(&app)
+}
+
+#[tauri::command]
+pub fn publish_companion_state(
+    app: tauri::AppHandle,
+    payload: serde_json::Value,
+) -> Result<(), String> {
+    crate::companion_windows::publish_companion_state(&app, payload)
+}
+
+#[tauri::command]
+pub fn get_companion_state() -> Result<Option<serde_json::Value>, String> {
+    Ok(crate::companion_windows::load_companion_state())
+}
+
+#[tauri::command]
+pub fn dispatch_companion_action(
+    app: tauri::AppHandle,
+    action: serde_json::Value,
+) -> Result<(), String> {
+    crate::companion_windows::dispatch_companion_action(&app, action)
+}

@@ -1018,6 +1018,7 @@ export interface CaptureWorkbenchPrefs {
   minimizeToTrayOnClose?: boolean;
   launchAtLogin?: boolean;
   autoTagOnTranscribe?: boolean;
+  companionPillEnabled?: boolean;
 }
 
 export type NotionParentKind = "page" | "database";

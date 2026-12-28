@@ -1127,6 +1127,8 @@ pub struct CaptureWorkbenchPrefs {
     pub launch_at_login: bool,
     #[serde(default = "default_true")]
     pub auto_tag_on_transcribe: bool,
+    #[serde(default = "default_true")]
+    pub companion_pill_enabled: bool,
 }
 
 impl Default for CaptureWorkbenchPrefs {
@@ -1142,6 +1144,7 @@ impl Default for CaptureWorkbenchPrefs {
             minimize_to_tray_on_close: true,
             launch_at_login: false,
             auto_tag_on_transcribe: true,
+            companion_pill_enabled: true,
         }
     }
 }
@@ -2057,15 +2060,17 @@ mod prefs_tests {
         assert!(parsed.minimize_to_tray_on_close);
         assert!(!parsed.launch_at_login);
         assert!(parsed.auto_tag_on_transcribe);
+        assert!(parsed.companion_pill_enabled);
 
         let explicit_off: CaptureWorkbenchPrefs = serde_json::from_str(
-            r#"{"autoWrapMeetings":false,"minimizeToTrayOnClose":false,"launchAtLogin":true,"autoTagOnTranscribe":false}"#,
+            r#"{"autoWrapMeetings":false,"minimizeToTrayOnClose":false,"launchAtLogin":true,"autoTagOnTranscribe":false,"companionPillEnabled":false}"#,
         )
         .unwrap();
         assert!(!explicit_off.auto_wrap_meetings);
         assert!(!explicit_off.minimize_to_tray_on_close);
         assert!(explicit_off.launch_at_login);
         assert!(!explicit_off.auto_tag_on_transcribe);
+        assert!(!explicit_off.companion_pill_enabled);
 
         let defaults = CaptureWorkbenchPrefs::default();
         assert!(!defaults.auto_paste_dictation);
@@ -2074,6 +2079,24 @@ mod prefs_tests {
         assert!(defaults.minimize_to_tray_on_close);
         assert!(!defaults.launch_at_login);
         assert!(defaults.auto_tag_on_transcribe);
+        assert!(defaults.companion_pill_enabled);
+    }
+
+    #[test]
+    fn companion_pill_enabled_persists_in_sqlite() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = VhService::open(dir.path().join("archive.db"), dir.path().join("config"))
+            .unwrap();
+        let initial = svc.get_capture_workbench_prefs().unwrap();
+        assert!(initial.companion_pill_enabled);
+
+        let mut updated = initial;
+        updated.companion_pill_enabled = false;
+        let saved = svc.update_capture_workbench_prefs(updated).unwrap();
+        assert!(!saved.companion_pill_enabled);
+
+        let reloaded = svc.get_capture_workbench_prefs().unwrap();
+        assert!(!reloaded.companion_pill_enabled);
     }
 
     struct StubLevelCaptureSource {

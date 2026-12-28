@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ClientRecapModal } from "./components/ClientRecapModal";
+import { CompanionPill } from "./components/CompanionPill";
 import { DailyScrubView } from "./components/DailyScrubView";
 import { ExportModal } from "./components/ExportModal";
 import { GlassSelect } from "./components/GlassSelect";
@@ -7,6 +8,7 @@ import { HubDetailPanel } from "./components/HubDetailPanel";
 import {
   IconBarChart,
   IconBell,
+  IconBookmark,
   IconBrief,
   IconCalendar,
   IconChevronDown,
@@ -19,6 +21,7 @@ import {
   IconMore,
   IconNote,
   IconPanelLeft,
+  IconPopOut,
   IconRadio,
   IconSearch,
   IconSend,
@@ -28,6 +31,7 @@ import {
   VoiceHarnessLogo,
 } from "./components/Icons";
 import { ImportMediaModal } from "./components/ImportMediaModal";
+import { LiveScratchpad } from "./components/LiveScratchpad";
 import { MinimalCalendarView } from "./components/MinimalCalendarView";
 import { MinimalSidebar } from "./components/MinimalSidebar";
 import { PlayerWaveform } from "./components/PlayerWaveform";
@@ -39,7 +43,21 @@ import { SpeakerBar } from "./components/SpeakerBar";
 import { TranscriptSurface } from "./components/TranscriptSurface";
 import { VoiceyOverlay } from "./components/VoiceyOverlay";
 import { playRecordStartChime, playRecordStopChime } from "./lib/chime";
-import { formatBytesLabel, formatDurationMs, vhIpc, type VhIpcClient } from "./lib/ipc";
+import {
+  appendTimestampMarkerToNotes,
+  formatMarkerTimestamp,
+  mergeLiveNotesAndMarkersForCapture,
+  type CompanionActionPayload,
+  type CompanionStatePayload,
+  type LiveSessionMarker,
+} from "./lib/companion";
+import {
+  formatBytesLabel,
+  formatDurationMs,
+  isTauriRuntime,
+  vhIpc,
+  type VhIpcClient,
+} from "./lib/ipc";
 import { attachMagneticHover } from "./lib/magnetic";
 import type {
   AddWorkspaceContextSourceInput,
@@ -433,6 +451,20 @@ export function App({
   const [callCountdown, setCallCountdown] = useState<number>(0);
   const dismissedCallKeyRef = useRef<string | null>(null);
   const notifiedCallKeyRef = useRef<string | null>(null);
+
+  // Contextual Companion Pill, Detachable Live Scratchpad & Live Timestamp Markers (v2.1)
+  const [liveScratchpadOpen, setLiveScratchpadOpen] = useState(false);
+  const [companionPillDismissed, setCompanionPillDismissed] = useState(false);
+  const [liveSessionNotes, setLiveSessionNotes] = useState("");
+  const [liveSessionPrivateNote, setLiveSessionPrivateNote] = useState("");
+  const [liveSessionMarkers, setLiveSessionMarkers] = useState<LiveSessionMarker[]>([]);
+  const activeSessionPreparedCaptureIdRef = useRef<string | null>(null);
+  const liveSessionNotesRef = useRef("");
+  const liveSessionPrivateNoteRef = useRef("");
+  const liveSessionMarkersRef = useRef<LiveSessionMarker[]>([]);
+  liveSessionNotesRef.current = liveSessionNotes;
+  liveSessionPrivateNoteRef.current = liveSessionPrivateNote;
+  liveSessionMarkersRef.current = liveSessionMarkers;
 
   const [sortRules, setSortRules] = useState<CaptureSortRule[]>([]);
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
@@ -1455,6 +1487,16 @@ export function App({
           targetSubArea: kind === "Capture-Meeting" ? "Work" : null,
           preparedCaptureId,
         });
+        activeSessionPreparedCaptureIdRef.current = preparedCaptureId;
+        setCompanionPillDismissed(false);
+        setLiveSessionMarkers([]);
+        if (preparedCaptureId) {
+          setLiveSessionNotes(meetingNotesDraft);
+          setLiveSessionPrivateNote(privateNoteDraft);
+        } else {
+          setLiveSessionNotes("");
+          setLiveSessionPrivateNote("");
+        }
         setRecordingStatus(started);
         setPreCallExpanded(false);
         setQuickMicOpen(false);
@@ -1473,6 +1515,7 @@ export function App({
       flushMeetingNotesSave,
       meetingNotesDraft,
       mode,
+      privateNoteDraft,
       showToast,
     ]
   );
@@ -1550,11 +1593,41 @@ export function App({
       if (dirtyMeetingNotesRef.current) {
         await flushMeetingNotesSave();
       }
+      const liveNotesToSave = liveSessionNotesRef.current;
+      const livePrivateToSave = liveSessionPrivateNoteRef.current;
+      const markersToSave = liveSessionMarkersRef.current;
+      const wasSpontaneous = !activeSessionPreparedCaptureIdRef.current;
+
       const stopped = await client.stopRecordingSession();
+      activeSessionPreparedCaptureIdRef.current = null;
+      setLiveSessionMarkers([]);
+      setLiveSessionNotes("");
+      setLiveSessionPrivateNote("");
+      setCompanionPillDismissed(false);
       setRecordingStatus(DEFAULT_RECORDING);
       setQuickMicOpen(false);
       setMode("notes");
       let finalCapture = stopped.capture;
+
+      const existingStoppedNotes = stopped.capture.meetingNotesMd ?? "";
+      const mergedNotes = mergeLiveNotesAndMarkersForCapture(
+        existingStoppedNotes,
+        wasSpontaneous ? liveNotesToSave : "",
+        markersToSave
+      );
+      if (mergedNotes.length > 0 && mergedNotes !== existingStoppedNotes.trim()) {
+        const updatedNotesCap = await client
+          .updateCaptureMeetingNotes(stopped.capture.id, mergedNotes)
+          .catch(() => null);
+        if (updatedNotesCap) {
+          finalCapture = updatedNotesCap;
+        }
+      }
+      if (livePrivateToSave.trim().length > 0) {
+        await client
+          .upsertPrivateNote(stopped.capture.id, livePrivateToSave)
+          .catch(() => null);
+      }
       let transcriptionFailed = false;
       try {
         for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -2600,6 +2673,271 @@ export function App({
   const isRecording =
     recordingStatus.state === "recording" || recordingStatus.state === "paused";
   const isPaused = recordingStatus.state === "paused";
+
+  const handleFlagMoment = useCallback(
+    (label?: string) => {
+      const elapsedMs = Math.max(0, recordingStatus.elapsedMs);
+      const formattedTime = formatMarkerTimestamp(elapsedMs);
+      const marker: LiveSessionMarker = {
+        id: `m-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        elapsedMs,
+        formattedTime,
+        label: label?.trim() || "Flagged moment",
+        createdAt: new Date().toISOString(),
+      };
+      setLiveSessionMarkers((prev) => [...prev, marker]);
+      const hasPreparedSession = Boolean(activeSessionPreparedCaptureIdRef.current);
+      if (isRecording && !hasPreparedSession) {
+        setLiveSessionNotes((prev) => appendTimestampMarkerToNotes(prev, marker));
+      } else if (activeCapture) {
+        handleMeetingNotesChange(
+          appendTimestampMarkerToNotes(meetingNotesDraft, marker)
+        );
+      } else {
+        setLiveSessionNotes((prev) => appendTimestampMarkerToNotes(prev, marker));
+      }
+      showToast(`Flagged moment at ${formattedTime}`);
+    },
+    [
+      activeCapture,
+      handleMeetingNotesChange,
+      isRecording,
+      meetingNotesDraft,
+      recordingStatus.elapsedMs,
+      showToast,
+    ]
+  );
+
+  const handleOpenLiveScratchpad = useCallback(() => {
+    setLiveScratchpadOpen(true);
+    if (isTauriRuntime()) {
+      void client.openLiveScratchpad().catch(() => {});
+    }
+  }, [client]);
+
+  const handleHideLiveScratchpad = useCallback(() => {
+    setLiveScratchpadOpen(false);
+    if (isTauriRuntime()) {
+      void client.hideLiveScratchpad().catch(() => {});
+    }
+  }, [client]);
+
+  const shouldShowCompanionPill =
+    (capturePrefs.companionPillEnabled ?? true) &&
+    !companionPillDismissed &&
+    (isRecording || isTranscribing || callProposal !== null);
+
+  const isSpontaneousLiveSession =
+    isRecording && !activeSessionPreparedCaptureIdRef.current;
+
+  const companionStatePayload = useMemo<CompanionStatePayload>(() => {
+    const notesContextLabel = isSpontaneousLiveSession
+      ? recordingStatus.captureKind === "Capture-Meeting"
+        ? "Active meeting — attaches on stop"
+        : "Active dictation — attaches on stop"
+      : activeCapture?.title || "Active capture";
+    const lastSavedLabel = isSpontaneousLiveSession
+      ? "Attaches on Stop"
+      : meetingNotesSaving
+        ? "Saving…"
+        : "Saved locally";
+
+    return {
+      theme: appearance.theme,
+      accent: appearance.accent,
+      tileOpacity: appearance.tileOpacity,
+      glassBlurPx: appearance.glassBlur,
+      customCss: appearance.customCss,
+      recordingState: recordingStatus.state,
+      captureKind: recordingStatus.captureKind,
+      isTranscribing,
+      elapsedMs: recordingStatus.elapsedMs,
+      micLevel: recordingStatus.micLevel,
+      appLevel: recordingStatus.appLevel,
+      micSilentSecs: recordingStatus.micSilentSecs ?? 0,
+      appSilentSecs: recordingStatus.appSilentSecs ?? 0,
+      virtualOutputActive: Boolean(virtualOutputStatus?.active),
+      callProposal: callProposal
+        ? {
+            title: callProposal.suggestedTitle,
+            appName: callProposal.appDisplayName,
+            mode:
+              callProposal.mode === "auto_record"
+                ? "auto_record"
+                : "notify_only",
+            countdownSecs: callCountdown,
+          }
+        : null,
+      notesContextLabel,
+      meetingNotesMd: isSpontaneousLiveSession
+        ? liveSessionNotes
+        : meetingNotesDraft,
+      privateNoteMd: isSpontaneousLiveSession
+        ? liveSessionPrivateNote
+        : privateNoteDraft,
+      privateNoteRevealed,
+      markers: liveSessionMarkers,
+      lastSavedLabel,
+    };
+  }, [
+    activeCapture?.title,
+    appearance.accent,
+    appearance.customCss,
+    appearance.glassBlur,
+    appearance.theme,
+    appearance.tileOpacity,
+    callCountdown,
+    callProposal,
+    isSpontaneousLiveSession,
+    isTranscribing,
+    liveSessionMarkers,
+    liveSessionNotes,
+    liveSessionPrivateNote,
+    meetingNotesDraft,
+    meetingNotesSaving,
+    privateNoteDraft,
+    privateNoteRevealed,
+    recordingStatus.appLevel,
+    recordingStatus.appSilentSecs,
+    recordingStatus.captureKind,
+    recordingStatus.elapsedMs,
+    recordingStatus.micLevel,
+    recordingStatus.micSilentSecs,
+    recordingStatus.state,
+    virtualOutputStatus?.active,
+  ]);
+
+  const handleCompanionAction = useCallback(
+    (action: CompanionActionPayload) => {
+      switch (action.type) {
+        case "toggle_pause":
+          void handlePauseResumeRecording();
+          break;
+        case "stop_recording":
+          void handleStopRecording();
+          break;
+        case "flag_moment":
+          handleFlagMoment(action.label);
+          break;
+        case "open_scratchpad":
+          handleOpenLiveScratchpad();
+          break;
+        case "hide_scratchpad":
+          handleHideLiveScratchpad();
+          break;
+        case "hide_pill":
+          setCompanionPillDismissed(true);
+          if (isTauriRuntime()) {
+            void client.syncCompanionPill(false).catch(() => {});
+          }
+          break;
+        case "show_main":
+          if (isTauriRuntime()) {
+            void client.dispatchCompanionAction({ type: "show_main" }).catch(() => {});
+          }
+          break;
+        case "update_meeting_notes":
+          if (isRecording && !activeSessionPreparedCaptureIdRef.current) {
+            setLiveSessionNotes(action.contentMd);
+          } else {
+            handleMeetingNotesChange(action.contentMd);
+          }
+          break;
+        case "update_private_note":
+          if (isRecording && !activeSessionPreparedCaptureIdRef.current) {
+            setLiveSessionPrivateNote(action.contentMd);
+          } else {
+            setPrivateNoteDraft(action.contentMd);
+            setLiveSessionPrivateNote(action.contentMd);
+            if (activeCapture) {
+              void client
+                .upsertPrivateNote(activeCapture.id, action.contentMd)
+                .then((saved) => setPrivateNote(saved))
+                .catch(() => {});
+            }
+          }
+          break;
+        case "toggle_private_reveal":
+          setPrivateNoteRevealed((prev) => !prev);
+          break;
+        case "remove_marker":
+          setLiveSessionMarkers((prev) =>
+            prev.filter((m) => m.id !== action.markerId)
+          );
+          break;
+        case "start_call_now":
+          if (callProposal) {
+            void startRecordingNow(
+              "Capture-Meeting",
+              callProposal.suggestedTitle
+            );
+          }
+          break;
+        case "cancel_call_proposal":
+          if (callProposal) {
+            dismissedCallKeyRef.current = callProposal.detectionKey;
+          }
+          setCallProposal(null);
+          setCallCountdown(0);
+          break;
+      }
+    },
+    [
+      activeCapture,
+      callProposal,
+      client,
+      handleFlagMoment,
+      handleHideLiveScratchpad,
+      handleMeetingNotesChange,
+      handleOpenLiveScratchpad,
+      handlePauseResumeRecording,
+      handleStopRecording,
+      isRecording,
+      startRecordingNow,
+    ]
+  );
+
+  const companionActionHandlerRef = useRef(handleCompanionAction);
+  companionActionHandlerRef.current = handleCompanionAction;
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let active = true;
+    let unsub: (() => void) | null = null;
+    void client
+      .subscribeCompanionActions((action) => {
+        companionActionHandlerRef.current(action);
+      })
+      .then((fn) => {
+        if (active) {
+          unsub = fn;
+        } else {
+          fn();
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      if (unsub) unsub();
+    };
+  }, [client]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    void client.syncCompanionPill(shouldShowCompanionPill).catch(() => {});
+  }, [client, shouldShowCompanionPill]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    if (!shouldShowCompanionPill && !liveScratchpadOpen) return;
+    void client.publishCompanionState(companionStatePayload).catch(() => {});
+  }, [
+    client,
+    companionStatePayload,
+    liveScratchpadOpen,
+    shouldShowCompanionPill,
+  ]);
+
   const needsSetup =
     transcription !== null &&
     (!(transcription.runtime?.installed ?? false) ||
@@ -3022,6 +3360,26 @@ export function App({
               )}
 
               <div className="vh-inline-actions">
+                <button
+                  type="button"
+                  className="vh-ghost-pill"
+                  aria-label="Flag moment"
+                  title="Flag timestamp marker"
+                  onClick={() => handleFlagMoment()}
+                >
+                  <IconBookmark size={13} />
+                  <span>Flag</span>
+                </button>
+                <button
+                  type="button"
+                  className={`vh-ghost-pill ${liveScratchpadOpen ? "is-active" : ""}`}
+                  aria-label="Pop out Live Scratchpad"
+                  title="Open detachable Live Scratchpad"
+                  onClick={() => handleOpenLiveScratchpad()}
+                >
+                  <IconPopOut size={13} />
+                  <span>Scratchpad</span>
+                </button>
                 <button
                   type="button"
                   className={`vh-live-pause-btn ${isPaused ? "is-paused" : ""}`}
@@ -4649,13 +5007,25 @@ export function App({
                     <div className="vh-hybrid-scratchpad">
                       <div className="vh-hybrid-scratchpad-head">
                         <span className="vh-micro-label">My Notes</span>
-                        <span className="vh-muted-copy">
-                          {meetingNotesSaving
-                            ? "Saving…"
-                            : meetingNotesDraft.trim().length > 0
-                              ? "Saved locally"
-                              : "Editable before, during & after recording"}
-                        </span>
+                        <div className="vh-inline-actions">
+                          <span className="vh-muted-copy">
+                            {meetingNotesSaving
+                              ? "Saving…"
+                              : meetingNotesDraft.trim().length > 0
+                                ? "Saved locally"
+                                : "Editable before, during & after recording"}
+                          </span>
+                          <button
+                            type="button"
+                            className="vh-ghost-pill"
+                            aria-label="Pop out Live Scratchpad from Notes"
+                            title="Open detachable Live Scratchpad"
+                            onClick={() => handleOpenLiveScratchpad()}
+                          >
+                            <IconPopOut size={12} />
+                            <span>Pop out</span>
+                          </button>
+                        </div>
                       </div>
                       <textarea
                         className="vh-hybrid-textarea"
@@ -5449,6 +5819,20 @@ export function App({
         onToast={showToast}
         onClose={() => setExportOpen(false)}
       />
+
+      {!isTauriRuntime() && shouldShowCompanionPill && (
+        <CompanionPill
+          state={companionStatePayload}
+          onAction={handleCompanionAction}
+        />
+      )}
+
+      {!isTauriRuntime() && liveScratchpadOpen && (
+        <LiveScratchpad
+          state={companionStatePayload}
+          onAction={handleCompanionAction}
+        />
+      )}
     </div>
   );
 }

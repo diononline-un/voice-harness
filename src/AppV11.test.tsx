@@ -1428,4 +1428,136 @@ describe("Voice Harness v1.2 Minimal Glassy Experience", () => {
 
     expect(container.querySelector("select")).toBeNull();
   });
+
+  it("supports v2.1 Companion Pill, Live Scratchpad checklists, timestamp markers, and firewalled Private Notes", async () => {
+    const user = userEvent.setup();
+    const client = createInMemoryIpcClient();
+    const boot = await client.bootstrapWorkbench();
+    const { container } = render(<App client={client} initialView="home" />);
+
+    await screen.findByRole("heading", { name: "Voice Harness" });
+    // 0-FPS idle: Companion Pill is hidden until recording, transcribing, or call prompt
+    expect(
+      screen.queryByRole("region", { name: "Voice Harness companion pill" })
+    ).not.toBeInTheDocument();
+
+    // Verify Audio & Look tab switch toggles and persists companionPillEnabled
+    await user.click(screen.getByRole("button", { name: "Open Settings" }));
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    await user.click(within(dialog).getByRole("button", { name: "Audio & Look" }));
+    const pillSwitch = await within(dialog).findByRole("switch", {
+      name: "Floating Companion Pill during capture",
+    });
+    expect(pillSwitch).toHaveAttribute("aria-checked", "true");
+    await user.click(pillSwitch);
+    await waitFor(() =>
+      expect(pillSwitch).toHaveAttribute("aria-checked", "false")
+    );
+    await user.click(pillSwitch);
+    await waitFor(() =>
+      expect(pillSwitch).toHaveAttribute("aria-checked", "true")
+    );
+    expect(container.querySelector("select")).toBeNull();
+    await user.click(
+      within(dialog).getByRole("button", { name: "Close settings" })
+    );
+
+    // Start Meeting recording -> Companion Pill appears
+    await user.click(screen.getAllByRole("button", { name: /Record Meeting/i })[0]);
+    const pill = await screen.findByRole("region", {
+      name: "Voice Harness companion pill",
+    });
+    expect(
+      within(pill).getByRole("button", { name: "Flag moment from pill" })
+    ).toBeInTheDocument();
+    expect(
+      within(pill).getByRole("button", { name: "Pop out scratchpad from pill" })
+    ).toBeInTheDocument();
+
+    // Flag moment and pop out Live Scratchpad
+    await user.click(
+      within(pill).getByRole("button", { name: "Flag moment from pill" })
+    );
+    await user.click(
+      within(pill).getByRole("button", { name: "Pop out scratchpad from pill" })
+    );
+
+    const scratchpad = await screen.findByRole("region", {
+      name: "Live Scratchpad",
+    });
+    await user.click(
+      within(scratchpad).getByRole("button", { name: "Checklist" })
+    );
+    const hybridTextarea = within(scratchpad).getByLabelText(
+      "Live hybrid scratchpad"
+    );
+    await user.type(hybridTextarea, "\nConfirm launch window");
+
+    const checkRow = await within(scratchpad).findByRole("checkbox", {
+      name: /Follow-up/i,
+    });
+    expect(checkRow).toHaveAttribute("aria-checked", "false");
+    await user.click(checkRow);
+    await waitFor(() =>
+      expect(checkRow).toHaveAttribute("aria-checked", "true")
+    );
+
+    // Switch to firewalled Private Notes tab
+    await user.click(
+      within(scratchpad).getByRole("tab", { name: "Private Notes" })
+    );
+    expect(
+      within(scratchpad).getByText(
+        /Local-only · Firewalled — never included in Polish, Recaps, Briefs, or Sync/i
+      )
+    ).toBeInTheDocument();
+    const privateTextarea = within(scratchpad).getByLabelText(
+      "Live private scratchpad"
+    );
+    expect(privateTextarea).toHaveClass("is-blurred");
+    await user.click(
+      within(scratchpad).getByRole("button", { name: "Reveal" })
+    );
+    expect(privateTextarea).not.toHaveClass("is-blurred");
+    await user.type(privateTextarea, "Confidential negotiation ceiling 42k");
+
+    // Finish & Transcribe -> pill disappears, notes & markers merge, private note stays firewalled
+    await user.click(
+      screen.getByRole("button", { name: /Finish & Transcribe/i })
+    );
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", { name: /Finish & Transcribe/i })
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("region", { name: "Voice Harness companion pill" })
+      ).not.toBeInTheDocument();
+    });
+
+    const grouped = await client.listGroupedArchive({
+      workspaceId: boot.activeWorkspaceId,
+    });
+    const allItems = [
+      ...grouped.pinned,
+      ...grouped.folders.flatMap((f) => f.captures),
+      ...grouped.historyGroups.flatMap((g) => g.captures),
+    ];
+    const createdSummary = allItems.sort((a, b) =>
+      b.recordedAt.localeCompare(a.recordedAt)
+    )[0];
+    expect(createdSummary).toBeDefined();
+
+    const detail = await client.getCaptureDetail(createdSummary.id);
+    expect(detail.meetingNotesMd ?? "").toContain("- [x]");
+    expect(detail.meetingNotesMd ?? "").toContain("Confirm launch window");
+    expect(detail.meetingNotesMd ?? "").toMatch(/\[\d{2}:\d{2}\]/);
+    expect(detail.meetingNotesMd ?? "").not.toContain(
+      "Confidential negotiation ceiling 42k"
+    );
+
+    const savedPrivate = await client.getPrivateNote(createdSummary.id);
+    expect(savedPrivate?.contentMd ?? "").toContain(
+      "Confidential negotiation ceiling 42k"
+    );
+  });
 });

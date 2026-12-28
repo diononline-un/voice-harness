@@ -1,3 +1,7 @@
+import type {
+  CompanionActionPayload,
+  CompanionStatePayload,
+} from "./companion";
 import {
   LINK_IN_PLACE_THRESHOLD_BYTES,
   MAX_WORKSPACE_CONTEXT_TOKENS,
@@ -539,9 +543,21 @@ export interface VhIpcClient {
     onToggleRecording: () => void;
     onCancel: () => void;
   }): Promise<() => void>;
+  syncCompanionPill(visible: boolean): Promise<void>;
+  openLiveScratchpad(): Promise<void>;
+  hideLiveScratchpad(): Promise<void>;
+  publishCompanionState(payload: CompanionStatePayload): Promise<void>;
+  getCompanionState(): Promise<CompanionStatePayload | null>;
+  dispatchCompanionAction(action: CompanionActionPayload): Promise<void>;
+  subscribeCompanionState(
+    onState: (state: CompanionStatePayload) => void
+  ): Promise<() => void>;
+  subscribeCompanionActions(
+    onAction: (action: CompanionActionPayload) => void
+  ): Promise<() => void>;
 }
 
-function isTauriRuntime(): boolean {
+export function isTauriRuntime(): boolean {
   return (
     typeof window !== "undefined" &&
     ("__TAURI_INTERNALS__" in window || "__TAURI__" in window)
@@ -1284,6 +1300,40 @@ function createTauriIpcClient(): VhIpcClient {
         unlistenCancel();
       };
     },
+    syncCompanionPill: (visible) =>
+      call<void>("sync_companion_pill", { visible }),
+    openLiveScratchpad: () => call<void>("open_live_scratchpad"),
+    hideLiveScratchpad: () => call<void>("hide_live_scratchpad"),
+    publishCompanionState: (payload) =>
+      call<void>("publish_companion_state", { payload }),
+    getCompanionState: () =>
+      call<CompanionStatePayload | null>("get_companion_state"),
+    dispatchCompanionAction: (action) =>
+      call<void>("dispatch_companion_action", { action }),
+    subscribeCompanionState: async (onState) => {
+      const { listen } = await import("@tauri-apps/api/event");
+      const unlisten = await listen<CompanionStatePayload>(
+        "vh://companion-state",
+        (ev) => {
+          onState(ev.payload);
+        }
+      );
+      return () => {
+        unlisten();
+      };
+    },
+    subscribeCompanionActions: async (onAction) => {
+      const { listen } = await import("@tauri-apps/api/event");
+      const unlisten = await listen<CompanionActionPayload>(
+        "vh://companion-action",
+        (ev) => {
+          onAction(ev.payload);
+        }
+      );
+      return () => {
+        unlisten();
+      };
+    },
   };
 }
 
@@ -1778,6 +1828,7 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
     minimizeToTrayOnClose: true,
     launchAtLogin: false,
     autoTagOnTranscribe: true,
+    companionPillEnabled: true,
   };
   let mockNotionConfig: NotionConnectorConfig = {
     parentKind: "page",
@@ -6300,6 +6351,10 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
           prefs.autoTagOnTranscribe !== undefined
             ? Boolean(prefs.autoTagOnTranscribe)
             : captureWorkbenchPrefs.autoTagOnTranscribe ?? true,
+        companionPillEnabled:
+          prefs.companionPillEnabled !== undefined
+            ? Boolean(prefs.companionPillEnabled)
+            : captureWorkbenchPrefs.companionPillEnabled ?? true,
       };
       return structuredClone(captureWorkbenchPrefs);
     },
@@ -6907,21 +6962,21 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       return { sanitizedText: text, replacements };
     },
     checkForAppUpdate: async () => ({
-      currentVersion: "2.0.1",
-      latestVersion: "2.0.1",
+      currentVersion: "2.1.0",
+      latestVersion: "2.1.0",
       updateAvailable: false,
-      releaseName: "Voice Harness v2.0.1",
-      releaseUrl: "https://github.com/diononline-un/voice-harness/releases/tag/v2.0.1",
+      releaseName: "Voice Harness v2.1.0",
+      releaseUrl: "https://github.com/diononline-un/voice-harness/releases/tag/v2.1.0",
       releaseNotes:
-        "Native macOS/Windows audio and desktop backends (cpal 0.18, Win CredMgr, LoadLibraryW FFI, Named Pipe IPC), multi-OS CI matrix fix, Sync CRDT parity, and visual README overhaul.",
+        "Contextual always-on-top Companion Pill (0-FPS idle), detachable Live Scratchpad with interactive Hybrid Notes checklists and firewalled Private Notes, live timestamp markers, and multi-OS macOS/Windows cpal CI fix.",
       publishedAt: new Date().toISOString(),
       installChannel: "app_image",
-      assetName: "VoiceHarness_2.0.1_amd64.AppImage",
+      assetName: "VoiceHarness_2.1.0_amd64.AppImage",
       assetDownloadUrl:
-        "https://github.com/diononline-un/voice-harness/releases/download/v2.0.1/VoiceHarness_2.0.1_amd64.AppImage",
+        "https://github.com/diononline-un/voice-harness/releases/download/v2.1.0/VoiceHarness_2.1.0_amd64.AppImage",
       assetSizeBytes: 58_400_000,
       linuxUpdateCommand:
-        "chmod +x ~/.config/voice-harness/updates/VoiceHarness_2.0.1_amd64.AppImage && ~/.config/voice-harness/updates/VoiceHarness_2.0.1_amd64.AppImage",
+        "chmod +x ~/.config/voice-harness/updates/VoiceHarness_2.1.0_amd64.AppImage && ~/.config/voice-harness/updates/VoiceHarness_2.1.0_amd64.AppImage",
       checkedAt: new Date().toISOString(),
     }),
     downloadAppUpdateAsset: async (info, onProgress) => {
@@ -8343,6 +8398,14 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
     },
     setTrayRecordingState: async () => {},
     subscribeGlobalTriggers: async () => () => {},
+    syncCompanionPill: async () => {},
+    openLiveScratchpad: async () => {},
+    hideLiveScratchpad: async () => {},
+    publishCompanionState: async () => {},
+    getCompanionState: async () => null,
+    dispatchCompanionAction: async () => {},
+    subscribeCompanionState: async () => () => {},
+    subscribeCompanionActions: async () => () => {},
   };
 
   function matchSkillsForCaptureInMemory(cap: CaptureDetail): MatchedSkill[] {

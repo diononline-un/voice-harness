@@ -2508,6 +2508,34 @@ export function SettingsModal({
                 <div className="vh-setting-row">
                   <div className="vh-setting-copy">
                     <h3 className="vh-setting-heading">
+                      Floating Companion Pill during capture
+                    </h3>
+                    <p className="vh-muted-copy">
+                      Show a compact always-on-top status pill while recording, dictating, or confirming a detected call.
+                    </p>
+                  </div>
+                  <GlassSwitch
+                    checked={capturePrefs.companionPillEnabled ?? true}
+                    label="Floating Companion Pill during capture"
+                    onChange={(next) =>
+                      void runAction(
+                        "pref-companion-pill",
+                        () =>
+                          onUpdateCapturePrefs({
+                            ...capturePrefs,
+                            companionPillEnabled: next,
+                          }),
+                        next
+                          ? "Floating Companion Pill enabled."
+                          : "Floating Companion Pill disabled."
+                      )
+                    }
+                  />
+                </div>
+
+                <div className="vh-setting-row">
+                  <div className="vh-setting-copy">
+                    <h3 className="vh-setting-heading">
                       Auto-tag &amp; auto-classify after transcription
                     </h3>
                     <p className="vh-muted-copy">
@@ -2849,7 +2877,7 @@ export function SettingsModal({
                     <div className="vh-setting-copy">
                       <h3 className="vh-setting-heading">App Updates</h3>
                       <p className="vh-muted-copy">
-                        <strong className="num">v{localUpdateInfo?.currentVersion ?? "2.0.1"}</strong>
+                        <strong className="num">v{localUpdateInfo?.currentVersion ?? "2.1.0"}</strong>
                         {localUpdateInfo
                           ? ` · ${localUpdateInfo.installChannel} · Latest v${localUpdateInfo.latestVersion}`
                           : " · GitHub Releases"}

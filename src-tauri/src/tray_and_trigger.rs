@@ -48,6 +48,10 @@ pub fn mark_app_quitting() {
     QUITTING_APP.store(true, Ordering::Release);
 }
 
+pub fn is_app_quitting() -> bool {
+    QUITTING_APP.load(Ordering::Acquire)
+}
+
 pub fn render_linux_autostart_desktop_entry(exec_path: &str) -> String {
     let trimmed = exec_path.trim();
     let exec_token = if trimmed.is_empty() {
@@ -538,6 +542,7 @@ pub fn tray_tooltip_for_state(state: &str) -> &'static str {
 pub fn setup_system_tray(app: &tauri::App) -> tauri::Result<()> {
     let menu = MenuBuilder::new(app)
         .text("show", "Show Voice Harness")
+        .text("open_scratchpad", "Open Live Scratchpad")
         .separator()
         .text("record_meeting", "Record Meeting")
         .text("toggle_dictate", "Dictate")
@@ -553,6 +558,12 @@ pub fn setup_system_tray(app: &tauri::App) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => show_main_window(app),
+            "open_scratchpad" => {
+                let _ = crate::companion_windows::dispatch_companion_action(
+                    app,
+                    serde_json::json!({ "type": "open_scratchpad" }),
+                );
+            }
             "record_meeting" => {
                 let _ = app.emit(GLOBAL_RECORDING_TOGGLE_EVENT, ());
             }
@@ -564,6 +575,7 @@ pub fn setup_system_tray(app: &tauri::App) -> tauri::Result<()> {
             }
             "quit" => {
                 mark_app_quitting();
+                crate::companion_windows::hide_all_companion_windows(app);
                 cleanup_control_socket();
                 app.exit(0);
             }

@@ -208,7 +208,9 @@ pub fn plan_linux_gstreamer_appimage_env(
     existing_sys_path: Option<&str>,
     existing_plugin_path_1_0: Option<&str>,
     existing_scanner_1_0: Option<&str>,
+    existing_scanner_1_0_exists: bool,
     existing_scanner: Option<&str>,
+    existing_scanner_exists: bool,
     existing_registry_1_0: Option<&str>,
     xdg_cache_home: Option<&str>,
     home_dir: Option<&str>,
@@ -241,10 +243,12 @@ pub fn plan_linux_gstreamer_appimage_env(
         }
 
         if let Some(scanner) = non_empty_trimmed(bundled_scanner_path) {
-            let preserve_1_0 = non_empty_trimmed(existing_scanner_1_0)
-                .is_some_and(|s| !references_appimage_mount(s, clean_appdir));
-            let preserve_legacy = non_empty_trimmed(existing_scanner)
-                .is_some_and(|s| !references_appimage_mount(s, clean_appdir));
+            let preserve_1_0 = existing_scanner_1_0_exists
+                && non_empty_trimmed(existing_scanner_1_0)
+                    .is_some_and(|s| !references_appimage_mount(s, clean_appdir));
+            let preserve_legacy = existing_scanner_exists
+                && non_empty_trimmed(existing_scanner)
+                    .is_some_and(|s| !references_appimage_mount(s, clean_appdir));
             if !preserve_1_0 {
                 plan.set_vars
                     .push((GST_PLUGIN_SCANNER_1_0_KEY, scanner.to_string()));
@@ -254,7 +258,7 @@ pub fn plan_linux_gstreamer_appimage_env(
                     .push((GST_PLUGIN_SCANNER_KEY, scanner.to_string()));
             }
             plan.set_vars
-                .push((GST_REGISTRY_REUSE_SCANNER_KEY, "no".to_string()));
+                .push((GST_REGISTRY_REUSE_SCANNER_KEY, "yes".to_string()));
         }
 
         if non_empty_trimmed(existing_registry_1_0).is_none() {
@@ -342,6 +346,13 @@ pub fn apply_linux_gstreamer_appimage_safeguard() -> GstreamerAppImageEnvPlan {
         .into_iter()
         .find(|candidate| dir_has_so_files(std::path::Path::new(candidate)));
 
+        let existing_scanner_1_0_exists = existing_scanner_1_0
+            .as_deref()
+            .is_some_and(|p| std::path::Path::new(p).is_file());
+        let existing_scanner_exists = existing_scanner
+            .as_deref()
+            .is_some_and(|p| std::path::Path::new(p).is_file());
+
         let plan = plan_linux_gstreamer_appimage_env(
             env::consts::OS,
             appdir.as_deref(),
@@ -349,7 +360,9 @@ pub fn apply_linux_gstreamer_appimage_safeguard() -> GstreamerAppImageEnvPlan {
             existing_sys_path.as_deref(),
             existing_plugin_path_1_0.as_deref(),
             existing_scanner_1_0.as_deref(),
+            existing_scanner_1_0_exists,
             existing_scanner.as_deref(),
+            existing_scanner_exists,
             existing_registry_1_0.as_deref(),
             xdg_cache_home.as_deref(),
             home_dir.as_deref(),
@@ -476,7 +489,9 @@ mod tests {
             Some("/tmp/.mount_VoiceH123/usr/lib/gstreamer:"),
             None,
             None,
+            false,
             None,
+            false,
             None,
             Some("/home/user/.cache"),
             Some("/home/user"),
@@ -504,7 +519,7 @@ mod tests {
         )));
         assert!(plan
             .set_vars
-            .contains(&(GST_REGISTRY_REUSE_SCANNER_KEY, "no".to_string())));
+            .contains(&(GST_REGISTRY_REUSE_SCANNER_KEY, "yes".to_string())));
         assert_eq!(
             plan.create_dir,
             Some(std::path::PathBuf::from(
@@ -526,7 +541,9 @@ mod tests {
             Some("/tmp/.mount_VoiceH123/usr/lib/gstreamer:"),
             None,
             None,
+            false,
             None,
+            false,
             None,
             None,
             Some("/home/user"),
@@ -556,7 +573,9 @@ mod tests {
             None,
             None,
             None,
+            false,
             None,
+            false,
             None,
             None,
             Some("/home/user"),
@@ -573,7 +592,9 @@ mod tests {
             None,
             None,
             None,
+            false,
             None,
+            false,
             None,
             None,
             Some("/Users/test"),
@@ -590,7 +611,9 @@ mod tests {
             None,
             None,
             Some("/custom/scanner"),
+            true,
             Some("/custom/scanner"),
+            true,
             Some("/custom/registry.bin"),
             Some("/home/user/.cache"),
             Some("/home/user"),
@@ -611,5 +634,31 @@ mod tests {
             .set_vars
             .iter()
             .any(|(k, _)| *k == GST_PLUGIN_SCANNER_KEY));
+
+        let missing_external_scanner = plan_linux_gstreamer_appimage_env(
+            "linux",
+            Some("/tmp/.mount_VoiceH123"),
+            Some("/tmp/.mount_VoiceH123/usr/lib/gstreamer-1.0:"),
+            None,
+            None,
+            Some("/usr/lib/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner"),
+            false,
+            Some("/usr/lib/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner"),
+            false,
+            None,
+            Some("/home/user/.cache"),
+            Some("/home/user"),
+            true,
+            Some("/tmp/.mount_VoiceH123/usr/lib/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner"),
+            None,
+        );
+        assert!(missing_external_scanner.set_vars.contains(&(
+            GST_PLUGIN_SCANNER_1_0_KEY,
+            "/tmp/.mount_VoiceH123/usr/lib/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner".to_string()
+        )));
+        assert!(missing_external_scanner.set_vars.contains(&(
+            GST_PLUGIN_SCANNER_KEY,
+            "/tmp/.mount_VoiceH123/usr/lib/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner".to_string()
+        )));
     }
 }

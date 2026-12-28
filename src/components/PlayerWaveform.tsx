@@ -91,6 +91,7 @@ export function PlayerWaveform({
 }: PlayerWaveformProps): React.ReactElement {
   const [playbackRate, setPlaybackRate] = useState<number>(1);
   const [showCleanupMenu, setShowCleanupMenu] = useState(false);
+  const [mediaActivated, setMediaActivated] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const lastMediaReportedMsRef = useRef<number | null>(null);
@@ -102,8 +103,15 @@ export function PlayerWaveform({
 
   useEffect(() => {
     setShowCleanupMenu(false);
+    setMediaActivated(false);
     lastMediaReportedMsRef.current = null;
   }, [capture.id]);
+
+  useEffect(() => {
+    if (isPlaying) {
+      setMediaActivated(true);
+    }
+  }, [isPlaying]);
 
   // Preserve chosen playback speed across capture switches and src reloads
   useEffect(() => {
@@ -286,7 +294,10 @@ export function PlayerWaveform({
 
   return (
     <section className="quiet-player" aria-label="Audio playback and waveform">
-      {isMediaAvailable && capture.mediaType === "video" && mediaStreamUrl && (
+      {isMediaAvailable &&
+        (mediaActivated || isPlaying) &&
+        capture.mediaType === "video" &&
+        mediaStreamUrl && (
         <video
           ref={videoRef}
           className="capture-video-stage"
@@ -300,7 +311,10 @@ export function PlayerWaveform({
           onError={handleMediaEnded}
         />
       )}
-      {isMediaAvailable && capture.mediaType === "audio" && mediaStreamUrl && (
+      {isMediaAvailable &&
+        (mediaActivated || isPlaying) &&
+        capture.mediaType === "audio" &&
+        mediaStreamUrl && (
         <audio
           ref={audioRef}
           aria-label="Capture audio stream"

@@ -1706,6 +1706,7 @@ pub async fn apply_and_relaunch_app_update(
                 phase: "relaunching".to_string(),
             },
         );
+        crate::tray_and_trigger::release_single_instance_for_relaunch();
         execute_relaunch_for_outcome(&outcome).map_err(map_err)?;
         let app_exit = app.clone();
         std::thread::spawn(move || {

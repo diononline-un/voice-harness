@@ -515,16 +515,27 @@ async fn set_executable_permissions(_path: &Path) -> VhResult<()> {
 }
 
 async fn try_apply_appimage_in_place(downloaded_path: &Path, target_appimage: &Path) -> bool {
-    let Ok(meta) = tokio::fs::metadata(target_appimage).await else {
+    let resolved_target = match tokio::fs::symlink_metadata(target_appimage).await {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            match tokio::fs::canonicalize(target_appimage).await {
+                Ok(canon) => canon,
+                Err(_) => return false,
+            }
+        }
+        Ok(_) => target_appimage.to_path_buf(),
+        Err(_) => return false,
+    };
+
+    let Ok(meta) = tokio::fs::metadata(&resolved_target).await else {
         return false;
     };
     if !meta.is_file() || meta.permissions().readonly() {
         return false;
     }
-    let Some(parent) = target_appimage.parent() else {
+    let Some(parent) = resolved_target.parent() else {
         return false;
     };
-    let Some(file_name) = target_appimage.file_name().and_then(|s| s.to_str()) else {
+    let Some(file_name) = resolved_target.file_name().and_then(|s| s.to_str()) else {
         return false;
     };
 
@@ -542,7 +553,7 @@ async fn try_apply_appimage_in_place(downloaded_path: &Path, target_appimage: &P
         return false;
     }
 
-    if tokio::fs::rename(&staged_path, target_appimage)
+    if tokio::fs::rename(&staged_path, &resolved_target)
         .await
         .is_err()
     {
@@ -551,6 +562,371 @@ async fn try_apply_appimage_in_place(downloaded_path: &Path, target_appimage: &P
     }
 
     true
+}
+
+fn try_copy_replace_sync(src: &Path, dst: &Path) -> VhResult<()> {
+    let parent = dst
+        .parent()
+        .ok_or_else(|| VhError::Validation("Target AppImage path has no parent directory".into()))?;
+    std::fs::create_dir_all(parent)?;
+    let file_name = dst
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| VhError::Validation("Target AppImage path has no filename".into()))?;
+    let staged_path = parent.join(format!(".{file_name}.vh-update.part"));
+    if let Err(err) = std::fs::copy(src, &staged_path) {
+        let _ = std::fs::remove_file(&staged_path);
+        return Err(err.into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(err) =
+            std::fs::set_permissions(&staged_path, std::fs::Permissions::from_mode(0o755))
+        {
+            let _ = std::fs::remove_file(&staged_path);
+            return Err(err.into());
+        }
+    }
+    if let Err(err) = std::fs::rename(&staged_path, dst) {
+        let _ = std::fs::remove_file(&staged_path);
+        return Err(err.into());
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinuxPromotionEnv {
+    pub xdg_data_home: Option<PathBuf>,
+    pub xdg_config_home: Option<PathBuf>,
+    pub home_dir: Option<PathBuf>,
+    pub system_desktop_dirs: Vec<PathBuf>,
+}
+
+impl LinuxPromotionEnv {
+    pub fn from_process_env() -> Self {
+        let non_empty_path = |key: &str| {
+            std::env::var(key)
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+        };
+        Self {
+            xdg_data_home: non_empty_path("XDG_DATA_HOME"),
+            xdg_config_home: non_empty_path("XDG_CONFIG_HOME"),
+            home_dir: non_empty_path("HOME"),
+            system_desktop_dirs: vec![
+                PathBuf::from("/usr/share/applications"),
+                PathBuf::from("/usr/local/share/applications"),
+            ],
+        }
+    }
+
+    fn data_root(&self) -> Option<PathBuf> {
+        self.xdg_data_home
+            .clone()
+            .or_else(|| self.home_dir.as_ref().map(|h| h.join(".local/share")))
+    }
+
+    fn config_root(&self) -> Option<PathBuf> {
+        self.xdg_config_home
+            .clone()
+            .or_else(|| self.home_dir.as_ref().map(|h| h.join(".config")))
+    }
+}
+
+/// Returns the versionless stable user AppImage path (`<data_root>/voice-harness/VoiceHarness.AppImage`).
+pub fn resolve_stable_user_appimage_path(
+    xdg_data_home: Option<&Path>,
+    home_dir: Option<&Path>,
+) -> Option<PathBuf> {
+    let data_root = xdg_data_home
+        .map(Path::to_path_buf)
+        .or_else(|| home_dir.map(|h| h.join(".local/share")))?;
+    Some(data_root.join("voice-harness").join("VoiceHarness.AppImage"))
+}
+
+fn quote_desktop_exec_path(exec_path: &str) -> String {
+    let trimmed = exec_path.trim();
+    if trimmed.chars().any(|c| c.is_whitespace() || c == '"') {
+        let escaped = trimmed.replace('\\', "\\\\").replace('"', "\\\"");
+        format!("\"{escaped}\"")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn split_desktop_exec_args(exec_value: &str) -> &str {
+    let trimmed = exec_value.trim_start();
+    if let Some(after_quote) = trimmed.strip_prefix('"') {
+        let mut escaped = false;
+        for (idx, ch) in after_quote.char_indices() {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                return after_quote[idx + 1..].trim();
+            }
+        }
+        ""
+    } else {
+        match trimmed.find(char::is_whitespace) {
+            Some(pos) => trimmed[pos..].trim(),
+            None => "",
+        }
+    }
+}
+
+/// Rewrites `Exec=` in a `.desktop` entry belonging to Voice Harness while preserving trailing flags.
+/// Returns `Some(updated)` only when the entry belongs to Voice Harness and actually changed.
+pub fn rewrite_desktop_entry_exec(content: &str, new_exec_path: &str) -> Option<String> {
+    let lower_matches_vh = content.lines().any(|line| {
+        let trimmed = line.trim();
+        if let Some(val) = trimmed.strip_prefix("Name=") {
+            return val.to_ascii_lowercase().contains("voice harness");
+        }
+        if let Some(val) = trimmed.strip_prefix("Exec=") {
+            let lower = val.to_ascii_lowercase();
+            return lower.contains("voice-harness")
+                || lower.contains("voice.harness")
+                || lower.contains("voice harness");
+        }
+        false
+    });
+    if !lower_matches_vh {
+        return None;
+    }
+
+    let quoted_new = quote_desktop_exec_path(new_exec_path);
+    let mut changed = false;
+    let mut out_lines = Vec::new();
+    for line in content.lines() {
+        if let Some(exec_val) = line.strip_prefix("Exec=") {
+            let trailing = split_desktop_exec_args(exec_val);
+            let replacement = if trailing.is_empty() {
+                format!("Exec={quoted_new}")
+            } else {
+                format!("Exec={quoted_new} {trailing}")
+            };
+            if replacement != line {
+                changed = true;
+            }
+            out_lines.push(replacement);
+        } else {
+            out_lines.push(line.to_string());
+        }
+    }
+
+    if !changed {
+        return None;
+    }
+    let mut updated = out_lines.join("\n");
+    if content.ends_with('\n') {
+        updated.push('\n');
+    }
+    Some(updated)
+}
+
+/// Renders a user-level `.desktop` entry pointing at `exec_path`.
+pub fn render_user_app_desktop_entry(exec_path: &str) -> String {
+    let exec_token = quote_desktop_exec_path(exec_path);
+    format!(
+        "[Desktop Entry]\n\
+         Type=Application\n\
+         Version=1.0\n\
+         Name=Voice Harness\n\
+         Comment=Local-first AI voice capture, transcription, and archive\n\
+         Exec={exec_token}\n\
+         Icon=voice-harness\n\
+         StartupWMClass=voice-harness\n\
+         Terminal=false\n\
+         Categories=AudioVideo;Audio;Utility;\n"
+    )
+}
+
+fn rewrite_matching_desktop_files_in_dir(dir: &Path, new_exec_str: &str) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut updated_count = 0usize;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("desktop") || !path.is_file() {
+            continue;
+        }
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        if let Some(updated) = rewrite_desktop_entry_exec(&raw, new_exec_str) {
+            if std::fs::write(&path, updated).is_ok() {
+                updated_count += 1;
+            }
+        }
+    }
+    updated_count
+}
+
+fn dir_contains_matching_desktop_entry(dir: &Path, new_exec_str: &str) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("desktop") || !path.is_file() {
+            return false;
+        }
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            return false;
+        };
+        rewrite_desktop_entry_exec(&raw, new_exec_str).is_some()
+            || raw.to_ascii_lowercase().contains("voice harness")
+            || raw.to_ascii_lowercase().contains("voice-harness")
+    })
+}
+
+/// Synchronizes Linux user `.desktop` launchers, autostart entries, XDG overrides, and
+/// `~/.local/bin/voice-harness` symlink to point at `new_exec_path`.
+pub fn sync_linux_desktop_launchers(new_exec_path: &Path, env: &LinuxPromotionEnv) -> usize {
+    let new_exec_str = new_exec_path.to_string_lossy();
+    let mut updated = 0usize;
+
+    if let Some(data_root) = env.data_root() {
+        let apps_dir = data_root.join("applications");
+        let matched_existing = dir_contains_matching_desktop_entry(&apps_dir, &new_exec_str);
+        updated += rewrite_matching_desktop_files_in_dir(&apps_dir, &new_exec_str);
+
+        let system_candidates: Vec<&str> = ["Voice Harness.desktop", "voice-harness.desktop"]
+            .into_iter()
+            .filter(|name| {
+                env.system_desktop_dirs
+                    .iter()
+                    .any(|sys_dir| sys_dir.join(name).is_file())
+            })
+            .collect();
+
+        if std::fs::create_dir_all(&apps_dir).is_ok() {
+            let entry_content = render_user_app_desktop_entry(&new_exec_str);
+            if !system_candidates.is_empty() {
+                for filename in system_candidates {
+                    let override_path = apps_dir.join(filename);
+                    if !override_path.exists()
+                        && std::fs::write(&override_path, &entry_content).is_ok()
+                    {
+                        updated += 1;
+                    }
+                }
+            } else if !matched_existing {
+                let default_path = apps_dir.join("Voice Harness.desktop");
+                if std::fs::write(&default_path, &entry_content).is_ok() {
+                    updated += 1;
+                }
+            }
+        }
+    }
+
+    if let Some(config_root) = env.config_root() {
+        let autostart_dir = config_root.join("autostart");
+        updated += rewrite_matching_desktop_files_in_dir(&autostart_dir, &new_exec_str);
+    }
+
+    #[cfg(unix)]
+    if let Some(home) = env.home_dir.as_deref() {
+        let local_bin = home.join(".local/bin");
+        if local_bin.is_dir() {
+            let link_path = local_bin.join("voice-harness");
+            let is_dir = std::fs::symlink_metadata(&link_path)
+                .map(|m| m.is_dir())
+                .unwrap_or(false);
+            if !is_dir {
+                let tmp_link = local_bin.join(".voice-harness.vh-link.tmp");
+                let _ = std::fs::remove_file(&tmp_link);
+                if std::os::unix::fs::symlink(new_exec_path, &tmp_link).is_ok() {
+                    if std::fs::rename(&tmp_link, &link_path).is_ok() {
+                        updated += 1;
+                    } else {
+                        let _ = std::fs::remove_file(&tmp_link);
+                    }
+                }
+            }
+        }
+    }
+
+    updated
+}
+
+/// Atomically installs `source_appimage` into the stable user path and syncs desktop launchers.
+pub async fn promote_appimage_to_stable_install(
+    source_appimage: &Path,
+    env: &LinuxPromotionEnv,
+) -> VhResult<PathBuf> {
+    let stable_path =
+        resolve_stable_user_appimage_path(env.xdg_data_home.as_deref(), env.home_dir.as_deref())
+            .ok_or_else(|| {
+                VhError::Validation("Could not resolve stable user AppImage directory".into())
+            })?;
+
+    let same_canonical = match (
+        tokio::fs::canonicalize(source_appimage).await,
+        tokio::fs::canonicalize(&stable_path).await,
+    ) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    };
+
+    if !same_canonical {
+        let src = source_appimage.to_path_buf();
+        let dst = stable_path.clone();
+        tokio::task::spawn_blocking(move || try_copy_replace_sync(&src, &dst))
+            .await
+            .map_err(|e| VhError::Concurrency(format!("AppImage promotion task failed: {e}")))??;
+    }
+
+    let _ = sync_linux_desktop_launchers(&stable_path, env);
+    Ok(stable_path)
+}
+
+/// Self-promotes a running AppImage launched out of `<config_dir>/updates/` (for example by an
+/// older `v1.9.0` updater) to the versionless stable user path and updates all desktop launchers.
+pub fn promote_running_update_appimage_if_needed_with_env(
+    config_dir: &Path,
+    running_appimage: Option<&Path>,
+    env: &LinuxPromotionEnv,
+) -> Option<PathBuf> {
+    let running = running_appimage?.to_path_buf();
+    if !running.is_file() {
+        return None;
+    }
+    let updates_dir = config_dir.join("updates");
+    let running_canon = std::fs::canonicalize(&running).unwrap_or_else(|_| running.clone());
+    let updates_canon = std::fs::canonicalize(&updates_dir).unwrap_or(updates_dir);
+    if !running_canon.starts_with(&updates_canon) {
+        return None;
+    }
+    let stable_path =
+        resolve_stable_user_appimage_path(env.xdg_data_home.as_deref(), env.home_dir.as_deref())?;
+    let same_canonical = std::fs::canonicalize(&stable_path)
+        .ok()
+        .is_some_and(|st| st == running_canon);
+    if !same_canonical {
+        try_copy_replace_sync(&running, &stable_path).ok()?;
+    }
+    let _ = sync_linux_desktop_launchers(&stable_path, env);
+    Some(stable_path)
+}
+
+/// Linux startup entrypoint for self-promoting an AppImage launched from `<config_dir>/updates/`.
+pub fn promote_running_update_appimage_if_needed(config_dir: &Path) -> Option<PathBuf> {
+    let running = std::env::var("APPIMAGE")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let env = LinuxPromotionEnv::from_process_env();
+    promote_running_update_appimage_if_needed_with_env(config_dir, running.as_deref(), &env)
 }
 
 async fn finalize_downloaded_bundle(
@@ -834,7 +1210,7 @@ pub fn execute_relaunch_for_outcome(outcome: &ApplyUpdateOutcome) -> VhResult<()
         .ok_or_else(|| {
             VhError::Validation("Update outcome is missing a relaunch binary path".into())
         })?;
-    spawn_detached_relaunch(Path::new(binary), &[])
+    spawn_detached_relaunch(Path::new(binary), &["--relaunch".to_string()])
 }
 
 fn find_executable_in_path(binary_name: &str) -> Option<PathBuf> {
@@ -859,12 +1235,32 @@ fn find_executable_in_path(binary_name: &str) -> Option<PathBuf> {
     None
 }
 
+#[cfg(test)]
 async fn apply_downloaded_update_with_env(
     bundle: &DownloadedUpdateBundle,
     appimage_env: Option<&str>,
     current_exe: Option<&Path>,
     pkexec_path: Option<&Path>,
     system_bin: &Path,
+) -> VhResult<ApplyUpdateOutcome> {
+    apply_downloaded_update_with_promotion(
+        bundle,
+        appimage_env,
+        current_exe,
+        pkexec_path,
+        system_bin,
+        None,
+    )
+    .await
+}
+
+async fn apply_downloaded_update_with_promotion(
+    bundle: &DownloadedUpdateBundle,
+    appimage_env: Option<&str>,
+    current_exe: Option<&Path>,
+    pkexec_path: Option<&Path>,
+    system_bin: &Path,
+    promotion_env: Option<&LinuxPromotionEnv>,
 ) -> VhResult<ApplyUpdateOutcome> {
     let fallback_cmd =
         build_linux_update_command(bundle.install_channel, None, Some(&bundle.file_path));
@@ -873,6 +1269,11 @@ async fn apply_downloaded_update_with_env(
         let relaunch_binary =
             build_relaunch_spec_with_system_bin(bundle, appimage_env, current_exe, system_bin)
                 .map(|(p, _)| p.to_string_lossy().into_owned());
+        if bundle.install_channel == LinuxInstallChannel::AppImage {
+            if let (Some(env), Some(ref relaunch)) = (promotion_env, &relaunch_binary) {
+                let _ = sync_linux_desktop_launchers(Path::new(relaunch), env);
+            }
+        }
         let will_relaunch = relaunch_binary.is_some();
         return Ok(ApplyUpdateOutcome {
             version: bundle.version.clone(),
@@ -907,6 +1308,9 @@ async fn apply_downloaded_update_with_env(
                     .map(Path::new)
                 {
                     if try_apply_appimage_in_place(bundle_path, target).await {
+                        if let Some(env) = promotion_env {
+                            let _ = sync_linux_desktop_launchers(target, env);
+                        }
                         let target_str = target.to_string_lossy().into_owned();
                         return Ok(ApplyUpdateOutcome {
                             version: bundle.version.clone(),
@@ -917,6 +1321,26 @@ async fn apply_downloaded_update_with_env(
                             relaunch_binary: Some(target_str),
                             message: format!(
                                 "Updated AppImage in place to v{}. Ready to relaunch.",
+                                bundle.version
+                            ),
+                            fallback_command: None,
+                        });
+                    }
+                }
+                if let Some(env) = promotion_env {
+                    if let Ok(stable_path) =
+                        promote_appimage_to_stable_install(bundle_path, env).await
+                    {
+                        let stable_str = stable_path.to_string_lossy().into_owned();
+                        return Ok(ApplyUpdateOutcome {
+                            version: bundle.version.clone(),
+                            install_channel: bundle.install_channel,
+                            file_path: stable_str.clone(),
+                            applied_in_place: true,
+                            will_relaunch: true,
+                            relaunch_binary: Some(stable_str.clone()),
+                            message: format!(
+                                "Installed v{} persistently to {stable_str} and updated desktop launchers.",
                                 bundle.version
                             ),
                             fallback_command: None,
@@ -1078,7 +1502,28 @@ async fn apply_downloaded_update_with_env(
         }
         LinuxInstallChannel::ArchOrSource => {
             if asset_has_extension(&bundle.file_path, ".appimage") {
-                set_executable_permissions(Path::new(&bundle.file_path)).await?;
+                let bundle_path = Path::new(&bundle.file_path);
+                if let Some(env) = promotion_env {
+                    if let Ok(stable_path) =
+                        promote_appimage_to_stable_install(bundle_path, env).await
+                    {
+                        let stable_str = stable_path.to_string_lossy().into_owned();
+                        return Ok(ApplyUpdateOutcome {
+                            version: bundle.version.clone(),
+                            install_channel: bundle.install_channel,
+                            file_path: stable_str.clone(),
+                            applied_in_place: true,
+                            will_relaunch: true,
+                            relaunch_binary: Some(stable_str.clone()),
+                            message: format!(
+                                "Installed v{} persistently to {stable_str} and updated desktop launchers.",
+                                bundle.version
+                            ),
+                            fallback_command: None,
+                        });
+                    }
+                }
+                set_executable_permissions(bundle_path).await?;
                 Ok(ApplyUpdateOutcome {
                     version: bundle.version.clone(),
                     install_channel: bundle.install_channel,
@@ -1426,12 +1871,18 @@ impl VhService {
             .filter(|s| !s.is_empty());
         let current_exe = std::env::current_exe().ok();
         let pkexec_path = find_executable_in_path("pkexec");
-        apply_downloaded_update_with_env(
+        #[cfg(target_os = "linux")]
+        let promotion_env = Some(LinuxPromotionEnv::from_process_env());
+        #[cfg(not(target_os = "linux"))]
+        let promotion_env: Option<LinuxPromotionEnv> = None;
+
+        apply_downloaded_update_with_promotion(
             bundle,
             appimage_env.as_deref(),
             current_exe.as_deref(),
             pkexec_path.as_deref(),
             Path::new("/usr/bin/voice-harness"),
+            promotion_env.as_ref(),
         )
         .await
     }
@@ -2157,6 +2608,256 @@ mod tests {
                 Some("/tmp/appimage_extracted_abc")
             ),
             None
+        );
+    }
+
+    #[test]
+    fn rewrite_desktop_entry_exec_preserves_flags_quotes_spaces_and_ignores_unrelated() {
+        let vh_entry = "[Desktop Entry]\n\
+                        Type=Application\n\
+                        Name=Voice Harness\n\
+                        Exec=/opt/old/voice-harness --start-hidden %U\n\
+                        Terminal=false\n";
+        let updated = rewrite_desktop_entry_exec(
+            vh_entry,
+            "/home/user/My Apps/voice-harness/VoiceHarness.AppImage",
+        )
+        .expect("should rewrite matching Voice Harness desktop entry");
+        assert!(updated.contains(
+            "Exec=\"/home/user/My Apps/voice-harness/VoiceHarness.AppImage\" --start-hidden %U\n"
+        ));
+        assert!(updated.contains("Name=Voice Harness\n"));
+        assert!(updated.ends_with('\n'));
+
+        // Unrelated .desktop entry must be ignored.
+        let other = "[Desktop Entry]\n\
+                     Type=Application\n\
+                     Name=Firefox\n\
+                     Exec=/usr/bin/firefox %u\n";
+        assert_eq!(
+            rewrite_desktop_entry_exec(other, "/home/user/.local/share/voice-harness/VoiceHarness.AppImage"),
+            None
+        );
+
+        // Already pointing at the exact same Exec path returns None (no-op).
+        let already = "[Desktop Entry]\nName=Voice Harness\nExec=/opt/vh/VoiceHarness.AppImage --start-hidden\n";
+        assert_eq!(
+            rewrite_desktop_entry_exec(already, "/opt/vh/VoiceHarness.AppImage"),
+            None
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn try_apply_appimage_in_place_updates_symlink_target_and_keeps_symlink() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("VoiceHarness-real.AppImage");
+        let link = dir.path().join("VoiceHarness.AppImage");
+        let downloaded = dir.path().join("downloaded.AppImage");
+
+        std::fs::write(&target, b"old-binary").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        std::fs::write(&downloaded, b"new-v2.1.4-binary").unwrap();
+
+        assert!(try_apply_appimage_in_place(&downloaded, &link).await);
+        assert!(std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(std::fs::read(&target).unwrap(), b"new-v2.1.4-binary");
+        assert_eq!(std::fs::read(&link).unwrap(), b"new-v2.1.4-binary");
+        assert_eq!(
+            std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn arch_or_source_appimage_promotes_persistently_and_syncs_all_launchers() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let data_home = home.join(".local/share");
+        let config_home = home.join(".config");
+        let apps_dir = data_home.join("applications");
+        let autostart_dir = config_home.join("autostart");
+        let local_bin = home.join(".local/bin");
+        let sys_apps = dir.path().join("sys_applications");
+
+        for p in [&apps_dir, &autostart_dir, &local_bin, &sys_apps] {
+            std::fs::create_dir_all(p).unwrap();
+        }
+        let user_desktop = apps_dir.join("appimagekit_voice-harness.desktop");
+        std::fs::write(
+            &user_desktop,
+            "[Desktop Entry]\nName=Voice Harness\nExec=/opt/old/VoiceHarness-1.9.0.AppImage %U\n",
+        )
+        .unwrap();
+        let autostart_desktop = autostart_dir.join("voice-harness.desktop");
+        std::fs::write(
+            &autostart_desktop,
+            "[Desktop Entry]\nName=Voice Harness\nExec=/opt/old/VoiceHarness-1.9.0.AppImage --start-hidden\n",
+        )
+        .unwrap();
+        let sys_desktop_spaced = sys_apps.join("Voice Harness.desktop");
+        std::fs::write(
+            &sys_desktop_spaced,
+            "[Desktop Entry]\nName=Voice Harness\nExec=voice-harness\n",
+        )
+        .unwrap();
+        let sys_desktop = sys_apps.join("voice-harness.desktop");
+        std::fs::write(
+            &sys_desktop,
+            "[Desktop Entry]\nName=Voice Harness\nExec=/usr/bin/voice-harness\n",
+        )
+        .unwrap();
+
+        let downloaded = dir.path().join("Voice.Harness_2.1.4_amd64.AppImage");
+        std::fs::write(&downloaded, b"#!/bin/sh\necho v2.1.4\n").unwrap();
+
+        let env = LinuxPromotionEnv {
+            xdg_data_home: Some(data_home.clone()),
+            xdg_config_home: Some(config_home.clone()),
+            home_dir: Some(home.clone()),
+            system_desktop_dirs: vec![sys_apps],
+        };
+        let bundle = DownloadedUpdateBundle {
+            version: "2.1.4".into(),
+            file_path: downloaded.to_string_lossy().into_owned(),
+            bytes_downloaded: 22,
+            install_channel: LinuxInstallChannel::ArchOrSource,
+            next_step_message: String::new(),
+            applied_in_place: false,
+        };
+
+        let outcome = apply_downloaded_update_with_promotion(
+            &bundle,
+            None,
+            None,
+            None,
+            Path::new("/nonexistent/voice-harness"),
+            Some(&env),
+        )
+        .await
+        .expect("ArchOrSource AppImage should promote persistently");
+
+        let expected_stable = data_home.join("voice-harness/VoiceHarness.AppImage");
+        assert!(outcome.applied_in_place);
+        assert!(outcome.will_relaunch);
+        assert!(outcome.fallback_command.is_none());
+        assert_eq!(
+            outcome.relaunch_binary.as_deref(),
+            expected_stable.to_str()
+        );
+        assert_eq!(
+            std::fs::read(&expected_stable).unwrap(),
+            b"#!/bin/sh\necho v2.1.4\n"
+        );
+        assert_eq!(
+            std::fs::metadata(&expected_stable)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o755
+        );
+
+        let expected_str = expected_stable.to_string_lossy();
+        let updated_user_desktop = std::fs::read_to_string(&user_desktop).unwrap();
+        assert!(updated_user_desktop.contains(&format!("Exec={expected_str} %U")));
+
+        let updated_autostart = std::fs::read_to_string(&autostart_desktop).unwrap();
+        assert!(updated_autostart.contains(&format!("Exec={expected_str} --start-hidden")));
+
+        let override_desktop_spaced = apps_dir.join("Voice Harness.desktop");
+        assert!(override_desktop_spaced.is_file());
+        assert!(std::fs::read_to_string(&override_desktop_spaced)
+            .unwrap()
+            .contains(&format!("Exec={expected_str}")));
+
+        let override_desktop = apps_dir.join("voice-harness.desktop");
+        assert!(override_desktop.is_file());
+        let override_content = std::fs::read_to_string(&override_desktop).unwrap();
+        assert!(override_content.contains(&format!("Exec={expected_str}")));
+
+        let local_bin_link = local_bin.join("voice-harness");
+        assert!(std::fs::symlink_metadata(&local_bin_link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(std::fs::read_link(&local_bin_link).unwrap(), expected_stable);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn promote_running_update_appimage_if_needed_promotes_only_from_updates_dir() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let data_home = home.join(".local/share");
+        let config_dir = home.join(".config/voice-harness");
+        let updates_dir = config_dir.join("updates");
+        let local_bin = home.join(".local/bin");
+        std::fs::create_dir_all(&updates_dir).unwrap();
+        std::fs::create_dir_all(&local_bin).unwrap();
+
+        let env = LinuxPromotionEnv {
+            xdg_data_home: Some(data_home.clone()),
+            xdg_config_home: Some(home.join(".config")),
+            home_dir: Some(home.clone()),
+            system_desktop_dirs: Vec::new(),
+        };
+
+        // Running outside updates/ is a no-op.
+        let regular_app = dir.path().join("VoiceHarness.AppImage");
+        std::fs::write(&regular_app, b"regular").unwrap();
+        assert_eq!(
+            promote_running_update_appimage_if_needed_with_env(
+                &config_dir,
+                Some(&regular_app),
+                &env
+            ),
+            None
+        );
+
+        // Running inside <config_dir>/updates/ self-promotes and heals launchers.
+        let update_app = updates_dir.join("Voice.Harness_2.1.4_amd64.AppImage");
+        std::fs::write(&update_app, b"#!/bin/sh\necho promoted\n").unwrap();
+        let promoted = promote_running_update_appimage_if_needed_with_env(
+            &config_dir,
+            Some(&update_app),
+            &env,
+        )
+        .expect("update AppImage inside updates/ should self-promote");
+
+        let expected_stable = data_home.join("voice-harness/VoiceHarness.AppImage");
+        assert_eq!(promoted, expected_stable);
+        assert_eq!(
+            std::fs::read(&expected_stable).unwrap(),
+            b"#!/bin/sh\necho promoted\n"
+        );
+        assert_eq!(
+            std::fs::metadata(&expected_stable)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o755
+        );
+        let default_desktop = data_home.join("applications/Voice Harness.desktop");
+        assert!(default_desktop.is_file());
+        assert!(std::fs::read_to_string(&default_desktop)
+            .unwrap()
+            .contains(&format!("Exec={}", expected_stable.to_string_lossy())));
+        assert_eq!(
+            std::fs::read_link(local_bin.join("voice-harness")).unwrap(),
+            expected_stable
         );
     }
 }

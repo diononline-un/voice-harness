@@ -2,7 +2,10 @@
 
 use std::env;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex, OnceLock,
+};
 use tauri::menu::MenuBuilder;
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager};
@@ -12,11 +15,14 @@ use std::{
     io::{BufRead, BufReader, ErrorKind, Read, Write},
     os::unix::{
         fs::PermissionsExt,
+        io::AsRawFd,
         net::{UnixListener, UnixStream},
     },
     path::Path,
     time::Duration,
 };
+#[cfg(not(unix))]
+use std::time::Duration;
 
 pub const GLOBAL_DICTATE_TOGGLE_EVENT: &str = "vh://global-dictate-toggle";
 pub const GLOBAL_RECORDING_TOGGLE_EVENT: &str = "vh://global-recording-toggle";
@@ -304,6 +310,125 @@ pub fn control_socket_path() -> PathBuf {
     }
 }
 
+pub fn instance_lock_path() -> PathBuf {
+    if let Ok(dir) = env::var("XDG_RUNTIME_DIR") {
+        let trimmed = dir.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join("voice-harness.instance.lock");
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(tmp) = env::var("TMPDIR") {
+            let trimmed = tmp.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed).join("voice-harness.instance.lock");
+            }
+        }
+    }
+    #[cfg(unix)]
+    {
+        let uid = unsafe { libc::geteuid() };
+        PathBuf::from(format!("/tmp/voice-harness-{uid}.instance.lock"))
+    }
+    #[cfg(not(unix))]
+    {
+        env::temp_dir().join("voice-harness.instance.lock")
+    }
+}
+
+#[cfg(unix)]
+struct SingleInstanceGuard {
+    _file: std::fs::File,
+}
+
+#[cfg(unix)]
+fn try_acquire_instance_lock_at(path: &Path) -> Option<SingleInstanceGuard> {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .ok()?;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    // SAFETY: Valid open file descriptor held inside SingleInstanceGuard; non-blocking flock.
+    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if rc != 0 {
+        return None;
+    }
+    let _ = file.set_len(0);
+    let _ = writeln!(file, "{}", std::process::id());
+    let _ = file.flush();
+    Some(SingleInstanceGuard { _file: file })
+}
+
+#[cfg(target_os = "windows")]
+struct SingleInstanceGuard {
+    handle: windows_sys::Win32::Foundation::HANDLE,
+}
+
+#[cfg(target_os = "windows")]
+unsafe impl Send for SingleInstanceGuard {}
+
+#[cfg(target_os = "windows")]
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        if !self.handle.is_null()
+            && self.handle != windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE
+        {
+            // SAFETY: Valid mutex handle owned exclusively by this guard.
+            unsafe {
+                let _ = windows_sys::Win32::Foundation::CloseHandle(self.handle);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn try_acquire_instance_lock() -> Option<SingleInstanceGuard> {
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, INVALID_HANDLE_VALUE,
+    };
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+
+    let name_w: Vec<u16> = "Local\\VoiceHarnessSingleInstance\0".encode_utf16().collect();
+    // SAFETY: Valid NUL-terminated UTF-16 mutex name.
+    let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name_w.as_ptr()) };
+    if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        unsafe {
+            let _ = CloseHandle(handle);
+        }
+        return None;
+    }
+    Some(SingleInstanceGuard { handle })
+}
+
+#[cfg(unix)]
+fn try_acquire_instance_lock() -> Option<SingleInstanceGuard> {
+    try_acquire_instance_lock_at(&instance_lock_path())
+}
+
+#[cfg(not(any(unix, target_os = "windows")))]
+struct SingleInstanceGuard;
+
+#[cfg(not(any(unix, target_os = "windows")))]
+fn try_acquire_instance_lock() -> Option<SingleInstanceGuard> {
+    Some(SingleInstanceGuard)
+}
+
+static INSTANCE_GUARD: OnceLock<Mutex<Option<SingleInstanceGuard>>> = OnceLock::new();
+
+fn instance_guard_slot() -> &'static Mutex<Option<SingleInstanceGuard>> {
+    INSTANCE_GUARD.get_or_init(|| Mutex::new(None))
+}
+
 #[cfg(unix)]
 fn forward_command_to_socket(path: &Path, cmd: CliControlCommand) -> bool {
     let Ok(mut stream) = UnixStream::connect(path) else {
@@ -316,18 +441,14 @@ fn forward_command_to_socket(path: &Path, cmd: CliControlCommand) -> bool {
     stream.write_all(payload.as_bytes()).is_ok() && stream.flush().is_ok()
 }
 
-pub fn try_forward_cli_command(args: &[String]) -> bool {
+pub fn forward_command_to_running_instance(cmd: CliControlCommand) -> bool {
     #[cfg(unix)]
     {
-        parse_cli_control_command(args)
-            .is_some_and(|cmd| forward_command_to_socket(&control_socket_path(), cmd))
+        forward_command_to_socket(&control_socket_path(), cmd)
     }
     #[cfg(target_os = "windows")]
     {
         use std::io::Write;
-        let Some(cmd) = parse_cli_control_command(args) else {
-            return false;
-        };
         let Ok(mut pipe) = std::fs::OpenOptions::new()
             .write(true)
             .open(windows_control_pipe_name())
@@ -339,9 +460,74 @@ pub fn try_forward_cli_command(args: &[String]) -> bool {
     }
     #[cfg(not(any(unix, target_os = "windows")))]
     {
-        let _ = args;
+        let _ = cmd;
         false
     }
+}
+
+fn forward_command_with_retry(cmd: CliControlCommand, attempts: usize, delay: Duration) -> bool {
+    for attempt in 0..attempts {
+        if forward_command_to_running_instance(cmd) {
+            return true;
+        }
+        if attempt + 1 < attempts {
+            std::thread::sleep(delay);
+        }
+    }
+    false
+}
+
+/// Acquires the process-wide single-instance lock, or forwards `args` (defaulting to `--show`)
+/// to the already-running instance and returns `false` so the duplicate exits cleanly.
+pub fn acquire_single_instance_or_forward(args: &[String]) -> bool {
+    let requested_cmd = parse_cli_control_command(args);
+    let is_relaunch = args.iter().any(|a| a == "--relaunch");
+
+    let acquired = if is_relaunch {
+        let mut found = None;
+        for attempt in 0..60 {
+            if let Some(guard) = try_acquire_instance_lock() {
+                found = Some(guard);
+                break;
+            }
+            if attempt + 1 < 60 {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        found
+    } else {
+        try_acquire_instance_lock()
+    };
+
+    if let Some(guard) = acquired {
+        if let Ok(mut slot) = instance_guard_slot().lock() {
+            *slot = Some(guard);
+        }
+        return true;
+    }
+
+    let _ = forward_command_with_retry(
+        requested_cmd.unwrap_or(CliControlCommand::Show),
+        20,
+        Duration::from_millis(25),
+    );
+    false
+}
+
+pub fn release_single_instance_lock() {
+    if let Ok(mut slot) = instance_guard_slot().lock() {
+        *slot = None;
+    }
+}
+
+pub fn release_single_instance_for_relaunch() {
+    mark_app_quitting();
+    cleanup_control_socket();
+    release_single_instance_lock();
+}
+
+pub fn try_forward_cli_command(args: &[String]) -> bool {
+    parse_cli_control_command(args).is_some_and(forward_command_to_running_instance)
 }
 
 #[cfg(unix)]
@@ -577,6 +763,7 @@ pub fn setup_system_tray(app: &tauri::App) -> tauri::Result<()> {
                 mark_app_quitting();
                 crate::companion_windows::hide_all_companion_windows(app);
                 cleanup_control_socket();
+                release_single_instance_lock();
                 app.exit(0);
             }
             _ => {}
@@ -700,6 +887,59 @@ mod tests {
         assert_eq!(
             resolve_linux_autostart_entry_path(None, Some("/home/dion")).unwrap(),
             PathBuf::from("/home/dion/.config/autostart/voice-harness.desktop")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn single_instance_lock_blocks_second_holder_and_releases_on_drop() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let lock_path = dir.path().join("voice-harness.instance.lock");
+
+        let guard1 = try_acquire_instance_lock_at(&lock_path)
+            .expect("first lock acquisition should succeed");
+        assert!(
+            try_acquire_instance_lock_at(&lock_path).is_none(),
+            "second lock acquisition must fail while first guard is held"
+        );
+        let pid_text = std::fs::read_to_string(&lock_path).unwrap();
+        assert_eq!(pid_text.trim(), std::process::id().to_string());
+
+        drop(guard1);
+
+        let guard2 = try_acquire_instance_lock_at(&lock_path)
+            .expect("lock acquisition should succeed again after drop");
+        drop(guard2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn duplicate_launch_without_cli_flag_defaults_to_show_command() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let sock_path = dir.path().join("test-show.ctl.sock");
+        let listener = bind_control_socket(&sock_path).unwrap();
+
+        let server = std::thread::spawn(move || {
+            listener
+                .incoming()
+                .take(2)
+                .flatten()
+                .filter_map(read_control_command)
+                .collect::<Vec<_>>()
+        });
+
+        let default_cmd = parse_cli_control_command(&["voice-harness".into()])
+            .unwrap_or(CliControlCommand::Show);
+        assert!(forward_command_to_socket(&sock_path, default_cmd));
+
+        let dictate_cmd =
+            parse_cli_control_command(&["voice-harness".into(), "--toggle-dictate".into()])
+                .unwrap_or(CliControlCommand::Show);
+        assert!(forward_command_to_socket(&sock_path, dictate_cmd));
+
+        assert_eq!(
+            server.join().unwrap(),
+            vec![CliControlCommand::Show, CliControlCommand::ToggleDictate]
         );
     }
 }

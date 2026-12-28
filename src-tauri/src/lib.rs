@@ -220,6 +220,18 @@ pub fn run() {
                     let _ = w.hide();
                 }
             }
+
+            #[cfg(target_os = "linux")]
+            {
+                let config_dir_for_promote = config_dir.clone();
+                let _ = std::thread::Builder::new()
+                    .name("vh-update-promote".into())
+                    .spawn(move || {
+                        let _ = vh_core::updater::promote_running_update_appimage_if_needed(
+                            &config_dir_for_promote,
+                        );
+                    });
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -429,6 +441,7 @@ pub fn run() {
                 companion_windows::hide_all_companion_windows(app_handle);
                 vh_core::pipewire_virtual_sink::shutdown_virtual_output_sink();
                 tray_and_trigger::cleanup_control_socket();
+                tray_and_trigger::release_single_instance_lock();
                 vh_core::local_llm::shutdown_managed_local_llm_sidecar();
                 vh_core::transcription::unload_warm_native_sessions();
             }

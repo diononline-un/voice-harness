@@ -1562,17 +1562,38 @@ describe("Voice Harness v1.2 Minimal Glassy Experience", () => {
     );
   });
 
-  it("navigates from Home to Notes with lazy audio preload='none'", async () => {
-    const user = userEvent.setup();
-    const client = createInMemoryIpcClient();
-    render(<App client={client} initialView="home" />);
+  it("navigates from Home to Notes without mounting audio until Play is clicked", async () => {
+    const playSpy = vi
+      .spyOn(HTMLMediaElement.prototype, "play")
+      .mockResolvedValue(undefined);
+    const pauseSpy = vi
+      .spyOn(HTMLMediaElement.prototype, "pause")
+      .mockImplementation(() => {});
+    try {
+      const user = userEvent.setup();
+      const client = createInMemoryIpcClient();
+      render(<App client={client} initialView="home" />);
 
-    const notesBtn = await screen.findByRole("button", { name: "Notes" });
-    await user.click(notesBtn);
+      const notesBtn = await screen.findByRole("button", { name: "Notes" });
+      await user.click(notesBtn);
 
-    const audioEl = await screen.findByLabelText("Capture audio stream");
-    expect(audioEl.tagName).toBe("AUDIO");
-    expect(audioEl).toHaveAttribute("preload", "none");
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: "Play" })).toBeEnabled();
+      });
+      expect(screen.queryByLabelText("Capture audio stream")).toBeNull();
+
+      await user.click(screen.getByRole("button", { name: "Play" }));
+
+      const audioEl = await screen.findByLabelText("Capture audio stream");
+      expect(audioEl.tagName).toBe("AUDIO");
+      expect(audioEl).toHaveAttribute("preload", "none");
+      await waitFor(() => {
+        expect(playSpy).toHaveBeenCalled();
+      });
+    } finally {
+      playSpy.mockRestore();
+      pauseSpy.mockRestore();
+    }
   });
 
   it("catches uncaught render errors in ErrorBoundary and renders recovery UI", () => {

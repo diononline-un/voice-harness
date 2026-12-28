@@ -3,7 +3,9 @@
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
+#[cfg(target_os = "linux")]
 use std::fs;
+#[cfg(target_os = "linux")]
 use std::path::Path;
 use std::str::FromStr;
 

@@ -142,8 +142,8 @@ jobs:
         with:
           targets: aarch64-apple-darwin
 
-      - name: Install macOS audio dependencies
-        run: brew install opus pkg-config
+      - name: Install macOS build dependencies
+        run: command -v cmake >/dev/null 2>&1 || brew install cmake
 
       - name: Install frontend dependencies & verify
         run: |

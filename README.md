@@ -4,7 +4,7 @@
 
 Voice Harness turns live meetings, quick voice dictations, and imported audio into searchable project context, tracked commitments, and structured notes — running locally on your machine with zero meeting bots and zero cloud lock-in.
 
-> **Current release:** `v2.1.0` · **Platforms:** Linux (`.AppImage`, `.deb`, `.rpm`) · macOS Apple Silicon (`.dmg`, `.app.tar.gz`) · Windows x64 (`-setup.exe`, `.msi`) · **License:** MIT  
+> **Current release:** `v2.1.1` · **Platforms:** Linux (`.AppImage`, `.deb`, `.rpm`) · macOS Apple Silicon (`.dmg`, `.app.tar.gz`) · Windows x64 (`-setup.exe`, `.msi`) · **License:** MIT  
 > **Stack:** Tauri v2 · Rust (`vh-core`) · PipeWire / CoreAudio / WASAPI (`cpal 0.18`) · SQLite FTS5 · `XChaCha20-Poly1305` Sync · `transcribe.cpp` · `llama.cpp` · React 18 / TypeScript
 
 ![Voice Harness — Problem to Local-First Solution](docs/assets/voice-harness-problem-solution.svg)
@@ -111,9 +111,9 @@ Measured by the repeatable 5-stage stress harness ([podcast_stress_harness.rs](c
 
 ---
 
-## Capabilities Shipped (`v2.1.0`)
+## Capabilities Shipped (`v2.1.1`)
 
-- **Contextual Companion Pill, Detachable Live Scratchpad & Flagged Moments (`v2.1.0`):** Always-on-top glassy status pill shown only while recording, dictating, transcribing, or confirming a detected call (0-FPS idle, toggleable in `Settings → Audio & Look`) with live `Mic | Sys` RMS meters, silence alerts, `Flag [MM:SS]` timestamp markers, and a detachable always-on-top **Live Scratchpad** supporting interactive `- [ ]` / `- [x]` checklists in `Hybrid Notes` plus a 1-click switch to blurred, firewalled `Private Notes` (`capture_private_notes`).
+- **Contextual Companion Pill, Detachable Live Scratchpad & Flagged Moments (`v2.1.1`):** Always-on-top glassy status pill shown only while recording, dictating, transcribing, or confirming a detected call (0-FPS idle, toggleable in `Settings → Audio & Look`) with live `Mic | Sys` RMS meters, silence alerts, `Flag [MM:SS]` timestamp markers, and a detachable always-on-top **Live Scratchpad** supporting interactive `- [ ]` / `- [x]` checklists in `Hybrid Notes` plus a 1-click switch to blurred, firewalled `Private Notes` (`capture_private_notes`).
 - **Virtual Output & Bot-Free Capture:** Opt-in Linux PipeWire `Voice Harness Output` `Audio/Sink`, cross-platform `cpal 0.18` live Mic + System Loopback capture on macOS 14.2+ and Windows 10/11, live `Mic | Sys` RMS meters, 12-second silence alert, Pause/Resume, Always-On Call Listener (`Off | Notify | Auto-Record`), retroactive calendar linking (`±25 min`), and 6-second Undo toast on delete.
 - **100% Local AI (+ Optional Hybrid & Cloud Modes):** Switch cleanly between **`100% Local`**, **`Hybrid`**, and **`Cloud API (Low-RAM)`** (BYOK / Zero-Retention). Includes `transcribe.cpp` native runtime installer (`.tar.gz` on Linux/macOS, `.zip` via PowerShell `Expand-Archive` on Windows, `dlopen` / `LoadLibraryW` FFI), Silero VAD, **Nemotron-3 Diarization**, and supervised `llama-server` GGUF sidecar with CPU ↔ Vulkan/Metal switching, HTTP `Range` resume, and 3-stage GBNF anti-hallucination reconciliation.
 - **Hybrid Notes, Local CRM Hub & Daily Rituals:** Granola-style `My Notes` merge preserving verbatim transcripts, auto-tagging and auto-sort, inline-editable `Persons`, `Projects`, deterministic **Rolling Briefs**, bidirectional **`I owe` / `They owe` / `Mutual`** commitments with DE+EN deadline parsing, Morning/Evening rituals, and local self-coaching review.

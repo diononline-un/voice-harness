@@ -8,7 +8,9 @@
 //!    active `org.freedesktop.secrets` owner, or has a locked default collection,
 //!    operations fall back cleanly in < 1 ms without ever popping an unlock dialog.
 
+#[cfg(vh_has_libsecret)]
 use std::ffi::{CStr, CString};
+#[cfg(vh_has_libsecret)]
 use std::os::raw::{c_char, c_int};
 use std::path::Path;
 use std::sync::Arc;

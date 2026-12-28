@@ -21,23 +21,29 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+#[cfg(all(target_os = "linux", feature = "pipewire-linux"))]
 use std::time::Duration;
 
+#[cfg(all(target_os = "linux", feature = "pipewire-linux"))]
+use crate::capture::{LIVE_CAPTURE_SAMPLE_RATE_HZ, SpscAudioProducer};
 use crate::capture::{
-    spsc_ring_pair, FinalizedOpusArtifact, OpusTrackWriter, SpscAudioConsumer, SpscAudioProducer,
-    SpscLevelObserver, LIVE_CAPTURE_SAMPLE_RATE_HZ, OPUS_FRAME_SAMPLES_48K,
+    spsc_ring_pair, FinalizedOpusArtifact, OpusTrackWriter, SpscAudioConsumer,
+    SpscLevelObserver, OPUS_FRAME_SAMPLES_48K,
 };
 use crate::error::{VhError, VhResult};
+#[cfg(all(target_os = "linux", feature = "pipewire-linux"))]
 use crate::models::CaptureKind;
 use crate::source_rules::{normalize_binary_basename, prioritize_detected_streams};
 use crate::traits::{
     AudioCaptureSource, AudioInputDevice, AudioOutputDevice, CaptureSessionArtifacts,
     CaptureSessionConfig, DetectedAudioStream,
 };
+#[cfg(all(target_os = "linux", feature = "pipewire-linux"))]
 use crate::pipewire_virtual_sink::{
-    build_virtual_output_monitor_capture_props, is_forbidden_passthrough_target,
-    VIRTUAL_OUTPUT_NODE_NAME, VIRTUAL_OUTPUT_STREAM_TOKEN,
+    build_virtual_output_monitor_capture_props, VIRTUAL_OUTPUT_NODE_NAME,
+    VIRTUAL_OUTPUT_STREAM_TOKEN,
 };
+use crate::pipewire_virtual_sink::is_forbidden_passthrough_target;
 
 // ============================================================================
 // 1. Merged `Node` + `Client` Identity Resolution & Stream Prioritization

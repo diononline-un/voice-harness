@@ -1,0 +1,124 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 520" width="1200" height="520" role="img" aria-labelledby="ps-title ps-desc">
+  <title id="ps-title">Voice Harness — Problem to Local-First Solution</title>
+  <desc id="ps-desc">Four everyday spoken-work pain points mapped through the local Voice Harness pipeline into concrete outcomes.</desc>
+  <defs>
+    <marker id="arrow-copper" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#D97757"/>
+    </marker>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#38B2AC"/>
+    </marker>
+  </defs>
+
+  <rect width="1200" height="520" rx="18" fill="#0E1117"/>
+  <rect x="1" y="1" width="1198" height="518" rx="17" fill="none" stroke="#2A3241" stroke-width="1"/>
+
+  <!-- Header -->
+  <text x="48" y="48" fill="#F2F5F9" font-family="Inter, ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="22" font-weight="600">From Fragmented Call Chaos to One Local Working Memory</text>
+  <text x="48" y="72" fill="#9BA8BC" font-family="Inter, ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="13">How Voice Harness replaces meeting bots, disconnected dictation apps, and scattered cloud notes.</text>
+
+  <!-- Column headers -->
+  <text x="48" y="110" fill="#D97757" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="600" letter-spacing="1.2">THE EVERYDAY PROBLEM</text>
+  <text x="478" y="110" fill="#9BA8BC" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="600" letter-spacing="1.2">LOCAL PIPELINE</text>
+  <text x="790" y="110" fill="#38B2AC" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="600" letter-spacing="1.2">VOICE HARNESS OUTCOME</text>
+
+  <!-- Left Problem Cards -->
+  <g font-family="Inter, ui-sans-serif, system-ui, -apple-system, sans-serif">
+    <rect x="48" y="128" width="352" height="78" rx="12" fill="#161B22" stroke="#2A3241"/>
+    <circle cx="74" cy="158" r="10" fill="#2A1D1B" stroke="#D97757" stroke-width="1.5"/>
+    <path d="M 70 154 L 78 162 M 78 154 L 70 162" stroke="#D97757" stroke-width="1.6" stroke-linecap="round"/>
+    <text x="96" y="160" fill="#F2F5F9" font-size="14" font-weight="600">Awkward Meeting Bots on NDA Calls</text>
+    <text x="96" y="182" fill="#9BA8BC" font-size="12">Third-party bots join client calls, trigger</text>
+    <text x="96" y="196" fill="#9BA8BC" font-size="12">trust pushback, and upload raw audio.</text>
+
+    <rect x="48" y="220" width="352" height="78" rx="12" fill="#161B22" stroke="#2A3241"/>
+    <circle cx="74" cy="250" r="10" fill="#2A1D1B" stroke="#D97757" stroke-width="1.5"/>
+    <path d="M 70 246 L 78 254 M 78 246 L 70 254" stroke="#D97757" stroke-width="1.6" stroke-linecap="round"/>
+    <text x="96" y="252" fill="#F2F5F9" font-size="14" font-weight="600">Three Disconnected Tools &amp; Subscriptions</text>
+    <text x="96" y="274" fill="#9BA8BC" font-size="12">Separate notetaker, dictation app, and</text>
+    <text x="96" y="288" fill="#9BA8BC" font-size="12">manual Notion/Obsidian copy-pasting.</text>
+
+    <rect x="48" y="312" width="352" height="78" rx="12" fill="#161B22" stroke="#2A3241"/>
+    <circle cx="74" cy="342" r="10" fill="#2A1D1B" stroke="#D97757" stroke-width="1.5"/>
+    <path d="M 70 338 L 78 346 M 78 338 L 70 346" stroke="#D97757" stroke-width="1.6" stroke-linecap="round"/>
+    <text x="96" y="344" fill="#F2F5F9" font-size="14" font-weight="600">Forgotten Commitments &amp; Lost Context</text>
+    <text x="96" y="366" fill="#9BA8BC" font-size="12">Decisions vanish in transcripts; you enter</text>
+    <text x="96" y="380" fill="#9BA8BC" font-size="12">follow-ups without "who owes what".</text>
+
+    <rect x="48" y="404" width="352" height="78" rx="12" fill="#161B22" stroke="#2A3241"/>
+    <circle cx="74" cy="434" r="10" fill="#2A1D1B" stroke="#D97757" stroke-width="1.5"/>
+    <path d="M 70 430 L 78 438 M 78 430 L 70 438" stroke="#D97757" stroke-width="1.6" stroke-linecap="round"/>
+    <text x="96" y="436" fill="#F2F5F9" font-size="14" font-weight="600">Cloud Lock-In &amp; Private Note Leaks</text>
+    <text x="96" y="458" fill="#9BA8BC" font-size="12">Internal remarks accidentally bleed into</text>
+    <text x="96" y="472" fill="#9BA8BC" font-size="12">client recaps or vendor LLM prompts.</text>
+  </g>
+
+  <!-- Connectors Left -> Center -->
+  <path d="M 400 167 C 436 167, 434 250, 470 250" fill="none" stroke="#D97757" stroke-width="1.6" opacity="0.7" marker-end="url(#arrow-copper)"/>
+  <path d="M 400 259 C 436 259, 434 275, 470 275" fill="none" stroke="#D97757" stroke-width="1.6" opacity="0.7" marker-end="url(#arrow-copper)"/>
+  <path d="M 400 351 C 436 351, 434 325, 470 325" fill="none" stroke="#D97757" stroke-width="1.6" opacity="0.7" marker-end="url(#arrow-copper)"/>
+  <path d="M 400 443 C 436 443, 434 355, 470 355" fill="none" stroke="#D97757" stroke-width="1.6" opacity="0.7" marker-end="url(#arrow-copper)"/>
+
+  <!-- Center Pipeline -->
+  <rect x="478" y="138" width="244" height="332" rx="16" fill="#161B22" stroke="#38B2AC" stroke-width="1.5"/>
+  <rect x="520" y="160" width="160" height="28" rx="14" fill="#132A2A" stroke="#38B2AC" stroke-width="1"/>
+  <text x="600" y="178" text-anchor="middle" fill="#38B2AC" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="600">VOICE HARNESS v2.0</text>
+
+  <g font-family="Inter, ui-sans-serif, system-ui, -apple-system, sans-serif">
+    <rect x="498" y="202" width="204" height="44" rx="8" fill="#0E1117" stroke="#2A3241"/>
+    <text x="600" y="221" text-anchor="middle" fill="#F2F5F9" font-size="12.5" font-weight="600">OS-Native Dual-Track Audio</text>
+    <text x="600" y="237" text-anchor="middle" fill="#9BA8BC" font-size="10.5">PipeWire · CoreAudio · WASAPI</text>
+
+    <rect x="498" y="256" width="204" height="44" rx="8" fill="#0E1117" stroke="#2A3241"/>
+    <text x="600" y="275" text-anchor="middle" fill="#F2F5F9" font-size="12.5" font-weight="600">transcribe.cpp + Diarization</text>
+    <text x="600" y="291" text-anchor="middle" fill="#9BA8BC" font-size="10.5">CPU · Vulkan · Metal (48 kHz Opus)</text>
+
+    <rect x="498" y="310" width="204" height="44" rx="8" fill="#0E1117" stroke="#2A3241"/>
+    <text x="600" y="329" text-anchor="middle" fill="#F2F5F9" font-size="12.5" font-weight="600">llama-server + Hybrid Notes</text>
+    <text x="600" y="345" text-anchor="middle" fill="#9BA8BC" font-size="10.5">Local Skills · Auto-Tag · CRM Hub</text>
+
+    <rect x="498" y="364" width="204" height="44" rx="8" fill="#0E1117" stroke="#2A3241"/>
+    <text x="600" y="383" text-anchor="middle" fill="#F2F5F9" font-size="12.5" font-weight="600">Private Notes Firewall</text>
+    <text x="600" y="399" text-anchor="middle" fill="#9BA8BC" font-size="10.5">Isolated table · PII pseudonymizer</text>
+
+    <rect x="498" y="418" width="204" height="36" rx="8" fill="#0E1117" stroke="#2A3241"/>
+    <text x="600" y="440" text-anchor="middle" fill="#9BA8BC" font-size="11" font-weight="600">SQLite FTS5 · E2EE Sync · MCP</text>
+  </g>
+
+  <!-- Connectors Center -> Right -->
+  <path d="M 722 250 C 758 250, 754 167, 782 167" fill="none" stroke="#38B2AC" stroke-width="1.6" opacity="0.8" marker-end="url(#arrow-teal)"/>
+  <path d="M 722 275 C 758 275, 754 259, 782 259" fill="none" stroke="#38B2AC" stroke-width="1.6" opacity="0.8" marker-end="url(#arrow-teal)"/>
+  <path d="M 722 325 C 758 325, 754 351, 782 351" fill="none" stroke="#38B2AC" stroke-width="1.6" opacity="0.8" marker-end="url(#arrow-teal)"/>
+  <path d="M 722 355 C 758 355, 754 443, 782 443" fill="none" stroke="#38B2AC" stroke-width="1.6" opacity="0.8" marker-end="url(#arrow-teal)"/>
+
+  <!-- Right Outcome Cards -->
+  <g font-family="Inter, ui-sans-serif, system-ui, -apple-system, sans-serif">
+    <rect x="790" y="128" width="362" height="78" rx="12" fill="#161B22" stroke="#2A3241"/>
+    <circle cx="816" cy="158" r="10" fill="#132A2A" stroke="#38B2AC" stroke-width="1.5"/>
+    <path d="M 811 158 L 814.5 161.5 L 821 154.5" fill="none" stroke="#38B2AC" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="838" y="160" fill="#F2F5F9" font-size="14" font-weight="600">Bot-Free, Consent-First Capture</text>
+    <text x="838" y="182" fill="#9BA8BC" font-size="12">Invisible OS-level audio tap + optional</text>
+    <text x="838" y="196" fill="#9BA8BC" font-size="12">Virtual Output sink for browser calls.</text>
+
+    <rect x="790" y="220" width="362" height="78" rx="12" fill="#161B22" stroke="#2A3241"/>
+    <circle cx="816" cy="250" r="10" fill="#132A2A" stroke="#38B2AC" stroke-width="1.5"/>
+    <path d="M 811 250 L 814.5 253.5 L 821 246.5" fill="none" stroke="#38B2AC" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="838" y="252" fill="#F2F5F9" font-size="14" font-weight="600">One Calm Workbench for Voice Work</text>
+    <text x="838" y="274" fill="#9BA8BC" font-size="12">Meetings, global DE+EN dictation, Hybrid</text>
+    <text x="838" y="288" fill="#9BA8BC" font-size="12">Notes, and Notion-ready exports in one app.</text>
+
+    <rect x="790" y="312" width="362" height="78" rx="12" fill="#161B22" stroke="#2A3241"/>
+    <circle cx="816" cy="342" r="10" fill="#132A2A" stroke="#38B2AC" stroke-width="1.5"/>
+    <path d="M 811 342 L 814.5 345.5 L 821 338.5" fill="none" stroke="#38B2AC" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="838" y="344" fill="#F2F5F9" font-size="14" font-weight="600">Tracked Commitments &amp; Pre-Call Briefs</text>
+    <text x="838" y="366" fill="#9BA8BC" font-size="12">Auto-linked Persons, Projects, "I owe /</text>
+    <text x="838" y="380" fill="#9BA8BC" font-size="12">They owe", and Rolling Briefs before calls.</text>
+
+    <rect x="790" y="404" width="362" height="78" rx="12" fill="#161B22" stroke="#2A3241"/>
+    <circle cx="816" cy="434" r="10" fill="#132A2A" stroke="#38B2AC" stroke-width="1.5"/>
+    <path d="M 811 434 L 814.5 437.5 L 821 430.5" fill="none" stroke="#38B2AC" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="838" y="436" fill="#F2F5F9" font-size="14" font-weight="600">You Own the Bytes, Keys &amp; Context</text>
+    <text x="838" y="458" fill="#9BA8BC" font-size="12">0 leaks across 13 surfaces, E2EE folder</text>
+    <text x="838" y="472" fill="#9BA8BC" font-size="12">sync, and 10-tool local MCP for AI agents.</text>
+  </g>
+</svg>

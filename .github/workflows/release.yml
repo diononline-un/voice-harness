@@ -121,7 +121,7 @@ jobs:
   publish-macos:
     name: Build macOS Release (aarch64 .dmg, .app.tar.gz)
     needs: [prepare-release]
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -149,6 +149,9 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
           pnpm build
+
+      - name: Verify vh-core unit tests
+        run: cargo test -p vh-core --lib -q
 
       - name: Build Tauri v2 macOS bundles (.dmg, .app.tar.gz)
         uses: tauri-apps/tauri-action@v0
@@ -206,6 +209,9 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
           pnpm build
+
+      - name: Verify vh-core unit tests
+        run: cargo test -p vh-core --lib -q
 
       - name: Build Tauri v2 Windows bundles (.msi, -setup.exe)
         uses: tauri-apps/tauri-action@v0

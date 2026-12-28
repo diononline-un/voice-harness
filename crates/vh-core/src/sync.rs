@@ -566,6 +566,58 @@ pub struct SyncCommitmentPayload {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncVocabPayload {
+    pub id: String,
+    pub workspace_id: String,
+    pub wrong_variant: String,
+    pub canonical_term: String,
+    pub confidence: f64,
+    pub status: String,
+    pub capture_id: Option<String>,
+    pub block_id: Option<String>,
+    pub start_ms: Option<i64>,
+    pub end_ms: Option<i64>,
+    pub context_sentence: Option<String>,
+    pub candidates_json: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncSkillPayload {
+    pub id: String,
+    pub workspace_id: String,
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    pub skill_kind: String,
+    pub status: String,
+    pub pinned: bool,
+    pub origin: String,
+    pub project_id: Option<String>,
+    pub area_filter: Option<String>,
+    pub trigger_keywords_json: String,
+    pub trigger_people_json: String,
+    pub trigger_title_globs_json: String,
+    pub glossary_rules_json: String,
+    pub polish_instructions: String,
+    pub summary_template_md: String,
+    pub recap_template_json: String,
+    pub preferred_profile_id: Option<String>,
+    pub evidence_capture_ids_json: String,
+    pub confidence: f64,
+    pub usage_count: i64,
+    pub thumbs_up: i64,
+    pub thumbs_down: i64,
+    pub post_edit_count: i64,
+    pub last_applied_at: Option<String>,
+    pub previous_revision_json: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum SyncOp {
     UpsertCapture {
@@ -615,6 +667,14 @@ pub enum SyncOp {
         hlc: HlcTimestamp,
         commitment: SyncCommitmentPayload,
     },
+    UpsertVocab {
+        hlc: HlcTimestamp,
+        vocab: SyncVocabPayload,
+    },
+    UpsertSkill {
+        hlc: HlcTimestamp,
+        skill: SyncSkillPayload,
+    },
     OrSetAdd {
         hlc: HlcTimestamp,
         set_kind: String,
@@ -655,6 +715,8 @@ impl SyncOp {
             | Self::UpsertPerson { hlc, .. }
             | Self::UpsertProject { hlc, .. }
             | Self::UpsertCommitment { hlc, .. }
+            | Self::UpsertVocab { hlc, .. }
+            | Self::UpsertSkill { hlc, .. }
             | Self::OrSetAdd { hlc, .. }
             | Self::OrSetRemove { hlc, .. }
             | Self::TombstoneEntity { hlc, .. }
@@ -1244,6 +1306,7 @@ impl VhService {
                 &ws_cfg.media_blobs,
                 &mut ws_cfg.exported_hashes,
                 &mut pending_ops,
+                true,
             )?;
             record_local_op_clocks(&conn, &pending_ops)?;
         }
@@ -1566,6 +1629,12 @@ fn record_local_op_clocks(conn: &Connection, ops: &[SyncOp]) -> VhResult<()> {
             SyncOp::UpsertCommitment { hlc, commitment } => {
                 write_field_clock(conn, "commitment", &commitment.id, "*", hlc)?;
             }
+            SyncOp::UpsertVocab { hlc, vocab } => {
+                write_field_clock(conn, "vocab", &vocab.id, "*", hlc)?;
+            }
+            SyncOp::UpsertSkill { hlc, skill } => {
+                write_field_clock(conn, "skill", &skill.id, "*", hlc)?;
+            }
             SyncOp::UpsertPrivateNote {
                 hlc, capture_id, ..
             } => {
@@ -1592,10 +1661,36 @@ fn record_local_op_clocks(conn: &Connection, ops: &[SyncOp]) -> VhResult<()> {
                     ],
                 )?;
             }
-            SyncOp::UpsertTranscriptBlockBase { .. }
-            | SyncOp::UpsertPolishOutput { .. }
-            | SyncOp::OrSetRemove { .. }
-            | SyncOp::TombstoneEntity { .. } => {}
+            SyncOp::OrSetRemove {
+                set_kind,
+                item_key,
+                observed_dots,
+                ..
+            } => {
+                for dot in observed_dots {
+                    conn.execute(
+                        "UPDATE sync_orset_dots SET removed = 1
+                         WHERE set_kind = ?1 AND item_key = ?2 AND dot_id = ?3",
+                        params![set_kind, item_key, dot],
+                    )?;
+                }
+            }
+            SyncOp::TombstoneEntity {
+                hlc,
+                entity_kind,
+                entity_id,
+            } => {
+                conn.execute(
+                    "INSERT INTO sync_tombstones (entity_kind, entity_id, hlc_wall_ms, hlc_logical, device_id)
+                     VALUES (?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT(entity_kind, entity_id) DO UPDATE SET
+                         hlc_wall_ms = excluded.hlc_wall_ms,
+                         hlc_logical = excluded.hlc_logical,
+                         device_id = excluded.device_id",
+                    params![entity_kind, entity_id, hlc.wall_ms, hlc.logical as i64, hlc.device_id],
+                )?;
+            }
+            SyncOp::UpsertTranscriptBlockBase { .. } | SyncOp::UpsertPolishOutput { .. } => {}
         }
     }
     Ok(())
@@ -1619,6 +1714,7 @@ fn refresh_exported_hashes_from_db(
         media_blobs,
         exported_hashes,
         &mut dummy_ops,
+        false,
     )
 }
 
@@ -1632,6 +1728,7 @@ fn collect_local_ops(
     media_blobs: &BTreeMap<String, String>,
     exported_hashes: &mut BTreeMap<String, String>,
     out: &mut Vec<SyncOp>,
+    emit_ops: bool,
 ) -> VhResult<()> {
     // 1. Projects
     {
@@ -2143,6 +2240,308 @@ fn collect_local_ops(
         }
     }
 
+    // 12. Harness Vocabulary (Memory Cards + Active Glossary)
+    {
+        let mut stmt = conn.prepare(
+            "SELECT id, workspace_id, wrong_variant, canonical_term, confidence, status,
+                    capture_id, block_id, start_ms, end_ms, context_sentence, candidates_json,
+                    created_at
+             FROM harness_vocab WHERE workspace_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![workspace_id], |r| {
+            Ok(SyncVocabPayload {
+                id: r.get(0)?,
+                workspace_id: r.get(1)?,
+                wrong_variant: r.get(2)?,
+                canonical_term: r.get(3)?,
+                confidence: r.get(4)?,
+                status: r.get(5)?,
+                capture_id: r.get(6)?,
+                block_id: r.get(7)?,
+                start_ms: r.get(8)?,
+                end_ms: r.get(9)?,
+                context_sentence: r.get(10)?,
+                candidates_json: r.get(11)?,
+                created_at: r.get(12)?,
+            })
+        })?;
+        for row in rows {
+            let v = row?;
+            let id = v.id.clone();
+            let v_clone = v.clone();
+            maybe_emit(
+                format!("vocab:{id}"),
+                &v,
+                exported_hashes,
+                || {
+                    *hlc = hlc.tick(now_ms);
+                    SyncOp::UpsertVocab {
+                        hlc: hlc.clone(),
+                        vocab: v_clone,
+                    }
+                },
+                out,
+            )?;
+        }
+    }
+
+    // 13. Harness Skills
+    {
+        let mut stmt = conn.prepare(
+            "SELECT id, workspace_id, slug, name, description, skill_kind, status, pinned, origin,
+                    project_id, area_filter, trigger_keywords_json, trigger_people_json,
+                    trigger_title_globs_json, glossary_rules_json, polish_instructions,
+                    summary_template_md, recap_template_json, preferred_profile_id,
+                    evidence_capture_ids_json, confidence, usage_count, thumbs_up, thumbs_down,
+                    post_edit_count, last_applied_at, previous_revision_json, created_at, updated_at
+             FROM harness_skills WHERE workspace_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![workspace_id], |r| {
+            Ok(SyncSkillPayload {
+                id: r.get(0)?,
+                workspace_id: r.get(1)?,
+                slug: r.get(2)?,
+                name: r.get(3)?,
+                description: r.get(4)?,
+                skill_kind: r.get(5)?,
+                status: r.get(6)?,
+                pinned: r.get::<_, i64>(7)? != 0,
+                origin: r.get(8)?,
+                project_id: r.get(9)?,
+                area_filter: r.get(10)?,
+                trigger_keywords_json: r.get(11)?,
+                trigger_people_json: r.get(12)?,
+                trigger_title_globs_json: r.get(13)?,
+                glossary_rules_json: r.get(14)?,
+                polish_instructions: r.get(15)?,
+                summary_template_md: r.get(16)?,
+                recap_template_json: r.get(17)?,
+                preferred_profile_id: r.get(18)?,
+                evidence_capture_ids_json: r.get(19)?,
+                confidence: r.get(20)?,
+                usage_count: r.get(21)?,
+                thumbs_up: r.get(22)?,
+                thumbs_down: r.get(23)?,
+                post_edit_count: r.get(24)?,
+                last_applied_at: r.get(25)?,
+                previous_revision_json: r.get(26)?,
+                created_at: r.get(27)?,
+                updated_at: r.get(28)?,
+            })
+        })?;
+        for row in rows {
+            let s = row?;
+            let id = s.id.clone();
+            let s_clone = s.clone();
+            maybe_emit(
+                format!("skill:{id}"),
+                &s,
+                exported_hashes,
+                || {
+                    *hlc = hlc.tick(now_ms);
+                    SyncOp::UpsertSkill {
+                        hlc: hlc.clone(),
+                        skill: s_clone,
+                    }
+                },
+                out,
+            )?;
+        }
+    }
+
+    // 14. Tombstone & OR-Set-Remove delta detection (or stale-key pruning on post-pull refresh)
+    emit_deletes_and_prune_hashes(
+        conn,
+        workspace_id,
+        include_private_notes,
+        hlc,
+        now_ms,
+        exported_hashes,
+        out,
+        emit_ops,
+    )?;
+
+    Ok(())
+}
+
+fn collect_live_sync_keys(
+    conn: &Connection,
+    workspace_id: &str,
+    include_private_notes: bool,
+) -> VhResult<(HashSet<String>, HashSet<String>)> {
+    let mut live_keys = HashSet::new();
+    let mut live_capture_ids = HashSet::new();
+
+    for (prefix, sql) in [
+        ("project:", "SELECT id FROM projects WHERE workspace_id = ?1"),
+        ("person:", "SELECT id FROM persons WHERE workspace_id = ?1"),
+        ("capture:", "SELECT id FROM captures WHERE workspace_id = ?1"),
+        ("task:", "SELECT id FROM tasks WHERE workspace_id = ?1"),
+        ("commitment:", "SELECT id FROM commitments WHERE workspace_id = ?1"),
+        ("vocab:", "SELECT id FROM harness_vocab WHERE workspace_id = ?1"),
+        ("skill:", "SELECT id FROM harness_skills WHERE workspace_id = ?1"),
+        ("speaker:", "SELECT s.id FROM speakers s JOIN captures c ON c.id = s.capture_id WHERE c.workspace_id = ?1"),
+        ("editor_note:", "SELECT en.block_id FROM editor_notes en JOIN captures c ON c.id = en.capture_id WHERE c.workspace_id = ?1"),
+        ("polish:", "SELECT po.id FROM polish_outputs po JOIN captures c ON c.id = po.capture_id WHERE c.workspace_id = ?1"),
+    ] {
+        let mut stmt = conn.prepare(sql)?;
+        let rows = stmt.query_map(params![workspace_id], |r| r.get::<_, String>(0))?;
+        for row in rows {
+            let id = row?;
+            if prefix == "capture:" {
+                live_capture_ids.insert(id.clone());
+            }
+            live_keys.insert(format!("{prefix}{id}"));
+        }
+    }
+
+    {
+        let mut stmt = conn.prepare(
+            "SELECT tb.id FROM transcript_blocks tb JOIN captures c ON c.id = tb.capture_id
+             WHERE c.workspace_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![workspace_id], |r| r.get::<_, String>(0))?;
+        for row in rows {
+            let id = row?;
+            live_keys.insert(format!("block_base:{id}"));
+            live_keys.insert(format!("block_rev:{id}"));
+        }
+    }
+
+    for (prefix, sql) in [
+        (
+            "orset_tag:",
+            "SELECT ct.capture_id, t.name FROM capture_tags ct JOIN tags t ON t.id = ct.tag_id WHERE t.workspace_id = ?1",
+        ),
+        (
+            "orset_proj:",
+            "SELECT cp.capture_id, cp.project_id FROM capture_projects cp JOIN captures c ON c.id = cp.capture_id WHERE c.workspace_id = ?1",
+        ),
+        (
+            "orset_per:",
+            "SELECT cp.capture_id, cp.person_id FROM capture_persons cp JOIN captures c ON c.id = cp.capture_id WHERE c.workspace_id = ?1",
+        ),
+    ] {
+        let mut stmt = conn.prepare(sql)?;
+        let rows = stmt.query_map(params![workspace_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (cap_id, rhs) = row?;
+            live_keys.insert(format!("{prefix}{cap_id}:{rhs}"));
+        }
+    }
+
+    if include_private_notes {
+        let mut stmt = conn.prepare(
+            "SELECT pn.capture_id FROM capture_private_notes pn JOIN captures c ON c.id = pn.capture_id
+             WHERE c.workspace_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![workspace_id], |r| r.get::<_, String>(0))?;
+        for row in rows {
+            live_keys.insert(format!("private_note:{}", row?));
+        }
+    }
+
+    Ok((live_keys, live_capture_ids))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_deletes_and_prune_hashes(
+    conn: &Connection,
+    workspace_id: &str,
+    include_private_notes: bool,
+    hlc: &mut HlcTimestamp,
+    now_ms: i64,
+    exported_hashes: &mut BTreeMap<String, String>,
+    out: &mut Vec<SyncOp>,
+    emit_ops: bool,
+) -> VhResult<()> {
+    let (live_keys, live_capture_ids) =
+        collect_live_sync_keys(conn, workspace_id, include_private_notes)?;
+
+    if !emit_ops {
+        exported_hashes.retain(|k, _| live_keys.contains(k));
+        return Ok(());
+    }
+
+    let missing: Vec<(String, String)> = exported_hashes
+        .iter()
+        .filter(|(k, _)| !live_keys.contains(*k))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+
+    for (key, stored_val) in missing {
+        let mut remove_key = false;
+        for (prefix, entity_kind) in [
+            ("capture:", "capture"),
+            ("task:", "task"),
+            ("commitment:", "commitment"),
+            ("person:", "person"),
+            ("project:", "project"),
+            ("vocab:", "vocab"),
+            ("skill:", "skill"),
+        ] {
+            if let Some(entity_id) = key.strip_prefix(prefix) {
+                *hlc = hlc.tick(now_ms);
+                out.push(SyncOp::TombstoneEntity {
+                    hlc: hlc.clone(),
+                    entity_kind: entity_kind.to_string(),
+                    entity_id: entity_id.to_string(),
+                });
+                remove_key = true;
+                break;
+            }
+        }
+        if !remove_key {
+            for (prefix, set_kind) in [
+                ("orset_tag:", "capture_tag"),
+                ("orset_proj:", "capture_project"),
+                ("orset_per:", "capture_person"),
+            ] {
+                if let Some(item_key) = key.strip_prefix(prefix) {
+                    if let Some((cap_id, _)) = item_key.split_once(':') {
+                        if live_capture_ids.contains(cap_id) {
+                            let mut stmt = conn.prepare(
+                                "SELECT dot_id FROM sync_orset_dots
+                                 WHERE set_kind = ?1 AND item_key = ?2 AND removed = 0",
+                            )?;
+                            let rows = stmt.query_map(params![set_kind, item_key], |r| {
+                                r.get::<_, String>(0)
+                            })?;
+                            let mut observed_dots = Vec::new();
+                            for row in rows {
+                                observed_dots.push(row?);
+                            }
+                            if observed_dots.is_empty() && !stored_val.is_empty() {
+                                observed_dots.push(stored_val.clone());
+                            }
+                            *hlc = hlc.tick(now_ms);
+                            out.push(SyncOp::OrSetRemove {
+                                hlc: hlc.clone(),
+                                set_kind: set_kind.to_string(),
+                                item_key: item_key.to_string(),
+                                observed_dots,
+                            });
+                        }
+                    }
+                    remove_key = true;
+                    break;
+                }
+            }
+        }
+        if remove_key {
+            exported_hashes.remove(&key);
+        } else if key.starts_with("speaker:")
+            || key.starts_with("block_base:")
+            || key.starts_with("block_rev:")
+            || key.starts_with("editor_note:")
+            || key.starts_with("polish:")
+        {
+            exported_hashes.remove(&key);
+        }
+    }
+
     Ok(())
 }
 
@@ -2514,6 +2913,135 @@ fn apply_sync_op(
             write_field_clock(conn, "commitment", &commitment.id, "*", hlc)?;
             Ok((true, conflict, commitment.capture_id.clone()))
         }
+        SyncOp::UpsertVocab { hlc, vocab } => {
+            let (apply, conflict) = should_apply_lww(conn, "vocab", &vocab.id, "*", hlc)?;
+            if !apply {
+                return Ok((false, conflict, None));
+            }
+            conn.execute(
+                "INSERT INTO harness_vocab
+                    (id, workspace_id, wrong_variant, canonical_term, confidence, status,
+                     capture_id, block_id, start_ms, end_ms, context_sentence, candidates_json,
+                     created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                 ON CONFLICT(id) DO UPDATE SET
+                     wrong_variant = excluded.wrong_variant,
+                     canonical_term = excluded.canonical_term,
+                     confidence = excluded.confidence,
+                     status = excluded.status",
+                params![
+                    vocab.id,
+                    local_workspace_id,
+                    vocab.wrong_variant,
+                    vocab.canonical_term,
+                    vocab.confidence,
+                    vocab.status,
+                    vocab.capture_id,
+                    vocab.block_id,
+                    vocab.start_ms,
+                    vocab.end_ms,
+                    vocab.context_sentence,
+                    vocab.candidates_json,
+                    vocab.created_at
+                ],
+            )?;
+            write_field_clock(conn, "vocab", &vocab.id, "*", hlc)?;
+            Ok((true, conflict, vocab.capture_id.clone()))
+        }
+        SyncOp::UpsertSkill { hlc, skill } => {
+            let (apply, conflict) = should_apply_lww(conn, "skill", &skill.id, "*", hlc)?;
+            if !apply {
+                return Ok((false, conflict, None));
+            }
+            conn.execute(
+                "INSERT INTO harness_skills
+                    (id, workspace_id, slug, name, description, skill_kind, status, pinned, origin,
+                     project_id, area_filter, trigger_keywords_json, trigger_people_json,
+                     trigger_title_globs_json, glossary_rules_json, polish_instructions,
+                     summary_template_md, recap_template_json, preferred_profile_id,
+                     evidence_capture_ids_json, confidence, usage_count, thumbs_up, thumbs_down,
+                     post_edit_count, last_applied_at, previous_revision_json, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
+                         ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)
+                 ON CONFLICT(id) DO UPDATE SET
+                     name = excluded.name,
+                     description = excluded.description,
+                     skill_kind = excluded.skill_kind,
+                     status = excluded.status,
+                     pinned = excluded.pinned,
+                     area_filter = excluded.area_filter,
+                     trigger_keywords_json = excluded.trigger_keywords_json,
+                     trigger_people_json = excluded.trigger_people_json,
+                     trigger_title_globs_json = excluded.trigger_title_globs_json,
+                     glossary_rules_json = excluded.glossary_rules_json,
+                     polish_instructions = excluded.polish_instructions,
+                     summary_template_md = excluded.summary_template_md,
+                     recap_template_json = excluded.recap_template_json,
+                     confidence = excluded.confidence,
+                     usage_count = excluded.usage_count,
+                     thumbs_up = excluded.thumbs_up,
+                     thumbs_down = excluded.thumbs_down,
+                     post_edit_count = excluded.post_edit_count,
+                     last_applied_at = excluded.last_applied_at,
+                     previous_revision_json = excluded.previous_revision_json,
+                     updated_at = excluded.updated_at",
+                params![
+                    skill.id,
+                    local_workspace_id,
+                    skill.slug,
+                    skill.name,
+                    skill.description,
+                    skill.skill_kind,
+                    skill.status,
+                    if skill.pinned { 1 } else { 0 },
+                    skill.origin,
+                    skill.project_id,
+                    skill.area_filter,
+                    skill.trigger_keywords_json,
+                    skill.trigger_people_json,
+                    skill.trigger_title_globs_json,
+                    skill.glossary_rules_json,
+                    skill.polish_instructions,
+                    skill.summary_template_md,
+                    skill.recap_template_json,
+                    skill.preferred_profile_id,
+                    skill.evidence_capture_ids_json,
+                    skill.confidence,
+                    skill.usage_count,
+                    skill.thumbs_up,
+                    skill.thumbs_down,
+                    skill.post_edit_count,
+                    skill.last_applied_at,
+                    skill.previous_revision_json,
+                    skill.created_at,
+                    skill.updated_at
+                ],
+            )
+            .or_else(|_| {
+                conn.execute(
+                    "UPDATE harness_skills SET
+                         name = ?1, description = ?2, status = ?3, pinned = ?4,
+                         polish_instructions = ?5, summary_template_md = ?6,
+                         recap_template_json = ?7, glossary_rules_json = ?8, updated_at = ?9
+                     WHERE workspace_id = ?10 AND slug = ?11",
+                    params![
+                        skill.name,
+                        skill.description,
+                        skill.status,
+                        if skill.pinned { 1 } else { 0 },
+                        skill.polish_instructions,
+                        skill.summary_template_md,
+                        skill.recap_template_json,
+                        skill.glossary_rules_json,
+                        skill.updated_at,
+                        local_workspace_id,
+                        skill.slug
+                    ],
+                )
+            })?;
+            write_field_clock(conn, "skill", &skill.id, "*", hlc)?;
+            Ok((true, conflict, None))
+        }
         SyncOp::OrSetAdd {
             hlc,
             set_kind,
@@ -2608,6 +3136,12 @@ fn apply_sync_op(
                 }
                 "project" => {
                     conn.execute("DELETE FROM projects WHERE id = ?1", params![entity_id])?;
+                }
+                "vocab" => {
+                    conn.execute("DELETE FROM harness_vocab WHERE id = ?1", params![entity_id])?;
+                }
+                "skill" => {
+                    conn.execute("DELETE FROM harness_skills WHERE id = ?1", params![entity_id])?;
                 }
                 _ => {}
             }

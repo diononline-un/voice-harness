@@ -7,11 +7,17 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+#[cfg(not(target_os = "windows"))]
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(target_os = "windows"))]
 use std::sync::{Arc, Mutex};
+#[cfg(target_os = "windows")]
+use std::sync::Mutex;
 
+#[cfg(not(target_os = "windows"))]
 use crate::capture::{spsc_ring_pair, OpusTrackWriter, SpscLevelObserver, LIVE_CAPTURE_SAMPLE_RATE_HZ};
 use crate::error::{VhError, VhResult};
+#[cfg(not(target_os = "windows"))]
 use crate::models::CaptureKind;
 use crate::traits::{
     AudioCaptureSource, AudioInputDevice, AudioOutputDevice, CaptureSessionArtifacts,
@@ -107,12 +113,17 @@ pub fn aggregate_wasapi_sessions(
     out
 }
 
-struct ActiveWinSession {
-    paused: Arc<AtomicBool>,
-    mic_obs: SpscLevelObserver,
-    app_obs: Option<SpscLevelObserver>,
-    out_path: std::path::PathBuf,
-    channels: u8,
+enum ActiveWinSession {
+    #[cfg(target_os = "windows")]
+    Live(crate::cpal_audio::CpalCaptureSession),
+    #[cfg(not(target_os = "windows"))]
+    Fallback {
+        paused: Arc<AtomicBool>,
+        mic_obs: SpscLevelObserver,
+        app_obs: Option<SpscLevelObserver>,
+        out_path: std::path::PathBuf,
+        channels: u8,
+    },
 }
 
 pub struct WindowsWasapiCaptureSource {
@@ -136,60 +147,87 @@ impl WindowsWasapiCaptureSource {
 #[async_trait]
 impl AudioCaptureSource for WindowsWasapiCaptureSource {
     async fn list_streams(&self) -> VhResult<Vec<DetectedAudioStream>> {
-        // Real WASAPI IAudioSessionEnumerator runs on Windows desktop hosts; headless hosts return empty fast.
+        // Real WASAPI IAudioSessionEnumerator runs on Windows desktop hosts; loopback captures system audio cleanly.
         Ok(Vec::new())
     }
 
     async fn list_input_devices(&self) -> VhResult<Vec<AudioInputDevice>> {
-        Ok(vec![AudioInputDevice {
-            id: "default".into(),
-            name: "System Default".into(),
-            description: "Follows Windows default capture endpoint (WASAPI)".into(),
-            is_default: true,
-        }])
+        #[cfg(target_os = "windows")]
+        {
+            tokio::task::spawn_blocking(|| crate::cpal_audio::enumerate_input_devices("Windows WASAPI"))
+                .await
+                .map_err(|e| VhError::Concurrency(format!("WASAPI input join error: {e}")))
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            Ok(vec![AudioInputDevice {
+                id: "default".into(),
+                name: "System Default".into(),
+                description: "Follows Windows default capture endpoint (WASAPI)".into(),
+                is_default: true,
+            }])
+        }
     }
 
     async fn list_output_devices(&self) -> VhResult<Vec<AudioOutputDevice>> {
-        Ok(vec![AudioOutputDevice {
-            id: "default".into(),
-            name: "Follow System Default".into(),
-            description: "Follows Windows default render endpoint (WASAPI)".into(),
-            is_default: true,
-            is_virtual: false,
-        }])
+        #[cfg(target_os = "windows")]
+        {
+            tokio::task::spawn_blocking(|| crate::cpal_audio::enumerate_output_devices("Windows WASAPI"))
+                .await
+                .map_err(|e| VhError::Concurrency(format!("WASAPI output join error: {e}")))
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            Ok(vec![AudioOutputDevice {
+                id: "default".into(),
+                name: "Follow System Default".into(),
+                description: "Follows Windows default render endpoint (WASAPI)".into(),
+                is_default: true,
+                is_virtual: false,
+            }])
+        }
     }
 
     async fn start_session(&self, config: CaptureSessionConfig) -> VhResult<()> {
-        let is_dual = config.capture_kind == CaptureKind::CaptureMeeting
-            && !config.selected_stream_node_ids.is_empty();
-        let channels = if is_dual { 2_u8 } else { 1_u8 };
-        std::fs::create_dir_all(&config.output_dir)?;
-        let out_path = config.output_dir.join(format!("{}.opus", config.session_id));
+        let session_id = config.session_id.clone();
+        #[cfg(target_os = "windows")]
+        let active = ActiveWinSession::Live(crate::cpal_audio::CpalCaptureSession::start(
+            config,
+            0x5749_4E31,
+        )?);
 
-        let writer = OpusTrackWriter::create(&out_path, channels, 0x5749_4E31)?;
-        let (_mic_p, _mic_c, mic_obs) = spsc_ring_pair(LIVE_CAPTURE_SAMPLE_RATE_HZ as usize);
-        let app_obs = if is_dual {
-            let (_ap, _ac, ao) = spsc_ring_pair(LIVE_CAPTURE_SAMPLE_RATE_HZ as usize);
-            Some(ao)
-        } else {
-            None
-        };
-        drop(writer.finalize());
+        #[cfg(not(target_os = "windows"))]
+        let active = {
+            let is_dual = config.capture_kind == CaptureKind::CaptureMeeting
+                && !config.selected_stream_node_ids.is_empty();
+            let channels = if is_dual { 2_u8 } else { 1_u8 };
+            std::fs::create_dir_all(&config.output_dir)?;
+            let out_path = config.output_dir.join(format!("{}.opus", config.session_id));
 
-        let mut guard = self
-            .sessions
-            .lock()
-            .map_err(|_| VhError::Concurrency("WASAPI sessions mutex poisoned".into()))?;
-        guard.insert(
-            config.session_id,
-            ActiveWinSession {
+            let writer = OpusTrackWriter::create(&out_path, channels, 0x5749_4E31)?;
+            let (_mic_p, _mic_c, mic_obs) = spsc_ring_pair(LIVE_CAPTURE_SAMPLE_RATE_HZ as usize);
+            let app_obs = if is_dual {
+                let (_ap, _ac, ao) = spsc_ring_pair(LIVE_CAPTURE_SAMPLE_RATE_HZ as usize);
+                Some(ao)
+            } else {
+                None
+            };
+            drop(writer.finalize());
+
+            ActiveWinSession::Fallback {
                 paused: Arc::new(AtomicBool::new(false)),
                 mic_obs,
                 app_obs,
                 out_path,
                 channels,
-            },
-        );
+            }
+        };
+
+        let mut guard = self
+            .sessions
+            .lock()
+            .map_err(|_| VhError::Concurrency("WASAPI sessions mutex poisoned".into()))?;
+        guard.insert(session_id, active);
         Ok(())
     }
 
@@ -201,10 +239,22 @@ impl AudioCaptureSource for WindowsWasapiCaptureSource {
         let sess = guard
             .get(session_id)
             .ok_or_else(|| VhError::NotFound(format!("WASAPI session '{session_id}' not found")))?;
-        sess.paused.store(true, Ordering::Release);
-        sess.mic_obs.set_level(0.0);
-        if let Some(ref ao) = sess.app_obs {
-            ao.set_level(0.0);
+        match sess {
+            #[cfg(target_os = "windows")]
+            ActiveWinSession::Live(live) => live.pause(),
+            #[cfg(not(target_os = "windows"))]
+            ActiveWinSession::Fallback {
+                paused,
+                mic_obs,
+                app_obs,
+                ..
+            } => {
+                paused.store(true, Ordering::Release);
+                mic_obs.set_level(0.0);
+                if let Some(ref ao) = app_obs {
+                    ao.set_level(0.0);
+                }
+            }
         }
         Ok(())
     }
@@ -217,7 +267,14 @@ impl AudioCaptureSource for WindowsWasapiCaptureSource {
         let sess = guard
             .get(session_id)
             .ok_or_else(|| VhError::NotFound(format!("WASAPI session '{session_id}' not found")))?;
-        sess.paused.store(false, Ordering::Release);
+        match sess {
+            #[cfg(target_os = "windows")]
+            ActiveWinSession::Live(live) => live.resume(),
+            #[cfg(not(target_os = "windows"))]
+            ActiveWinSession::Fallback { paused, .. } => {
+                paused.store(false, Ordering::Release);
+            }
+        }
         Ok(())
     }
 
@@ -230,17 +287,24 @@ impl AudioCaptureSource for WindowsWasapiCaptureSource {
             .ok_or_else(|| {
                 VhError::NotFound(format!("WASAPI session '{session_id}' not found"))
             })?;
-        Ok(CaptureSessionArtifacts {
-            session_id: session_id.to_string(),
-            app_track_path: if sess.channels == 2 {
-                Some(sess.out_path.clone())
-            } else {
-                None
-            },
-            primary_media_path: sess.out_path,
-            duration_ms: 20,
-            waveform_peaks_20hz: vec![0],
-        })
+        match sess {
+            #[cfg(target_os = "windows")]
+            ActiveWinSession::Live(live) => live.stop(session_id),
+            #[cfg(not(target_os = "windows"))]
+            ActiveWinSession::Fallback {
+                out_path, channels, ..
+            } => Ok(CaptureSessionArtifacts {
+                session_id: session_id.to_string(),
+                app_track_path: if channels == 2 {
+                    Some(out_path.clone())
+                } else {
+                    None
+                },
+                primary_media_path: out_path,
+                duration_ms: 20,
+                waveform_peaks_20hz: vec![0],
+            }),
+        }
     }
 
     fn read_live_levels(&self, session_id: &str) -> (f32, f32) {
@@ -250,12 +314,24 @@ impl AudioCaptureSource for WindowsWasapiCaptureSource {
         let Some(sess) = guard.get(session_id) else {
             return (0.0, 0.0);
         };
-        if sess.paused.load(Ordering::Acquire) {
-            return (0.0, 0.0);
+        match sess {
+            #[cfg(target_os = "windows")]
+            ActiveWinSession::Live(live) => live.read_levels(),
+            #[cfg(not(target_os = "windows"))]
+            ActiveWinSession::Fallback {
+                paused,
+                mic_obs,
+                app_obs,
+                ..
+            } => {
+                if paused.load(Ordering::Acquire) {
+                    return (0.0, 0.0);
+                }
+                (
+                    mic_obs.latest_level(),
+                    app_obs.as_ref().map(|o| o.latest_level()).unwrap_or(0.0),
+                )
+            }
         }
-        (
-            sess.mic_obs.latest_level(),
-            sess.app_obs.as_ref().map(|o| o.latest_level()).unwrap_or(0.0),
-        )
     }
 }

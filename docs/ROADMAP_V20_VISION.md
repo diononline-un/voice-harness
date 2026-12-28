@@ -1,7 +1,19 @@
 # Voice Harness v2.0 — Cross-Platform, Virtual Audio Routing & Multi-Device Vision
 
-**Baseline:** `v1.9.0` (Linux/Wayland daily-driver milestone) · **Target:** `v2.0.0`  
-**Owner:** Dion · **Status:** Engineering Blueprint & Cloud/Local Session Handoff  
+**Baseline:** `v1.9.0` (Linux/Wayland daily-driver milestone) · **Target:** `v2.0.0–v2.0.1`  
+**Owner:** Dion · **Status:** Shipped (`v2.0.0` core + `v2.0.1` native macOS/Windows backends, CI matrix fix & Sync CRDT parity); physical macOS/Windows desktop QA ongoing  
+
+### Shipped Status (`v2.0.0–v2.0.1`)
+
+| Pillar | Status | Notes |
+|---|---|---|
+| **Pillar 1.1 — Cross-Platform Audio** | Shipped (code + CI) | PipeWire (Linux), `cpal 0.18` CoreAudio Process Tap (macOS 14.2+), `cpal 0.18` WASAPI Loopback (Windows 10/11); physical Mac/Win hardware audio QA pending |
+| **Pillar 1.2 — Desktop Shell & Keyrings** | Shipped (code + CI) | Tray, Autostart, Unix socket / `SIGUSR2` / Win Named Pipe IPC, `libsecret-1` / Keychain (`security -i`) / Win CredMgr, `dlopen` / `LoadLibraryW` FFI + `.zip` unpack |
+| **Pillar 1.3 — Multi-OS Release Matrix** | Shipped (`v2.0.1`) | `ubuntu-24.04`, `macos-15`, `windows-latest`, `icon.ico` + `icon.icns`, unified `latest.json` |
+| **Pillar 1.4 — Encrypted Folder CRDT Sync** | Shipped (`v2.0.0–v2.0.1`) | Argon2id + XChaCha20-Poly1305, HLC, LWW, OR-Set add/remove, tombstones, `harness_vocab`, `harness_skills`, `Local-Only` private notes default, opt-in `.opus` blobs |
+| **Pillar 2 — Virtual `Voice Harness Output`** | Shipped (Linux) | Opt-in PipeWire `Audio/Sink` (`priority.session=100`, `<10 ms` passthrough, auto-failover, `>40 dB` isolation) |
+| **60m & 500-Capture Stress Harness** | Verified (`allPassed: true`) | `4422.7×` VAD/diarization, `0` leaks across 13 surfaces, `searchWorkspace p95 = 6.84 ms`, MCP `p95 = 9.11–9.46 ms` |
+
 **Non-Negotiables (Anti-Bloat & Privacy):**
 1. **Local-First & Zero Cloud Lock-In:** Every core workflow (capture, ASR, diarization, Hybrid Notes, Hub, Skills, MCP, Sync) works without a mandatory SaaS account.
 2. **Hard Privacy Firewall:** `capture_private_notes` stays strictly excluded from LLM synthesis, Client Recaps, Rolling Briefs, Skills mining, MCP responses, and default multi-device sync unless explicitly opted in.
@@ -35,18 +47,18 @@ Voice Harness already isolates OS-specific audio capture behind `crates/vh-core/
 | Subsystem | Linux (Shipped) | macOS (v2.0) | Windows (v2.0) |
 |---|---|---|---|
 | **System Tray (3-state)** | `libayatana-appindicator3` (StatusNotifierItem) + `Show` / `Toggle Dictate` / `Quit` | `NSStatusItem` monochrome template icon + optional `ActivationPolicy::Accessory` when hidden | `Shell_NotifyIcon` (`tray-icon`) + Close-to-Tray minimize |
-| **Control IPC (`<1 ms`)** | `0600` Unix socket `$XDG_RUNTIME_DIR/voice-harness.ctl.sock` + `SIGUSR2` | `0600` Unix socket `$TMPDIR/voice-harness.ctl.sock` + AppleScript/CLI `--toggle-dictate` | Named Pipe `\\.\pipe\voice-harness-<sid>-ctl` (same wire commands: `toggle_dictate`, `toggle_recording`, `cancel`, `show`) |
+| **Control IPC (`<1 ms`)** | `0600` Unix socket `$XDG_RUNTIME_DIR/voice-harness.ctl.sock` + `SIGUSR2` | `0600` Unix socket `$TMPDIR/voice-harness.ctl.sock` + AppleScript/CLI `--toggle-dictate` | Named Pipe `\\.\pipe\voice-harness-ctl` (same wire commands: `toggle_dictate`, `toggle_recording`, `cancel`, `show`) |
 | **Login Autostart** | `~/.config/autostart/voice-harness.desktop` (`--start-hidden`) | `SMAppService` (macOS 13+) or `~/Library/LaunchAgents/io.diononline.voice-harness.plist` | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (per-user, no UAC) |
 | **Global Dictation Trigger** | Compositor keybinds (`Hyprland`/`niri`/`Sway` → `--toggle-dictate`) | Global hotkey (`RegisterEventHotKey` / `CGEventTap` with Accessibility prompt) feeding existing `DictationCoordinator` | `RegisterHotKey` (`Win32`) feeding existing `DictationCoordinator` |
 | **Clipboard-Preserve Paste** | `wl-copy` (`Stdio::null()`) → `wtype` / `dotool` / `ydotool` → `ClipboardOnly` | `NSPasteboard` save/restore → `CGEvent` synthetic `Cmd+V` (Unicode-safe for DE+EN `äöüß`) | Win32 Clipboard save/restore → `SendInput` synthetic `Ctrl+V` (UTF-16 safe) |
-| **OS Keyring (BYOK & Sync Keys)** | `libsecret` (D-Bus Secret Service) | macOS Keychain (`security-framework`) | Windows Credential Manager (`CredWriteW` / `CredReadW`) |
+| **OS Keyring (BYOK & Sync Keys)** | `libsecret` (D-Bus Secret Service) | macOS Keychain (`security -i`) | Windows Credential Manager (`CredWriteW` / `CredReadW`) |
 
 ### 1.3 Multi-OS GitHub Actions Release Matrix
 
 Extend `.github/workflows/release.yml` into a 3-platform matrix triggered on `v*` tags:
 
 1. **`publish-linux` (`ubuntu-24.04`):** Builds `.AppImage`, `.deb`, `.rpm` + signs updater payload.
-2. **`publish-macos` (`macos-14`):** Builds `aarch64-apple-darwin` (plus optional `universal-apple-darwin`) `.dmg` and `.app.tar.gz` updater archive; supports Apple Developer ID signing + `xcrun notarytool` notarization via repo secrets (`APPLE_CERTIFICATE`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`).
+2. **`publish-macos` (`macos-15`):** Builds `aarch64-apple-darwin` (plus optional `universal-apple-darwin`) `.dmg` and `.app.tar.gz` updater archive; supports Apple Developer ID signing + `xcrun notarytool` notarization via repo secrets (`APPLE_CERTIFICATE`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`).
 3. **`publish-windows` (`windows-latest`):** Builds `x86_64-pc-windows-msvc` `.msi` (WiX) and `-setup.exe` (NSIS) + updater bundle; optional Authenticode signing.
 4. **`publish-manifest` (final aggregation job):** Merges per-OS signatures and download URLs into one unified `latest.json` (`linux-x86_64`, `darwin-aarch64`, `darwin-x86_64`, `windows-x86_64`) and updates `crates/vh-core/src/updater.rs` with per-OS install channel detection and relaunch logic.
 

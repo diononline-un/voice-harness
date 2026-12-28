@@ -276,3 +276,158 @@ fn opt_in_encrypted_audio_blob_upload_and_fetch_roundtrip() {
     assert_eq!(fetched.bytes_restored, fake_opus.len() as u64);
     assert_eq!(std::fs::read(&fetched.restored_media_path).expect("restored"), fake_opus);
 }
+
+#[test]
+fn sync_vocab_skills_orset_remove_and_tombstones_converge_without_echo() {
+    use vh_core::memory::{HarnessVocabStatus, UpsertHarnessVocabInput};
+    use vh_core::skills::{SkillKind, UpsertHarnessSkillInput};
+
+    let tmp = TempDir::new().expect("tmp");
+    let sync_dir = tmp.path().join("parity-sync");
+    let (node_a, ws_a) = make_node(&tmp, "par_a");
+    let (node_b, ws_b) = make_node(&tmp, "par_b");
+    let now = Utc::now();
+
+    let cap = node_a
+        .create_capture(
+            NewCaptureInput {
+                workspace_id: ws_a.clone(),
+                title: "CRDT Parity Call".into(),
+                capture_kind: CaptureKind::CaptureMeeting,
+                area: Some(Area::Meetings),
+                sub_area: None,
+                folder: None,
+                pinned: false,
+                media_type: MediaType::Audio,
+                media_storage_kind: MediaStorageKind::Removed,
+                media_path: None,
+                source_label: "PipeWire".into(),
+                asr_model: "parakeet-ultra".into(),
+                duration_ms: 30_000,
+                waveform_peaks_20hz: vec![8; 10],
+                tags: vec!["keep-tag".into(), "drop-tag".into()],
+                speakers: vec![],
+                blocks: vec![],
+                suggested_destination: None,
+                recorded_at: Some(now.to_rfc3339()),
+            },
+            now,
+        )
+        .expect("cap");
+
+    let vocab = node_a
+        .upsert_harness_vocab(
+            UpsertHarnessVocabInput {
+                id: None,
+                workspace_id: ws_a.clone(),
+                wrong_variant: "voice harnis".into(),
+                canonical_term: "Voice Harness".into(),
+                status: Some(HarnessVocabStatus::Active),
+            },
+            now,
+        )
+        .expect("vocab");
+    let skill = node_a
+        .upsert_harness_skill(
+            UpsertHarnessSkillInput {
+                id: None,
+                workspace_id: ws_a.clone(),
+                name: "Parity Recap Playbook".into(),
+                description: "Concise DE/EN recap rules".into(),
+                skill_kind: SkillKind::PolishPlaybook,
+                status: None,
+                pinned: Some(true),
+                project_id: None,
+                area_filter: Some("Meetings".into()),
+                trigger_keywords: vec!["parity".into()],
+                trigger_people: vec![],
+                trigger_title_globs: vec![],
+                glossary_rules: vec![],
+                polish_instructions: "Summarize decisions first.".into(),
+                summary_template_md: String::new(),
+                recap_template: None,
+                preferred_profile_id: None,
+            },
+            now,
+        )
+        .expect("skill");
+
+    node_a
+        .configure_sync(ConfigureSyncInput {
+            workspace_id: ws_a.clone(),
+            enabled: true,
+            sync_folder: sync_dir.to_string_lossy().to_string(),
+            passphrase: Some("crdt-parity-pass!".into()),
+            include_private_notes: Some(false),
+            audio_blob_policy: Some(SyncAudioBlobPolicy::TextAndContextOnly),
+            auto_watch: Some(false),
+        })
+        .expect("cfg a");
+    node_b
+        .configure_sync(ConfigureSyncInput {
+            workspace_id: ws_b.clone(),
+            enabled: true,
+            sync_folder: sync_dir.to_string_lossy().to_string(),
+            passphrase: Some("crdt-parity-pass!".into()),
+            include_private_notes: Some(false),
+            audio_blob_policy: Some(SyncAudioBlobPolicy::TextAndContextOnly),
+            auto_watch: Some(false),
+        })
+        .expect("cfg b");
+
+    node_a.run_sync_now(&ws_a).expect("push a1");
+    node_b.run_sync_now(&ws_b).expect("pull b1");
+
+    // Verify vocab & skill arrived on Node B
+    let vocabs_b = node_b.list_harness_vocab(&ws_b).expect("vocab b");
+    assert!(vocabs_b
+        .iter()
+        .any(|v| v.id == vocab.id && v.canonical_term == "Voice Harness"));
+    let skills_b = node_b.list_harness_skills(&ws_b, None).expect("skills b");
+    assert!(skills_b
+        .skills
+        .iter()
+        .any(|s| s.id == skill.id && s.name == "Parity Recap Playbook"));
+    let detail_b1 = node_b.get_capture_detail(&cap.id, now).expect("detail b1");
+    assert!(detail_b1.tags.contains(&"keep-tag".to_string()));
+    assert!(detail_b1.tags.contains(&"drop-tag".to_string()));
+
+    // Remove tag and delete vocab + skill on Node A -> OrSetRemove + TombstoneEntity
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    node_a.detach_tag(&cap.id, "drop-tag").expect("detach tag");
+    node_a.delete_harness_vocab(&vocab.id).expect("del vocab");
+    node_a.delete_harness_skill(&skill.id).expect("del skill");
+
+    let rep_a2 = node_a.run_sync_now(&ws_a).expect("push a2");
+    assert!(
+        rep_a2.pushed_ops >= 3,
+        "expected OrSetRemove + 2 TombstoneEntity ops"
+    );
+    let rep_b2 = node_b.run_sync_now(&ws_b).expect("pull b2");
+    assert!(rep_b2.pulled_ops >= 3);
+
+    let detail_b2 = node_b.get_capture_detail(&cap.id, now).expect("detail b2");
+    assert!(detail_b2.tags.contains(&"keep-tag".to_string()));
+    assert!(!detail_b2.tags.contains(&"drop-tag".to_string()));
+    assert!(node_b
+        .list_harness_vocab(&ws_b)
+        .expect("vocab b2")
+        .is_empty());
+    assert!(node_b
+        .list_harness_skills(&ws_b, None)
+        .expect("skills b2")
+        .skills
+        .is_empty());
+
+    // Echo-loop check: subsequent sync on both nodes pushes 0 ops
+    assert_eq!(node_a.run_sync_now(&ws_a).expect("a3").pushed_ops, 0);
+    assert_eq!(node_b.run_sync_now(&ws_b).expect("b3").pushed_ops, 0);
+
+    // Delete entire capture on Node A -> TombstoneEntity propagates cleanly
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    node_a.delete_capture(&cap.id).expect("del cap");
+    node_a.run_sync_now(&ws_a).expect("push a4");
+    node_b.run_sync_now(&ws_b).expect("pull b4");
+    assert!(node_b.get_capture_detail(&cap.id, now).is_err());
+    assert_eq!(node_b.run_sync_now(&ws_b).expect("b5").pushed_ops, 0);
+}

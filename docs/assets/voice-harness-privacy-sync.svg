@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 460" width="1200" height="460" role="img" aria-labelledby="ps2-title ps2-desc">
+  <title id="ps2-title">Voice Harness — Privacy Firewall and Encrypted Folder Sync</title>
+  <desc id="ps2-desc">Architecture showing the isolated capture_private_notes firewall blocking internal remarks from all AI and export surfaces, alongside Argon2id and XChaCha20-Poly1305 CRDT sync over user-owned folders.</desc>
+  <defs>
+    <marker id="pf-arrow-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#38B2AC"/>
+    </marker>
+    <marker id="pf-arrow-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#9BA8BC"/>
+    </marker>
+  </defs>
+
+  <rect width="1200" height="460" rx="18" fill="#0E1117"/>
+  <rect x="1" y="1" width="1198" height="458" rx="17" fill="none" stroke="#2A3241" stroke-width="1"/>
+
+  <text x="48" y="48" fill="#F2F5F9" font-family="Inter, ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="22" font-weight="600">Hard Privacy Firewall &amp; Zero-Cloud Encrypted Sync</text>
+  <text x="48" y="72" fill="#9BA8BC" font-family="Inter, ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="13">Private notes stay isolated in SQLite; multi-device sync encrypts every op log and optional audio blob client-side with XChaCha20-Poly1305.</text>
+
+  <!-- Left panel: Privacy Firewall -->
+  <rect x="48" y="102" width="520" height="320" rx="14" fill="#161B22" stroke="#2A3241"/>
+  <text x="72" y="132" fill="#D97757" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="600" letter-spacing="1.2">1. HARD PRIVACY FIREWALL (0 CANARY LEAKS)</text>
+
+  <g font-family="Inter, ui-sans-serif, system-ui, -apple-system, sans-serif">
+    <rect x="72" y="152" width="184" height="104" rx="10" fill="#2A1D1B" stroke="#D97757" stroke-width="1.4"/>
+    <text x="164" y="182" text-anchor="middle" fill="#F2F5F9" font-size="13" font-weight="600">Private Notes</text>
+    <text x="164" y="202" text-anchor="middle" fill="#D97757" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">capture_private_notes</text>
+    <text x="164" y="226" text-anchor="middle" fill="#9BA8BC" font-size="11">Blurred by default</text>
+    <text x="164" y="242" text-anchor="middle" fill="#9BA8BC" font-size="11">Local-Only sync default</text>
+
+    <!-- Red firewall barrier -->
+    <line x1="286" y1="148" x2="286" y2="394" stroke="#D97757" stroke-width="2.5" stroke-dasharray="7 6"/>
+    <rect x="266" y="256" width="40" height="22" rx="6" fill="#2A1D1B" stroke="#D97757" stroke-width="1.2"/>
+    <text x="286" y="271" text-anchor="middle" fill="#D97757" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5" font-weight="600">DENY</text>
+
+    <!-- Blocked surfaces -->
+    <rect x="316" y="152" width="228" height="32" rx="7" fill="#0E1117" stroke="#2A3241"/>
+    <text x="332" y="172" fill="#F2F5F9" font-size="11.5">LLM Polish Prompts &amp; Auto-Wrap</text>
+
+    <rect x="316" y="192" width="228" height="32" rx="7" fill="#0E1117" stroke="#2A3241"/>
+    <text x="332" y="212" fill="#F2F5F9" font-size="11.5">1-Click Client Recap &amp; Exports</text>
+
+    <rect x="316" y="232" width="228" height="32" rx="7" fill="#0E1117" stroke="#2A3241"/>
+    <text x="332" y="252" fill="#F2F5F9" font-size="11.5">Rolling Briefs &amp; Skill Mining</text>
+
+    <rect x="316" y="272" width="228" height="32" rx="7" fill="#0E1117" stroke="#2A3241"/>
+    <text x="332" y="292" fill="#F2F5F9" font-size="11.5">All 10 Local MCP Server Tools</text>
+
+    <rect x="316" y="312" width="228" height="32" rx="7" fill="#0E1117" stroke="#2A3241"/>
+    <text x="332" y="332" fill="#F2F5F9" font-size="11.5">Default Encrypted Sync Segments</text>
+
+    <rect x="72" y="280" width="184" height="114" rx="10" fill="#0E1117" stroke="#2A3241"/>
+    <text x="164" y="308" text-anchor="middle" fill="#38B2AC" font-size="12.5" font-weight="600">Local PII Pseudonymizer</text>
+    <text x="164" y="332" text-anchor="middle" fill="#9BA8BC" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">[PERSON_1]  [EMAIL_1]</text>
+    <text x="164" y="350" text-anchor="middle" fill="#9BA8BC" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">[IBAN_1]    [PHONE_1]</text>
+    <text x="164" y="374" text-anchor="middle" fill="#9BA8BC" font-size="10.5">Optional external LLM guard</text>
+
+    <rect x="316" y="358" width="228" height="36" rx="7" fill="#132A2A" stroke="#38B2AC" stroke-width="1"/>
+    <text x="430" y="380" text-anchor="middle" fill="#38B2AC" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">Verified: 13/13 Surfaces · 0 Leaks</text>
+  </g>
+
+  <!-- Right panel: Encrypted Multi-Device Sync -->
+  <rect x="598" y="102" width="554" height="320" rx="14" fill="#161B22" stroke="#2A3241"/>
+  <text x="622" y="132" fill="#38B2AC" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="600" letter-spacing="1.2">2. ENCRYPTED MULTI-DEVICE CRDT SYNC</text>
+
+  <g font-family="Inter, ui-sans-serif, system-ui, -apple-system, sans-serif">
+    <!-- Top nodes: 3 OS -->
+    <rect x="622" y="152" width="154" height="60" rx="9" fill="#0E1117" stroke="#2A3241"/>
+    <text x="699" y="177" text-anchor="middle" fill="#F2F5F9" font-size="12.5" font-weight="600">Linux Desktop</text>
+    <text x="699" y="196" text-anchor="middle" fill="#9BA8BC" font-size="10.5">Key in libsecret-1</text>
+
+    <rect x="798" y="152" width="154" height="60" rx="9" fill="#0E1117" stroke="#2A3241"/>
+    <text x="875" y="177" text-anchor="middle" fill="#F2F5F9" font-size="12.5" font-weight="600">macOS Laptop</text>
+    <text x="875" y="196" text-anchor="middle" fill="#9BA8BC" font-size="10.5">Key in Keychain</text>
+
+    <rect x="974" y="152" width="154" height="60" rx="9" fill="#0E1117" stroke="#2A3241"/>
+    <text x="1051" y="177" text-anchor="middle" fill="#F2F5F9" font-size="12.5" font-weight="600">Windows PC</text>
+    <text x="1051" y="196" text-anchor="middle" fill="#9BA8BC" font-size="10.5">Key in CredMgr</text>
+
+    <!-- Arrows down to envelope -->
+    <path d="M 699 212 L 699 238 L 760 250" fill="none" stroke="#38B2AC" stroke-width="1.4" marker-end="url(#pf-arrow-teal)"/>
+    <path d="M 875 212 L 875 244" fill="none" stroke="#38B2AC" stroke-width="1.4" marker-end="url(#pf-arrow-teal)"/>
+    <path d="M 1051 212 L 1051 238 L 990 250" fill="none" stroke="#38B2AC" stroke-width="1.4" marker-end="url(#pf-arrow-teal)"/>
+
+    <!-- Encryption envelope -->
+    <rect x="622" y="252" width="506" height="44" rx="9" fill="#132A2A" stroke="#38B2AC" stroke-width="1.2"/>
+    <text x="875" y="272" text-anchor="middle" fill="#F2F5F9" font-size="12.5" font-weight="600">Argon2id KDF  →  XChaCha20-Poly1305 (24-byte CSPRNG nonce + AAD)</text>
+    <text x="875" y="288" text-anchor="middle" fill="#38B2AC" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">HLC · LWW Registers · OR-Set (add/remove) · Tombstones · Vocab &amp; Skills</text>
+
+    <!-- Shared Folder contents -->
+    <rect x="622" y="312" width="506" height="82" rx="10" fill="#0E1117" stroke="#2A3241"/>
+    <text x="642" y="334" fill="#9BA8BC" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">SYNCTHING / NEXTCLOUD / ICLOUD / ONEDRIVE / NAS</text>
+    <text x="642" y="356" fill="#F2F5F9" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">manifest.json  ·  ops/&lt;dev&gt;/ops-*.jsonl.enc  ·  snapshots/*.enc</text>
+    <text x="642" y="378" fill="#9BA8BC" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">blobs/&lt;sha256&gt;.opus.enc   (opt-in: Text Only [default] | 30d | Full)</text>
+  </g>
+</svg>

@@ -288,6 +288,15 @@ pub fn discover_native_runtime_dir(app_data_root: Option<&Path>) -> Option<PathB
     if let Some(root) = app_data_root {
         search_roots.push(root.join("runtime"));
     }
+    if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+        if !local_app.trim().is_empty() {
+            search_roots.push(
+                PathBuf::from(local_app.trim())
+                    .join("voice-harness")
+                    .join("runtime"),
+            );
+        }
+    }
     if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
         if !xdg.trim().is_empty() {
             search_roots.push(PathBuf::from(xdg.trim()).join("voice-harness").join("runtime"));
@@ -295,6 +304,13 @@ pub fn discover_native_runtime_dir(app_data_root: Option<&Path>) -> Option<PathB
     }
     if let Ok(home) = std::env::var("HOME") {
         if !home.trim().is_empty() {
+            search_roots.push(
+                PathBuf::from(home.trim())
+                    .join("Library")
+                    .join("Application Support")
+                    .join("voice-harness")
+                    .join("runtime"),
+            );
             search_roots.push(
                 PathBuf::from(home.trim())
                     .join(".local")
@@ -312,13 +328,13 @@ pub fn discover_native_runtime_dir(app_data_root: Option<&Path>) -> Option<PathB
     }
 
     for root in search_roots {
-        if root.join("libtranscribe.so").is_file() {
+        if root.join(lib_name).is_file() {
             return Some(root);
         }
         if let Ok(entries) = std::fs::read_dir(&root) {
             for entry in entries.flatten() {
                 let candidate = entry.path();
-                if candidate.is_dir() && candidate.join("libtranscribe.so").is_file() {
+                if candidate.is_dir() && candidate.join(lib_name).is_file() {
                     return Some(candidate);
                 }
             }
@@ -353,7 +369,7 @@ pub fn get_native_runtime_status(app_data_root: Option<&Path>) -> NativeRuntimeS
     }
 }
 
-/// Downloads and unpacks the official `transcribe.cpp` native CPU+Vulkan runtime into
+/// Downloads and unpacks the official `transcribe.cpp` native runtime into
 /// `<app_data_root>/runtime/` if not already installed.
 pub async fn ensure_native_runtime_installed(app_data_root: &Path) -> VhResult<NativeRuntimeStatus> {
     if discover_native_runtime_dir(Some(app_data_root)).is_some() {
@@ -362,8 +378,14 @@ pub async fn ensure_native_runtime_installed(app_data_root: &Path) -> VhResult<N
 
     let runtime_root = app_data_root.join("runtime");
     tokio::fs::create_dir_all(&runtime_root).await?;
-    let archive_path = runtime_root.join("transcribe-native.tar.gz");
     let url = runtime_download_url_for_host();
+    let is_zip = url.to_ascii_lowercase().ends_with(".zip");
+    let archive_path = runtime_root.join(if is_zip {
+        "transcribe-native.zip"
+    } else {
+        "transcribe-native.tar.gz"
+    });
+    let lib_name = native_runtime_library_filename();
 
     let client = build_loopback_aware_http_client(url)?;
     let resp = client
@@ -383,14 +405,30 @@ pub async fn ensure_native_runtime_installed(app_data_root: &Path) -> VhResult<N
         .map_err(|e| VhError::Provider(format!("Failed reading runtime archive bytes: {e}")))?;
     tokio::fs::write(&archive_path, &bytes).await?;
 
-    let status = tokio::process::Command::new("tar")
-        .arg("-xzf")
-        .arg(&archive_path)
-        .arg("-C")
-        .arg(&runtime_root)
-        .status()
-        .await
-        .map_err(|e| VhError::Provider(format!("Failed invoking tar to unpack runtime: {e}")))?;
+    let status = if is_zip {
+        let zip_esc = archive_path.to_string_lossy().replace('\'', "''");
+        let dst_esc = runtime_root.to_string_lossy().replace('\'', "''");
+        tokio::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                &format!("Expand-Archive -LiteralPath '{zip_esc}' -DestinationPath '{dst_esc}' -Force"),
+            ])
+            .status()
+            .await
+            .map_err(|e| {
+                VhError::Provider(format!("Failed invoking PowerShell Expand-Archive: {e}"))
+            })?
+    } else {
+        tokio::process::Command::new("tar")
+            .arg("-xzf")
+            .arg(&archive_path)
+            .arg("-C")
+            .arg(&runtime_root)
+            .status()
+            .await
+            .map_err(|e| VhError::Provider(format!("Failed invoking tar to unpack runtime: {e}")))?
+    };
     let _ = tokio::fs::remove_file(&archive_path).await;
     if !status.success() {
         return Err(VhError::Provider(format!(
@@ -400,9 +438,9 @@ pub async fn ensure_native_runtime_installed(app_data_root: &Path) -> VhResult<N
 
     let st = get_native_runtime_status(Some(app_data_root));
     if !st.installed {
-        return Err(VhError::Provider(
-            "Runtime archive extracted, but libtranscribe.so was not found".into(),
-        ));
+        return Err(VhError::Provider(format!(
+            "Runtime archive extracted, but {lib_name} was not found"
+        )));
     }
     Ok(st)
 }
@@ -413,7 +451,8 @@ unsafe fn load_sym<T: Copy>(handle: *mut c_void, name: &str) -> VhResult<T> {
     let ptr = libc::dlsym(handle, cname.as_ptr());
     if ptr.is_null() {
         return Err(VhError::Provider(format!(
-            "Missing symbol '{name}' in libtranscribe.so"
+            "Missing symbol '{name}' in {}",
+            native_runtime_library_filename()
         )));
     }
     Ok(std::mem::transmute_copy::<*mut c_void, T>(&ptr))
@@ -431,9 +470,27 @@ unsafe fn load_opt_sym<T: Copy>(handle: *mut c_void, name: &str) -> Option<T> {
 }
 
 #[cfg(windows)]
-extern "system" {
-    fn LoadLibraryW(lp_lib_file_name: *const u16) -> *mut c_void;
-    fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const c_char) -> *mut c_void;
+unsafe fn load_sym<T: Copy>(handle: *mut c_void, name: &str) -> VhResult<T> {
+    use windows_sys::Win32::System::LibraryLoader::GetProcAddress;
+    let cname = CString::new(name).map_err(|_| VhError::Validation("Interior NUL symbol".into()))?;
+    let proc = GetProcAddress(handle, cname.as_ptr().cast::<u8>());
+    let Some(func) = proc else {
+        return Err(VhError::Provider(format!(
+            "Missing symbol '{name}' in {}",
+            native_runtime_library_filename()
+        )));
+    };
+    let ptr: *mut c_void = func as *const () as *mut c_void;
+    Ok(std::mem::transmute_copy::<*mut c_void, T>(&ptr))
+}
+
+#[cfg(windows)]
+unsafe fn load_opt_sym<T: Copy>(handle: *mut c_void, name: &str) -> Option<T> {
+    use windows_sys::Win32::System::LibraryLoader::GetProcAddress;
+    let cname = CString::new(name).ok()?;
+    let func = GetProcAddress(handle, cname.as_ptr().cast::<u8>())?;
+    let ptr: *mut c_void = func as *const () as *mut c_void;
+    Some(std::mem::transmute_copy::<*mut c_void, T>(&ptr))
 }
 
 #[cfg(unix)]
@@ -464,56 +521,7 @@ fn ensure_lib_loaded<'a>(
                     so_path.display()
                 )));
             }
-
-            let fn_version: FnVersion = load_sym(handle, "transcribe_version")?;
-            let fn_init_backends: FnInitBackends = load_sym(handle, "transcribe_init_backends")?;
-            let status_string: FnStatusString = load_sym(handle, "transcribe_status_string")?;
-            let rc = fn_init_backends(c_dir.as_ptr());
-            if rc != TRANSCRIBE_OK {
-                let s = CStr::from_ptr(status_string(rc))
-                    .to_string_lossy()
-                    .into_owned();
-                return Err(VhError::Provider(format!(
-                    "transcribe_init_backends failed ({rc}): {s}"
-                )));
-            }
-
-            let ver_ptr = fn_version();
-            let version = if ver_ptr.is_null() {
-                TRANSCRIBE_RUNTIME_VERSION.to_string()
-            } else {
-                CStr::from_ptr(ver_ptr).to_string_lossy().into_owned()
-            };
-
-            LoadedLib {
-                _handle: handle,
-                runtime_dir: runtime_dir.to_path_buf(),
-                version,
-                status_string,
-                model_load_params_init: load_sym(handle, "transcribe_model_load_params_init")?,
-                run_params_init: load_sym(handle, "transcribe_run_params_init")?,
-                segment_init: load_sym(handle, "transcribe_segment_init")?,
-                word_init: load_sym(handle, "transcribe_word_init")?,
-                speaker_segment_init: load_sym(handle, "transcribe_speaker_segment_init")?,
-                open: load_sym(handle, "transcribe_open")?,
-                session_free: load_sym(handle, "transcribe_session_free")?,
-                get_model: load_sym(handle, "transcribe_get_model")?,
-                model_backend: load_sym(handle, "transcribe_model_backend")?,
-                run: load_sym(handle, "transcribe_run")?,
-                full_text: load_sym(handle, "transcribe_full_text")?,
-                detected_language: load_sym(handle, "transcribe_detected_language")?,
-                n_segments: load_sym(handle, "transcribe_n_segments")?,
-                n_words: load_sym(handle, "transcribe_n_words")?,
-                get_segment: load_sym(handle, "transcribe_get_segment")?,
-                get_word: load_sym(handle, "transcribe_get_word")?,
-                model_load_file: load_sym(handle, "transcribe_model_load_file")?,
-                model_free: load_sym(handle, "transcribe_model_free")?,
-                diarize_session_init: load_opt_sym(handle, "transcribe_diarize_session_init"),
-                diarize_session_free: load_opt_sym(handle, "transcribe_diarize_session_free"),
-                diarize_run: load_opt_sym(handle, "transcribe_diarize_run"),
-                diarize_n_segments: load_opt_sym(handle, "transcribe_diarize_n_segments"),
-                diarize_get_segment: load_opt_sym(handle, "transcribe_diarize_get_segment"),
-            }
+            init_loaded_lib(handle, runtime_dir, &c_dir)?
         };
         state.lib = Some(lib);
     }
@@ -521,13 +529,104 @@ fn ensure_lib_loaded<'a>(
     Ok(state.lib.as_ref().unwrap())
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn ensure_lib_loaded<'a>(
+    state: &'a mut NativeEngineState,
+    runtime_dir: &Path,
+) -> VhResult<&'a LoadedLib> {
+    use windows_sys::Win32::System::LibraryLoader::{LoadLibraryW, SetDllDirectoryW};
+    if state.lib.is_none() {
+        let lib_name = native_runtime_library_filename();
+        let dll_path = runtime_dir.join(lib_name);
+        let mut dir_w: Vec<u16> = runtime_dir.to_string_lossy().encode_utf16().collect();
+        dir_w.push(0);
+        let mut dll_w: Vec<u16> = dll_path.to_string_lossy().encode_utf16().collect();
+        dll_w.push(0);
+        let c_dir = CString::new(runtime_dir.to_string_lossy().as_bytes())
+            .map_err(|_| VhError::Validation("Invalid runtime directory path".into()))?;
+
+        // SAFETY: Register `runtime_dir` so sibling `ggml*.dll` dependencies resolve cleanly, then load `transcribe.dll`.
+        let lib = unsafe {
+            let _ = SetDllDirectoryW(dir_w.as_ptr());
+            let handle = LoadLibraryW(dll_w.as_ptr());
+            if handle.is_null() {
+                return Err(VhError::Provider(format!(
+                    "Failed to LoadLibraryW {}",
+                    dll_path.display()
+                )));
+            }
+            init_loaded_lib(handle, runtime_dir, &c_dir)?
+        };
+        state.lib = Some(lib);
+    }
+    let _ = &state.lib.as_ref().unwrap().runtime_dir;
+    Ok(state.lib.as_ref().unwrap())
+}
+
+#[cfg(any(unix, windows))]
+unsafe fn init_loaded_lib(
+    handle: *mut c_void,
+    runtime_dir: &Path,
+    c_dir: &CString,
+) -> VhResult<LoadedLib> {
+    let fn_version: FnVersion = load_sym(handle, "transcribe_version")?;
+    let fn_init_backends: FnInitBackends = load_sym(handle, "transcribe_init_backends")?;
+    let status_string: FnStatusString = load_sym(handle, "transcribe_status_string")?;
+    let rc = fn_init_backends(c_dir.as_ptr());
+    if rc != TRANSCRIBE_OK {
+        let s = CStr::from_ptr(status_string(rc))
+            .to_string_lossy()
+            .into_owned();
+        return Err(VhError::Provider(format!(
+            "transcribe_init_backends failed ({rc}): {s}"
+        )));
+    }
+
+    let ver_ptr = fn_version();
+    let version = if ver_ptr.is_null() {
+        TRANSCRIBE_RUNTIME_VERSION.to_string()
+    } else {
+        CStr::from_ptr(ver_ptr).to_string_lossy().into_owned()
+    };
+
+    Ok(LoadedLib {
+        _handle: handle,
+        runtime_dir: runtime_dir.to_path_buf(),
+        version,
+        status_string,
+        model_load_params_init: load_sym(handle, "transcribe_model_load_params_init")?,
+        run_params_init: load_sym(handle, "transcribe_run_params_init")?,
+        segment_init: load_sym(handle, "transcribe_segment_init")?,
+        word_init: load_sym(handle, "transcribe_word_init")?,
+        speaker_segment_init: load_sym(handle, "transcribe_speaker_segment_init")?,
+        open: load_sym(handle, "transcribe_open")?,
+        session_free: load_sym(handle, "transcribe_session_free")?,
+        get_model: load_sym(handle, "transcribe_get_model")?,
+        model_backend: load_sym(handle, "transcribe_model_backend")?,
+        run: load_sym(handle, "transcribe_run")?,
+        full_text: load_sym(handle, "transcribe_full_text")?,
+        detected_language: load_sym(handle, "transcribe_detected_language")?,
+        n_segments: load_sym(handle, "transcribe_n_segments")?,
+        n_words: load_sym(handle, "transcribe_n_words")?,
+        get_segment: load_sym(handle, "transcribe_get_segment")?,
+        get_word: load_sym(handle, "transcribe_get_word")?,
+        model_load_file: load_sym(handle, "transcribe_model_load_file")?,
+        model_free: load_sym(handle, "transcribe_model_free")?,
+        diarize_session_init: load_opt_sym(handle, "transcribe_diarize_session_init"),
+        diarize_session_free: load_opt_sym(handle, "transcribe_diarize_session_free"),
+        diarize_run: load_opt_sym(handle, "transcribe_diarize_run"),
+        diarize_n_segments: load_opt_sym(handle, "transcribe_diarize_n_segments"),
+        diarize_get_segment: load_opt_sym(handle, "transcribe_diarize_get_segment"),
+    })
+}
+
+#[cfg(not(any(unix, windows)))]
 fn ensure_lib_loaded<'a>(
     _state: &'a mut NativeEngineState,
     _runtime_dir: &Path,
 ) -> VhResult<&'a LoadedLib> {
     Err(VhError::Provider(
-        "Native libtranscribe FFI is currently implemented for Unix/Linux".into(),
+        "Native libtranscribe FFI is not implemented on this OS".into(),
     ))
 }
 

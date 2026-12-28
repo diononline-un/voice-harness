@@ -55,6 +55,62 @@ pub const OPUS_PAGE_FLUSH_PACKETS: usize = 10;
 /// 20 Hz (`50 ms`) waveform peak bucket width at 48 kHz (`2,400` frames).
 pub const WAVEFORM_BUCKET_FRAMES_48K: usize = 2_400;
 
+/// Downmixes interleaved multi-channel PCM (`f32`) to mono and resamples deterministically
+/// to [`LIVE_CAPTURE_SAMPLE_RATE_HZ`] (48 kHz) via linear interpolation when `src_rate_hz != 48_000`.
+pub fn downmix_and_resample_to_48k_mono(
+    interleaved: &[f32],
+    channels: usize,
+    src_rate_hz: u32,
+    out: &mut Vec<f32>,
+) {
+    out.clear();
+    if interleaved.is_empty() {
+        return;
+    }
+    let ch = channels.max(1);
+    let in_frames = interleaved.len() / ch;
+    if in_frames == 0 {
+        return;
+    }
+    let inv_ch = 1.0_f32 / (ch as f32);
+    let sample_mono = |frame: usize| -> f32 {
+        let base = frame * ch;
+        let mut sum = 0.0_f32;
+        for c in 0..ch {
+            let s = interleaved[base + c];
+            if s.is_finite() {
+                sum += s;
+            }
+        }
+        (sum * inv_ch).clamp(-1.0, 1.0)
+    };
+
+    if src_rate_hz == 0 || src_rate_hz == LIVE_CAPTURE_SAMPLE_RATE_HZ {
+        out.reserve(in_frames);
+        for frame in 0..in_frames {
+            out.push(sample_mono(frame));
+        }
+        return;
+    }
+
+    let step = (src_rate_hz as f64) / (LIVE_CAPTURE_SAMPLE_RATE_HZ as f64);
+    let out_frames = (((in_frames as f64) * (LIVE_CAPTURE_SAMPLE_RATE_HZ as f64))
+        / (src_rate_hz as f64))
+        .round()
+        .max(1.0) as usize;
+    out.reserve(out_frames);
+    let max_idx = in_frames - 1;
+    for i in 0..out_frames {
+        let pos = (i as f64) * step;
+        let idx0 = (pos.floor() as usize).min(max_idx);
+        let idx1 = (idx0 + 1).min(max_idx);
+        let frac = (pos - (idx0 as f64)).clamp(0.0, 1.0) as f32;
+        let s0 = sample_mono(idx0);
+        let s1 = sample_mono(idx1);
+        out.push(s0 + (s1 - s0) * frac);
+    }
+}
+
 // ============================================================================
 // 1. Lock-Free SPSC Audio Ring Buffer (Safe for PipeWire RT `process()` threads)
 // ============================================================================
@@ -2407,5 +2463,24 @@ mod prefs_tests {
             !expected_temp.exists(),
             "Temporary live session file must be deleted on stop_recording_session error"
         );
+    }
+
+    #[test]
+    fn downmix_and_resample_to_48k_mono_handles_stereo_nan_and_44k1() {
+        let mut out = Vec::new();
+        // 48 kHz stereo passthrough + NaN sanitization
+        let stereo_48k = vec![0.5, -0.5, 0.8, 0.4, f32::NAN, 0.6];
+        downmix_and_resample_to_48k_mono(&stereo_48k, 2, 48_000, &mut out);
+        assert_eq!(out.len(), 3);
+        assert!((out[0] - 0.0).abs() < 1e-6);
+        assert!((out[1] - 0.6).abs() < 1e-6);
+        assert!((out[2] - 0.3).abs() < 1e-6);
+
+        // 44.1 kHz mono (441 frames = 10 ms) -> 48 kHz (480 frames = 10 ms)
+        let mono_44k1: Vec<f32> = (0..441).map(|i| (i as f32) / 440.0).collect();
+        downmix_and_resample_to_48k_mono(&mono_44k1, 1, 44_100, &mut out);
+        assert_eq!(out.len(), 480);
+        assert!((out[0] - 0.0).abs() < 1e-5);
+        assert!((out[479] - 1.0).abs() < 1e-2);
     }
 }

@@ -61,3 +61,26 @@ _Avoid_: System prompt, chat memory, dictionary
 **Memory Card**:
 A flashcard review item surfaced through the companion indicator when **Harness Memory** detects an uncertain proper noun or recurring phonetic near-miss, letting the user confirm a vocabulary mapping and optionally self-heal matching **Transcripts**.
 _Avoid_: Spellcheck popup, correction modal
+
+## Multi-Device, Routing & Hub
+
+**Virtual Output**:
+An opt-in, low-priority virtual playback device (`Voice Harness Output`) that passes call/browser audio through to real headphones or speakers while exposing a clean Track 1 monitor tap for **Capture-Meeting** recording.
+_Avoid_: Audio hijack driver, system mixer override
+
+**Private Notes**:
+Internal remarks attached to a **Capture** in the isolated `capture_private_notes` table, blurred by default and strictly excluded from LLM **Polish Profiles**, Client Recaps, Rolling Briefs, **Harness Skill** mining, MCP tools, and default **Encrypted Sync**.
+_Avoid_: Secret comment, hidden field
+
+**Commitment**:
+A tracked promise or follow-up (`I owe`, `They owe`, or `Mutual`) linked to a **Capture**, Person, or Project with optional evidence quote, DE+EN deadline parsing, and deferral counter.
+_Avoid_: Generic todo, ticket
+
+**Harness Skill**:
+A reusable, YAML-frontmatter `SKILL.md` playbook mined deterministically from recurring edits, glossary fixes, and recap formats (or authored directly) and matched progressively against new **Captures**.
+_Avoid_: Macro, plugin
+
+**Encrypted Sync**:
+Transport-agnostic, client-side encrypted multi-device synchronization (`Argon2id` + `XChaCha20-Poly1305`) using append-only HLC-ordered CRDT operation logs, `OrSetRemove`, `TombstoneEntity`, and opt-in encrypted `.opus` blobs over user-owned folders.
+_Avoid_: Cloud account sync, raw SQLite copy
+

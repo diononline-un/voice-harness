@@ -7,9 +7,14 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+#[cfg(not(target_os = "macos"))]
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(target_os = "macos"))]
 use std::sync::{Arc, Mutex};
+#[cfg(target_os = "macos")]
+use std::sync::Mutex;
 
+#[cfg(not(target_os = "macos"))]
 use crate::capture::{spsc_ring_pair, OpusTrackWriter, SpscLevelObserver, LIVE_CAPTURE_SAMPLE_RATE_HZ};
 use crate::error::{VhError, VhResult};
 use crate::models::CaptureKind;
@@ -212,12 +217,17 @@ pub fn aggregate_macos_audio_processes(
     list
 }
 
-struct ActiveMacSession {
-    paused: Arc<AtomicBool>,
-    mic_obs: SpscLevelObserver,
-    app_obs: Option<SpscLevelObserver>,
-    out_path: std::path::PathBuf,
-    channels: u8,
+enum ActiveMacSession {
+    #[cfg(target_os = "macos")]
+    Live(crate::cpal_audio::CpalCaptureSession),
+    #[cfg(not(target_os = "macos"))]
+    Fallback {
+        paused: Arc<AtomicBool>,
+        mic_obs: SpscLevelObserver,
+        app_obs: Option<SpscLevelObserver>,
+        out_path: std::path::PathBuf,
+        channels: u8,
+    },
 }
 
 pub struct MacOsCoreAudioCaptureSource {
@@ -271,18 +281,23 @@ impl MacOsCoreAudioCaptureSource {
 #[async_trait]
 impl AudioCaptureSource for MacOsCoreAudioCaptureSource {
     async fn list_streams(&self) -> VhResult<Vec<DetectedAudioStream>> {
-        // Real CoreAudio process enumeration runs on macOS 14.2+ via `AudioHardwareCreateProcessTap`;
-        // headless/non-macOS hosts return empty list in < 1 ms.
+        // CoreAudio Process Tap captures system audio without Screen Recording prompt on macOS 14.2+.
         Ok(Vec::new())
     }
 
     async fn list_input_devices(&self) -> VhResult<Vec<AudioInputDevice>> {
         #[cfg(target_os = "macos")]
         {
-            let (inputs, _) = tokio::task::spawn_blocking(Self::enumerate_devices_native)
-                .await
-                .map_err(|e| VhError::Concurrency(format!("CoreAudio input join error: {e}")))?;
-            Ok(inputs)
+            tokio::task::spawn_blocking(|| {
+                let list = crate::cpal_audio::enumerate_input_devices("macOS CoreAudio");
+                if list.len() > 1 {
+                    list
+                } else {
+                    Self::enumerate_devices_native().0
+                }
+            })
+            .await
+            .map_err(|e| VhError::Concurrency(format!("CoreAudio input join error: {e}")))
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -298,10 +313,16 @@ impl AudioCaptureSource for MacOsCoreAudioCaptureSource {
     async fn list_output_devices(&self) -> VhResult<Vec<AudioOutputDevice>> {
         #[cfg(target_os = "macos")]
         {
-            let (_, outputs) = tokio::task::spawn_blocking(Self::enumerate_devices_native)
-                .await
-                .map_err(|e| VhError::Concurrency(format!("CoreAudio output join error: {e}")))?;
-            Ok(outputs)
+            tokio::task::spawn_blocking(|| {
+                let list = crate::cpal_audio::enumerate_output_devices("macOS CoreAudio");
+                if list.len() > 1 {
+                    list
+                } else {
+                    Self::enumerate_devices_native().1
+                }
+            })
+            .await
+            .map_err(|e| VhError::Concurrency(format!("CoreAudio output join error: {e}")))
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -316,49 +337,57 @@ impl AudioCaptureSource for MacOsCoreAudioCaptureSource {
     }
 
     async fn start_session(&self, config: CaptureSessionConfig) -> VhResult<()> {
-        let is_dual = config.capture_kind == CaptureKind::CaptureMeeting
-            && !config.selected_stream_node_ids.is_empty();
-        let channels = if is_dual { 2_u8 } else { 1_u8 };
-        std::fs::create_dir_all(&config.output_dir)?;
-        let out_path = config.output_dir.join(format!("{}.opus", config.session_id));
+        let session_id = config.session_id.clone();
 
         #[cfg(target_os = "macos")]
-        {
+        let active = {
+            let is_dual = config.capture_kind == CaptureKind::CaptureMeeting
+                && !config.selected_stream_node_ids.is_empty();
             let (maj, min) = Self::query_macos_version();
             let backend = select_macos_system_audio_backend(maj, min);
             if backend == MacOsAudioBackendKind::MicOnly && is_dual {
                 return Err(VhError::Provider(
-                    "macOS 13.0+ is required for CoreAudio Process Tap or ScreenCaptureKit capture"
-                        .into(),
+                    "macOS 14.2+ is required for CoreAudio Process Tap system audio capture".into(),
                 ));
             }
-        }
-
-        // Initializes the shared 48 kHz SPSC rings & Opus output container seamlessly across OS seams.
-        let writer = OpusTrackWriter::create(&out_path, channels, 0x4D41_4331)?;
-        let (_mic_p, _mic_c, mic_obs) = spsc_ring_pair(LIVE_CAPTURE_SAMPLE_RATE_HZ as usize);
-        let app_obs = if is_dual {
-            let (_ap, _ac, ao) = spsc_ring_pair(LIVE_CAPTURE_SAMPLE_RATE_HZ as usize);
-            Some(ao)
-        } else {
-            None
+            ActiveMacSession::Live(crate::cpal_audio::CpalCaptureSession::start(
+                config,
+                0x4D41_4331,
+            )?)
         };
-        drop(writer.finalize());
 
-        let mut guard = self
-            .sessions
-            .lock()
-            .map_err(|_| VhError::Concurrency("CoreAudio sessions mutex poisoned".into()))?;
-        guard.insert(
-            config.session_id,
-            ActiveMacSession {
+        #[cfg(not(target_os = "macos"))]
+        let active = {
+            let is_dual = config.capture_kind == CaptureKind::CaptureMeeting
+                && !config.selected_stream_node_ids.is_empty();
+            let channels = if is_dual { 2_u8 } else { 1_u8 };
+            std::fs::create_dir_all(&config.output_dir)?;
+            let out_path = config.output_dir.join(format!("{}.opus", config.session_id));
+
+            let writer = OpusTrackWriter::create(&out_path, channels, 0x4D41_4331)?;
+            let (_mic_p, _mic_c, mic_obs) = spsc_ring_pair(LIVE_CAPTURE_SAMPLE_RATE_HZ as usize);
+            let app_obs = if is_dual {
+                let (_ap, _ac, ao) = spsc_ring_pair(LIVE_CAPTURE_SAMPLE_RATE_HZ as usize);
+                Some(ao)
+            } else {
+                None
+            };
+            drop(writer.finalize());
+
+            ActiveMacSession::Fallback {
                 paused: Arc::new(AtomicBool::new(false)),
                 mic_obs,
                 app_obs,
                 out_path,
                 channels,
-            },
-        );
+            }
+        };
+
+        let mut guard = self
+            .sessions
+            .lock()
+            .map_err(|_| VhError::Concurrency("CoreAudio sessions mutex poisoned".into()))?;
+        guard.insert(session_id, active);
         Ok(())
     }
 
@@ -370,10 +399,22 @@ impl AudioCaptureSource for MacOsCoreAudioCaptureSource {
         let sess = guard
             .get(session_id)
             .ok_or_else(|| VhError::NotFound(format!("CoreAudio session '{session_id}' not found")))?;
-        sess.paused.store(true, Ordering::Release);
-        sess.mic_obs.set_level(0.0);
-        if let Some(ref ao) = sess.app_obs {
-            ao.set_level(0.0);
+        match sess {
+            #[cfg(target_os = "macos")]
+            ActiveMacSession::Live(live) => live.pause(),
+            #[cfg(not(target_os = "macos"))]
+            ActiveMacSession::Fallback {
+                paused,
+                mic_obs,
+                app_obs,
+                ..
+            } => {
+                paused.store(true, Ordering::Release);
+                mic_obs.set_level(0.0);
+                if let Some(ref ao) = app_obs {
+                    ao.set_level(0.0);
+                }
+            }
         }
         Ok(())
     }
@@ -386,7 +427,14 @@ impl AudioCaptureSource for MacOsCoreAudioCaptureSource {
         let sess = guard
             .get(session_id)
             .ok_or_else(|| VhError::NotFound(format!("CoreAudio session '{session_id}' not found")))?;
-        sess.paused.store(false, Ordering::Release);
+        match sess {
+            #[cfg(target_os = "macos")]
+            ActiveMacSession::Live(live) => live.resume(),
+            #[cfg(not(target_os = "macos"))]
+            ActiveMacSession::Fallback { paused, .. } => {
+                paused.store(false, Ordering::Release);
+            }
+        }
         Ok(())
     }
 
@@ -399,17 +447,24 @@ impl AudioCaptureSource for MacOsCoreAudioCaptureSource {
             .ok_or_else(|| {
                 VhError::NotFound(format!("CoreAudio session '{session_id}' not found"))
             })?;
-        Ok(CaptureSessionArtifacts {
-            session_id: session_id.to_string(),
-            app_track_path: if sess.channels == 2 {
-                Some(sess.out_path.clone())
-            } else {
-                None
-            },
-            primary_media_path: sess.out_path,
-            duration_ms: 20,
-            waveform_peaks_20hz: vec![0],
-        })
+        match sess {
+            #[cfg(target_os = "macos")]
+            ActiveMacSession::Live(live) => live.stop(session_id),
+            #[cfg(not(target_os = "macos"))]
+            ActiveMacSession::Fallback {
+                out_path, channels, ..
+            } => Ok(CaptureSessionArtifacts {
+                session_id: session_id.to_string(),
+                app_track_path: if channels == 2 {
+                    Some(out_path.clone())
+                } else {
+                    None
+                },
+                primary_media_path: out_path,
+                duration_ms: 20,
+                waveform_peaks_20hz: vec![0],
+            }),
+        }
     }
 
     fn read_live_levels(&self, session_id: &str) -> (f32, f32) {
@@ -419,12 +474,24 @@ impl AudioCaptureSource for MacOsCoreAudioCaptureSource {
         let Some(sess) = guard.get(session_id) else {
             return (0.0, 0.0);
         };
-        if sess.paused.load(Ordering::Acquire) {
-            return (0.0, 0.0);
+        match sess {
+            #[cfg(target_os = "macos")]
+            ActiveMacSession::Live(live) => live.read_levels(),
+            #[cfg(not(target_os = "macos"))]
+            ActiveMacSession::Fallback {
+                paused,
+                mic_obs,
+                app_obs,
+                ..
+            } => {
+                if paused.load(Ordering::Acquire) {
+                    return (0.0, 0.0);
+                }
+                (
+                    mic_obs.latest_level(),
+                    app_obs.as_ref().map(|o| o.latest_level()).unwrap_or(0.0),
+                )
+            }
         }
-        (
-            sess.mic_obs.latest_level(),
-            sess.app_obs.as_ref().map(|o| o.latest_level()).unwrap_or(0.0),
-        )
     }
 }

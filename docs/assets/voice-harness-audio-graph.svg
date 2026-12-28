@@ -1,0 +1,113 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 460" width="1200" height="460" role="img" aria-labelledby="ag-title ag-desc">
+  <title id="ag-title">Voice Harness — Cross-Platform Dual-Track Audio Graph</title>
+  <desc id="ag-desc">Bot-free audio routing across Linux PipeWire Virtual Output, macOS CoreAudio Process Tap, and Windows WASAPI Loopback feeding lock-free 48 kHz SPSC rings and Opus encoding.</desc>
+  <defs>
+    <marker id="ag-arrow-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#38B2AC"/>
+    </marker>
+    <marker id="ag-arrow-copper" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#D97757"/>
+    </marker>
+    <marker id="ag-arrow-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#9BA8BC"/>
+    </marker>
+  </defs>
+
+  <rect width="1200" height="460" rx="18" fill="#0E1117"/>
+  <rect x="1" y="1" width="1198" height="458" rx="17" fill="none" stroke="#2A3241" stroke-width="1"/>
+
+  <text x="48" y="48" fill="#F2F5F9" font-family="Inter, ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="22" font-weight="600">Bot-Free Dual-Track Audio Graph (Linux, macOS &amp; Windows)</text>
+  <text x="48" y="72" fill="#9BA8BC" font-family="Inter, ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="13">Separate Microphone (Track 0) and Call/System Audio (Track 1) streams converge into one crash-safe 48 kHz Ogg Opus archive.</text>
+
+  <!-- Call Apps Column -->
+  <text x="48" y="108" fill="#9BA8BC" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="600" letter-spacing="1.2">SOURCES</text>
+
+  <g font-family="Inter, ui-sans-serif, system-ui, -apple-system, sans-serif">
+    <rect x="48" y="126" width="210" height="170" rx="12" fill="#161B22" stroke="#2A3241"/>
+    <text x="68" y="154" fill="#F2F5F9" font-size="13.5" font-weight="600">Call &amp; Browser Apps</text>
+    <text x="68" y="178" fill="#9BA8BC" font-size="12">Google Meet · Teams Web</text>
+    <text x="68" y="198" fill="#9BA8BC" font-size="12">Zoom · Discord · Slack</text>
+    <text x="68" y="218" fill="#9BA8BC" font-size="12">Jitsi · Any desktop player</text>
+    <rect x="68" y="240" width="170" height="36" rx="8" fill="#0E1117" stroke="#2A3241"/>
+    <text x="153" y="262" text-anchor="middle" fill="#38B2AC" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">Zero Bots Joined</text>
+
+    <rect x="48" y="318" width="210" height="96" rx="12" fill="#161B22" stroke="#D97757" stroke-width="1.2"/>
+    <text x="68" y="346" fill="#F2F5F9" font-size="13.5" font-weight="600">Your Microphone</text>
+    <text x="68" y="368" fill="#9BA8BC" font-size="12">USB mic, headset, or array</text>
+    <text x="68" y="394" fill="#D97757" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">TRACK 0 · SELF</text>
+  </g>
+
+  <!-- OS Audio Capture Column -->
+  <text x="308" y="108" fill="#9BA8BC" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="600" letter-spacing="1.2">OS-NATIVE CAPTURE ADAPTERS</text>
+
+  <g font-family="Inter, ui-sans-serif, system-ui, -apple-system, sans-serif">
+    <!-- Linux PipeWire Virtual Sink -->
+    <rect x="308" y="126" width="322" height="106" rx="12" fill="#161B22" stroke="#38B2AC" stroke-width="1.4"/>
+    <text x="328" y="152" fill="#38B2AC" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">LINUX · PIPEWIRE (DEFAULT + OPT-IN SINK)</text>
+    <text x="328" y="174" fill="#F2F5F9" font-size="13.5" font-weight="600">Voice Harness Output (Audio/Sink)</text>
+    <text x="328" y="196" fill="#9BA8BC" font-size="11.5">priority.session=100 · no hijack · auto-failover</text>
+    <text x="328" y="214" fill="#9BA8BC" font-size="11.5">&lt;10 ms passthrough loopback to real headphones</text>
+
+    <!-- macOS CoreAudio -->
+    <rect x="308" y="244" width="322" height="66" rx="12" fill="#161B22" stroke="#2A3241"/>
+    <text x="328" y="268" fill="#38B2AC" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">MACOS 14.2+ · COREAUDIO (CPAL 0.18)</text>
+    <text x="328" y="290" fill="#F2F5F9" font-size="13" font-weight="600">AudioHardwareCreateProcessTap Loopback</text>
+
+    <!-- Windows WASAPI -->
+    <rect x="308" y="322" width="322" height="66" rx="12" fill="#161B22" stroke="#2A3241"/>
+    <text x="328" y="346" fill="#38B2AC" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">WINDOWS 10/11 · WASAPI (CPAL 0.18)</text>
+    <text x="328" y="368" fill="#F2F5F9" font-size="13" font-weight="600">AUDCLNT_STREAMFLAGS_LOOPBACK</text>
+  </g>
+
+  <!-- Headphones output note -->
+  <rect x="308" y="400" width="322" height="34" rx="8" fill="#121820" stroke="#2A3241"/>
+  <text x="469" y="421" text-anchor="middle" fill="#9BA8BC" font-family="Inter, ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="11.5">Headphones / USB DAC receive uninterrupted audio (&lt;10 ms)</text>
+
+  <!-- Arrows Sources -> Adapters -->
+  <path d="M 258 178 L 300 178" fill="none" stroke="#38B2AC" stroke-width="1.6" marker-end="url(#ag-arrow-teal)"/>
+  <path d="M 258 214 C 282 214, 282 276, 300 276" fill="none" stroke="#9BA8BC" stroke-width="1.3" stroke-dasharray="4 4" marker-end="url(#ag-arrow-muted)"/>
+  <path d="M 258 242 C 282 242, 282 355, 300 355" fill="none" stroke="#9BA8BC" stroke-width="1.3" stroke-dasharray="4 4" marker-end="url(#ag-arrow-muted)"/>
+
+  <!-- Shared SPSC Ring & Opus Engine -->
+  <text x="688" y="108" fill="#9BA8BC" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="600" letter-spacing="1.2">SHARED VH-CORE ENGINE</text>
+
+  <g font-family="Inter, ui-sans-serif, system-ui, -apple-system, sans-serif">
+    <rect x="688" y="126" width="218" height="122" rx="12" fill="#161B22" stroke="#2A3241"/>
+    <text x="708" y="152" fill="#F2F5F9" font-size="13.5" font-weight="600">Lock-Free SPSC Rings</text>
+    <text x="708" y="176" fill="#9BA8BC" font-size="11.5">48 kHz mono resampler</text>
+    <text x="708" y="196" fill="#9BA8BC" font-size="11.5">200 ms jitter watermark</text>
+    <rect x="708" y="210" width="178" height="24" rx="6" fill="#0E1117" stroke="#2A3241"/>
+    <text x="797" y="226" text-anchor="middle" fill="#38B2AC" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">TRACK 1 · REMOTE / SYS</text>
+
+    <rect x="688" y="294" width="218" height="120" rx="12" fill="#161B22" stroke="#2A3241"/>
+    <text x="708" y="320" fill="#F2F5F9" font-size="13.5" font-weight="600">Live Meters &amp; Alerts</text>
+    <text x="708" y="344" fill="#9BA8BC" font-size="11.5">Mic | Sys RMS observer</text>
+    <text x="708" y="364" fill="#9BA8BC" font-size="11.5">12 s silence guard</text>
+    <rect x="708" y="378" width="178" height="24" rx="6" fill="#0E1117" stroke="#2A3241"/>
+    <text x="797" y="394" text-anchor="middle" fill="#D97757" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">Pause / Resume · 0 Split</text>
+
+    <!-- Final Artifact -->
+    <rect x="954" y="156" width="198" height="232" rx="14" fill="#161B22" stroke="#38B2AC" stroke-width="1.5"/>
+    <text x="1053" y="186" text-anchor="middle" fill="#38B2AC" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="600">CRASH-SAFE OUTPUT</text>
+    <rect x="974" y="204" width="158" height="44" rx="8" fill="#0E1117" stroke="#2A3241"/>
+    <text x="1053" y="223" text-anchor="middle" fill="#F2F5F9" font-size="12.5" font-weight="600">Dual-Track .opus</text>
+    <text x="1053" y="239" text-anchor="middle" fill="#9BA8BC" font-size="10.5">Flushed every 200 ms</text>
+    <rect x="974" y="260" width="158" height="44" rx="8" fill="#0E1117" stroke="#2A3241"/>
+    <text x="1053" y="279" text-anchor="middle" fill="#F2F5F9" font-size="12.5" font-weight="600">Bleed Gate + VAD</text>
+    <text x="1053" y="295" text-anchor="middle" fill="#9BA8BC" font-size="10.5">&gt;40 dB track isolation</text>
+    <rect x="974" y="316" width="158" height="50" rx="8" fill="#0E1117" stroke="#2A3241"/>
+    <text x="1053" y="337" text-anchor="middle" fill="#F2F5F9" font-size="12.5" font-weight="600">20 Hz Waveform</text>
+    <text x="1053" y="354" text-anchor="middle" fill="#9BA8BC" font-size="10.5">Instant seek &amp; diarization</text>
+  </g>
+
+  <!-- Arrows Adapters -> Rings -->
+  <path d="M 630 178 L 680 178" fill="none" stroke="#38B2AC" stroke-width="1.6" marker-end="url(#ag-arrow-teal)"/>
+  <path d="M 630 277 C 660 277, 658 205, 680 205" fill="none" stroke="#38B2AC" stroke-width="1.3" opacity="0.8" marker-end="url(#ag-arrow-teal)"/>
+  <path d="M 630 355 C 660 355, 656 225, 680 225" fill="none" stroke="#38B2AC" stroke-width="1.3" opacity="0.8" marker-end="url(#ag-arrow-teal)"/>
+  <!-- Mic direct to Rings + Meters -->
+  <path d="M 258 414 C 310 448, 655 448, 680 355" fill="none" stroke="#D97757" stroke-width="1.6" marker-end="url(#ag-arrow-copper)"/>
+  <path d="M 797 294 L 797 256" fill="none" stroke="#D97757" stroke-width="1.3" stroke-dasharray="3 3" marker-end="url(#ag-arrow-copper)"/>
+  <!-- Rings -> Output -->
+  <path d="M 906 188 C 930 188, 926 226, 946 226" fill="none" stroke="#38B2AC" stroke-width="1.6" marker-end="url(#ag-arrow-teal)"/>
+  <path d="M 906 346 C 930 346, 926 300, 946 300" fill="none" stroke="#D97757" stroke-width="1.6" marker-end="url(#ag-arrow-copper)"/>
+</svg>

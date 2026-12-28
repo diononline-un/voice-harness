@@ -318,7 +318,22 @@ pub fn try_forward_cli_command(args: &[String]) -> bool {
         parse_cli_control_command(args)
             .is_some_and(|cmd| forward_command_to_socket(&control_socket_path(), cmd))
     }
-    #[cfg(not(unix))]
+    #[cfg(target_os = "windows")]
+    {
+        use std::io::Write;
+        let Some(cmd) = parse_cli_control_command(args) else {
+            return false;
+        };
+        let Ok(mut pipe) = std::fs::OpenOptions::new()
+            .write(true)
+            .open(windows_control_pipe_name())
+        else {
+            return false;
+        };
+        let payload = format!("{}\n", cmd.wire_command());
+        pipe.write_all(payload.as_bytes()).is_ok() && pipe.flush().is_ok()
+    }
+    #[cfg(not(any(unix, target_os = "windows")))]
     {
         let _ = args;
         false
@@ -373,6 +388,22 @@ fn toggle_or_show_main_window(app: &tauri::AppHandle) {
     }
 }
 
+#[cfg(any(unix, target_os = "windows"))]
+fn dispatch_control_command(app: &tauri::AppHandle, cmd: CliControlCommand) {
+    match cmd {
+        CliControlCommand::ToggleDictate => {
+            let _ = app.emit(GLOBAL_DICTATE_TOGGLE_EVENT, ());
+        }
+        CliControlCommand::ToggleRecording => {
+            let _ = app.emit(GLOBAL_RECORDING_TOGGLE_EVENT, ());
+        }
+        CliControlCommand::Cancel => {
+            let _ = app.emit(GLOBAL_RECORDING_CANCEL_EVENT, ());
+        }
+        CliControlCommand::Show => show_main_window(app),
+    }
+}
+
 pub fn start_control_socket_listener(app: tauri::AppHandle) {
     #[cfg(unix)]
     {
@@ -385,23 +416,74 @@ pub fn start_control_socket_listener(app: tauri::AppHandle) {
             .name("vh-ctl-sock".into())
             .spawn(move || {
                 for stream in listener.incoming().flatten() {
-                    match read_control_command(stream) {
-                        Some(CliControlCommand::ToggleDictate) => {
-                            let _ = app.emit(GLOBAL_DICTATE_TOGGLE_EVENT, ());
-                        }
-                        Some(CliControlCommand::ToggleRecording) => {
-                            let _ = app.emit(GLOBAL_RECORDING_TOGGLE_EVENT, ());
-                        }
-                        Some(CliControlCommand::Cancel) => {
-                            let _ = app.emit(GLOBAL_RECORDING_CANCEL_EVENT, ());
-                        }
-                        Some(CliControlCommand::Show) => show_main_window(&app),
-                        None => {}
+                    if let Some(cmd) = read_control_command(stream) {
+                        dispatch_control_command(&app, cmd);
                     }
                 }
             });
     }
-    #[cfg(not(unix))]
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::Foundation::{
+            CloseHandle, GetLastError, ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE,
+        };
+        use windows_sys::Win32::Storage::FileSystem::{ReadFile, PIPE_ACCESS_INBOUND};
+        use windows_sys::Win32::System::Pipes::{
+            ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
+            PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+        };
+        let mut pipe_name_w: Vec<u16> = windows_control_pipe_name().encode_utf16().collect();
+        pipe_name_w.push(0);
+        let _ = std::thread::Builder::new()
+            .name("vh-ctl-pipe".into())
+            .spawn(move || loop {
+                // SAFETY: Valid NUL-terminated pipe name and synchronous blocking inbound pipe.
+                let handle = unsafe {
+                    CreateNamedPipeW(
+                        pipe_name_w.as_ptr(),
+                        PIPE_ACCESS_INBOUND,
+                        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                        PIPE_UNLIMITED_INSTANCES,
+                        0,
+                        512,
+                        0,
+                        std::ptr::null(),
+                    )
+                };
+                if handle == INVALID_HANDLE_VALUE {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    continue;
+                }
+                let connected = unsafe { ConnectNamedPipe(handle, std::ptr::null_mut()) };
+                let ok = connected != 0 || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED;
+                if ok {
+                    let mut buf = [0u8; 256];
+                    let mut bytes_read: u32 = 0;
+                    let read_ok = unsafe {
+                        ReadFile(
+                            handle,
+                            buf.as_mut_ptr(),
+                            buf.len() as u32,
+                            &mut bytes_read,
+                            std::ptr::null_mut(),
+                        )
+                    };
+                    if read_ok != 0 && bytes_read > 0 {
+                        let line = String::from_utf8_lossy(&buf[..bytes_read as usize]);
+                        if let Some(cmd) = CliControlCommand::parse_wire_command(&line) {
+                            dispatch_control_command(&app, cmd);
+                        }
+                    }
+                    unsafe {
+                        let _ = DisconnectNamedPipe(handle);
+                    }
+                }
+                unsafe {
+                    let _ = CloseHandle(handle);
+                }
+            });
+    }
+    #[cfg(not(any(unix, target_os = "windows")))]
     let _ = app;
 }
 

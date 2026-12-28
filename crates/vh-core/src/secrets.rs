@@ -309,9 +309,37 @@ impl SecretStore for WindowsCredentialStore {
         }
         #[cfg(target_os = "windows")]
         {
-            // Minimal safe target name; CredReadW resolves `voice-harness:<key>`.
-            let _ = key;
-            Ok(None)
+            use windows_sys::Win32::Security::Credentials::{
+                CredFree, CredReadW, CREDENTIALW, CRED_TYPE_GENERIC,
+            };
+            let mut target: Vec<u16> = format!("voice-harness:{key}").encode_utf16().collect();
+            target.push(0);
+            let mut cred_ptr: *mut CREDENTIALW = std::ptr::null_mut();
+            // SAFETY: `target` is NUL-terminated UTF-16; `cred_ptr` is freed via `CredFree` on success.
+            let ok = unsafe { CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut cred_ptr) };
+            if ok == 0 || cred_ptr.is_null() {
+                return Ok(None);
+            }
+            let result = unsafe {
+                let cred = &*cred_ptr;
+                let out = if !cred.CredentialBlob.is_null() && cred.CredentialBlobSize > 0 {
+                    let slice = std::slice::from_raw_parts(
+                        cred.CredentialBlob,
+                        cred.CredentialBlobSize as usize,
+                    );
+                    let text = String::from_utf8_lossy(slice).into_owned();
+                    if text.is_empty() {
+                        None
+                    } else {
+                        Some(text)
+                    }
+                } else {
+                    None
+                };
+                CredFree(cred_ptr.cast());
+                out
+            };
+            Ok(result)
         }
         #[cfg(not(target_os = "windows"))]
         {
@@ -321,15 +349,68 @@ impl SecretStore for WindowsCredentialStore {
     }
 
     fn set_secret(&self, key: &str, value: &str) -> VhResult<()> {
-        let _ = (key, value);
         if !self.is_available() {
             return Err(VhError::Provider("Windows Credential Manager unavailable".into()));
         }
-        Ok(())
+        #[cfg(target_os = "windows")]
+        {
+            use windows_sys::Win32::Security::Credentials::{
+                CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC,
+            };
+            let mut target: Vec<u16> = format!("voice-harness:{key}").encode_utf16().collect();
+            target.push(0);
+            let mut user: Vec<u16> = "voice-harness".encode_utf16().collect();
+            user.push(0);
+            let mut blob = value.as_bytes().to_vec();
+            let blob_len = u32::try_from(blob.len()).map_err(|_| {
+                VhError::Validation("Secret value exceeds Windows Credential Manager size".into())
+            })?;
+            // SAFETY: All pointers remain valid for the duration of the synchronous `CredWriteW` call.
+            let ok = unsafe {
+                let mut cred: CREDENTIALW = std::mem::zeroed();
+                cred.Type = CRED_TYPE_GENERIC;
+                cred.TargetName = target.as_mut_ptr();
+                cred.UserName = user.as_mut_ptr();
+                cred.CredentialBlobSize = blob_len;
+                cred.CredentialBlob = if blob.is_empty() {
+                    std::ptr::null_mut()
+                } else {
+                    blob.as_mut_ptr()
+                };
+                cred.Persist = CRED_PERSIST_LOCAL_MACHINE;
+                CredWriteW(&cred, 0)
+            };
+            if ok == 0 {
+                return Err(VhError::Provider(
+                    "Windows Credential Manager write failed".into(),
+                ));
+            }
+            Ok(())
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = (key, value);
+            Ok(())
+        }
     }
 
     fn delete_secret(&self, key: &str) -> VhResult<()> {
-        let _ = key;
+        if !self.is_available() {
+            return Ok(());
+        }
+        #[cfg(target_os = "windows")]
+        {
+            use windows_sys::Win32::Security::Credentials::{CredDeleteW, CRED_TYPE_GENERIC};
+            let mut target: Vec<u16> = format!("voice-harness:{key}").encode_utf16().collect();
+            target.push(0);
+            unsafe {
+                let _ = CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0);
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = key;
+        }
         Ok(())
     }
 }
@@ -339,6 +420,7 @@ impl SecretStore for WindowsCredentialStore {
 /// `EnvOrMemorySecretStore` in headless environments.
 pub struct SystemSecretStore {
     inner: EnvOrMemorySecretStore,
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     keyring: Arc<LibsecretKeyringStore>,
     deleted_keys: std::sync::RwLock<std::collections::HashSet<String>>,
     allow_provider_env_aliases: bool,
@@ -352,15 +434,17 @@ impl Default for SystemSecretStore {
 
 impl SystemSecretStore {
     pub fn new() -> Self {
-        let keyring = Arc::new(LibsecretKeyringStore::new());
         #[cfg(target_os = "macos")]
         let backing: Arc<dyn SecretStore> = Arc::new(MacOsKeychainStore::new());
         #[cfg(target_os = "windows")]
         let backing: Arc<dyn SecretStore> = Arc::new(WindowsCredentialStore::new());
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let keyring = Arc::new(LibsecretKeyringStore::new());
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         let backing: Arc<dyn SecretStore> = keyring.clone();
         Self {
             inner: EnvOrMemorySecretStore::with_backing_store(backing, true),
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
             keyring,
             deleted_keys: std::sync::RwLock::new(std::collections::HashSet::new()),
             allow_provider_env_aliases: true,
@@ -368,10 +452,10 @@ impl SystemSecretStore {
     }
 
     pub fn headless_isolated() -> Self {
-        let keyring = Arc::new(LibsecretKeyringStore::new());
         Self {
             inner: EnvOrMemorySecretStore::in_memory_only(),
-            keyring,
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+            keyring: Arc::new(LibsecretKeyringStore::new()),
             deleted_keys: std::sync::RwLock::new(std::collections::HashSet::new()),
             allow_provider_env_aliases: false,
         }

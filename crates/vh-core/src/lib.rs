@@ -2,6 +2,8 @@ pub mod calendar;
 pub mod capture;
 pub mod context;
 pub mod coreaudio_macos;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(crate) mod cpal_audio;
 pub mod dictation;
 pub mod error;
 pub mod export;

@@ -6907,21 +6907,21 @@ export function createInMemoryIpcClient(): InMemoryVhStore {
       return { sanitizedText: text, replacements };
     },
     checkForAppUpdate: async () => ({
-      currentVersion: "2.0.0",
-      latestVersion: "2.0.0",
+      currentVersion: "2.0.1",
+      latestVersion: "2.0.1",
       updateAvailable: false,
-      releaseName: "Voice Harness v2.0.0",
-      releaseUrl: "https://github.com/diononline-un/voice-harness/releases/tag/v2.0.0",
+      releaseName: "Voice Harness v2.0.1",
+      releaseUrl: "https://github.com/diononline-un/voice-harness/releases/tag/v2.0.1",
       releaseNotes:
-        "Virtual Voice Harness Output device, encrypted local-first multi-device sync, cross-platform desktop support (Linux, macOS, Windows), and 60m + 500-capture stress benchmark.",
+        "Native macOS/Windows audio and desktop backends (cpal 0.18, Win CredMgr, LoadLibraryW FFI, Named Pipe IPC), multi-OS CI matrix fix, Sync CRDT parity, and visual README overhaul.",
       publishedAt: new Date().toISOString(),
       installChannel: "app_image",
-      assetName: "VoiceHarness_2.0.0_amd64.AppImage",
+      assetName: "VoiceHarness_2.0.1_amd64.AppImage",
       assetDownloadUrl:
-        "https://github.com/diononline-un/voice-harness/releases/download/v2.0.0/VoiceHarness_2.0.0_amd64.AppImage",
+        "https://github.com/diononline-un/voice-harness/releases/download/v2.0.1/VoiceHarness_2.0.1_amd64.AppImage",
       assetSizeBytes: 58_400_000,
       linuxUpdateCommand:
-        "chmod +x ~/.config/voice-harness/updates/VoiceHarness_2.0.0_amd64.AppImage && ~/.config/voice-harness/updates/VoiceHarness_2.0.0_amd64.AppImage",
+        "chmod +x ~/.config/voice-harness/updates/VoiceHarness_2.0.1_amd64.AppImage && ~/.config/voice-harness/updates/VoiceHarness_2.0.1_amd64.AppImage",
       checkedAt: new Date().toISOString(),
     }),
     downloadAppUpdateAsset: async (info, onProgress) => {

@@ -272,10 +272,12 @@ pub fn probe_host_hardware() -> HardwareProfile {
     }
 }
 
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn parse_meminfo_kb(raw: &str) -> Option<u64> {
     raw.split_whitespace().next()?.parse::<u64>().ok()
 }
 
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn probe_drm_vulkan_gpu() -> (bool, Option<String>) {
     let drm_root = Path::new("/sys/class/drm");
     if !drm_root.is_dir() {

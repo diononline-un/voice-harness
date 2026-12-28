@@ -23,6 +23,9 @@ vh-core.workspace = true
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes"] }
+
 [features]
 # Embeds `../dist` into the standalone binary instead of loading `devUrl`.
 custom-protocol = ["tauri/custom-protocol"]

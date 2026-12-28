@@ -587,17 +587,26 @@ fn local_llm_sidecar_config_changed(old: &LocalLlmConfig, new: &LocalLlmConfig) 
 
 fn is_shared_library_filename(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    lower.ends_with(".so") || lower.contains(".so.") || lower.ends_with(".dylib")
+    lower.ends_with(".so")
+        || lower.contains(".so.")
+        || lower.ends_with(".dylib")
+        || lower.ends_with(".dll")
 }
 
-/// Copies `llama-server` and all sibling shared libraries (`*.so*` / `*.dylib`) from an
-/// extracted archive subdirectory into `runtime_dir` so dynamic linking succeeds cleanly.
+/// Copies `llama-server` (`llama-server.exe` on Windows) and all sibling shared libraries
+/// (`*.so*` / `*.dylib` / `*.dll`) from an extracted archive subdirectory into `runtime_dir`
+/// so dynamic linking succeeds cleanly.
 fn promote_extracted_llama_runtime_from_dir(src_dir: &Path, runtime_dir: &Path) -> bool {
-    let src_bin = src_dir.join("llama-server");
+    let bin_name = if cfg!(windows) {
+        "llama-server.exe"
+    } else {
+        "llama-server"
+    };
+    let src_bin = src_dir.join(bin_name);
     if !src_bin.is_file() {
         return false;
     }
-    let target_bin = runtime_dir.join("llama-server");
+    let target_bin = runtime_dir.join(bin_name);
     if src_bin != target_bin {
         let _ = fs::copy(&src_bin, &target_bin);
     }
@@ -2346,10 +2355,17 @@ impl VhService {
             phase: "downloading".into(),
         });
 
-        let target_bin = runtime_dir.join("llama-server");
+        let target_bin = runtime_dir.join(if cfg!(windows) {
+            "llama-server.exe"
+        } else {
+            "llama-server"
+        });
         let lower_name = asset_name.to_ascii_lowercase();
-        let is_archive = lower_name.ends_with(".tar.gz") || lower_name.ends_with(".tgz");
-        let staging_path = if is_archive {
+        let is_zip = lower_name.ends_with(".zip");
+        let is_archive = is_zip || lower_name.ends_with(".tar.gz") || lower_name.ends_with(".tgz");
+        let staging_path = if is_zip {
+            runtime_dir.join("llama-runtime.zip")
+        } else if is_archive {
             runtime_dir.join("llama-runtime.tar.gz")
         } else {
             runtime_dir.join("llama-server.part")
@@ -2446,18 +2462,38 @@ impl VhService {
         shutdown_managed_local_llm_sidecar();
 
         if is_archive {
-            let status = tokio::process::Command::new("tar")
-                .args([
-                    "-xzf",
-                    &staging_path.to_string_lossy(),
-                    "-C",
-                    &runtime_dir.to_string_lossy(),
-                ])
-                .status()
-                .await
-                .map_err(|e| {
-                    VhError::Provider(format!("Failed to extract llama-server archive: {e}"))
-                });
+            let status = if is_zip {
+                let zip_esc = staging_path.to_string_lossy().replace('\'', "''");
+                let dst_esc = runtime_dir.to_string_lossy().replace('\'', "''");
+                tokio::process::Command::new("powershell")
+                    .args([
+                        "-NoProfile",
+                        "-Command",
+                        &format!(
+                            "Expand-Archive -LiteralPath '{zip_esc}' -DestinationPath '{dst_esc}' -Force"
+                        ),
+                    ])
+                    .status()
+                    .await
+                    .map_err(|e| {
+                        VhError::Provider(format!(
+                            "Failed to extract llama-server zip archive: {e}"
+                        ))
+                    })
+            } else {
+                tokio::process::Command::new("tar")
+                    .args([
+                        "-xzf",
+                        &staging_path.to_string_lossy(),
+                        "-C",
+                        &runtime_dir.to_string_lossy(),
+                    ])
+                    .status()
+                    .await
+                    .map_err(|e| {
+                        VhError::Provider(format!("Failed to extract llama-server archive: {e}"))
+                    })
+            };
             let _ = tokio::fs::remove_file(&staging_path).await;
             match status {
                 Ok(st) if st.success() => {}
@@ -2471,9 +2507,11 @@ impl VhService {
                         bytes_per_sec: final_speed,
                         phase: "error".into(),
                     });
-                    return Err(VhError::Provider(
-                        "Failed to extract llama-server tar.gz archive".into(),
-                    ));
+                    return Err(VhError::Provider(if is_zip {
+                        "Failed to extract llama-server zip archive".into()
+                    } else {
+                        "Failed to extract llama-server tar.gz archive".into()
+                    }));
                 }
                 Err(err) => {
                     on_progress(LocalLlmDownloadProgress {

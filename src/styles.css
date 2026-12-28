@@ -6415,6 +6415,10 @@ textarea {
     padding-bottom: 64px;
   }
 
+  .vh-note-surface {
+    margin-bottom: 64px;
+  }
+
   .vh-note-meta-line,
   .vh-lens-bar,
   .vh-topbar {

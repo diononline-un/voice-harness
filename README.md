@@ -4,81 +4,154 @@
 
 Voice Harness turns live meetings, quick voice dictations, and imported audio into searchable project context, tracked commitments, and structured notes — running locally on your machine with zero meeting bots and zero cloud lock-in.
 
-> **Current release:** `v2.0.0` · **Stack:** Tauri v2 · Rust (`vh-core`) · PipeWire / CoreAudio / WASAPI · SQLite FTS5 · XChaCha20-Poly1305 Sync · `transcribe.cpp` · `llama.cpp` · React 18 / TypeScript
+> **Current release:** `v2.0.1` · **Platforms:** Linux (`.AppImage`, `.deb`, `.rpm`) · macOS Apple Silicon (`.dmg`, `.app.tar.gz`) · Windows x64 (`-setup.exe`, `.msi`) · **License:** MIT  
+> **Stack:** Tauri v2 · Rust (`vh-core`) · PipeWire / CoreAudio / WASAPI (`cpal 0.18`) · SQLite FTS5 · `XChaCha20-Poly1305` Sync · `transcribe.cpp` · `llama.cpp` · React 18 / TypeScript
+
+![Voice Harness — Problem to Local-First Solution](docs/assets/voice-harness-problem-solution.svg)
 
 ---
 
-## What Voice Harness Replaces
+## The Problem → How Voice Harness Solves It
 
-Knowledge workers and developers typically split spoken work across three disconnected tools:
+Knowledge workers, consultants, and developers usually split spoken work across three disconnected tools — and accept intrusive bots or cloud lock-in as the price:
 
-| Category | Cloud / Single-Purpose Tools Replaced | How Voice Harness Handles It Locally |
+| Everyday Friction | Tools Commonly Used | How Voice Harness Handles It Locally |
 |---|---|---|
-| **Meeting notetakers** | Granola, Krisp Work, Otter, Fireflies | Bot-free dual-track capture (`PipeWire`, `CoreAudio`, `WASAPI`), Virtual `Voice Harness Output` routing, Hybrid Notes merge, speaker diarization, and firewalled Private Notes |
-| **Voice dictation** | handy.computer, Wispr Flow, Superwhisper | Global triggers across Linux Wayland (`--toggle-dictate`, `SIGUSR2`), macOS, and Windows with clipboard-preserving paste safe for German + English (`äöüß`) |
-| **Scattered meeting pages** | Ad-hoc Notion / Obsidian docs | Auto-tagged, auto-sorted local archive with E2EE multi-device sync, editable `Persons ↔ Projects ↔ Commitments` hub, 1-click Notion export, and a 10-tool local MCP server |
+| **Meeting bots join NDA calls** | Granola, Krisp Work, Otter, Fireflies | Bot-free OS-native dual-track capture (`PipeWire` + opt-in Virtual `Voice Harness Output`, `CoreAudio Process Tap`, `WASAPI Loopback`) — zero bots enter the room |
+| **Disconnected voice dictation** | handy.computer, Wispr Flow, Superwhisper | Global dictation triggers on Linux Wayland (`--toggle-dictate`, `SIGUSR2`), macOS, and Windows (`\\.\pipe\voice-harness-ctl`) with clipboard-preserving Unicode paste (`äöüß`) |
+| **Context lost across meetings** | Ad-hoc Notion / Obsidian pages | Auto-tagged archive with editable `Persons ↔ Projects ↔ Commitments` hub, Pre-Call Briefs, E2EE multi-device CRDT sync, 1-click Notion export, and a 10-tool local MCP server |
+| **Internal remarks leak into recaps** | Single-buffer note editors | Isolated `capture_private_notes` table blocked across Polish prompts, Client Recaps, Rolling Briefs, Skills mining, all 10 MCP tools, and default sync |
+
+### How It Fits a Normal Workday
+1. **Before a call:** Open the Calendar split pane or Daily Scrub to read the auto-generated **Pre-Call Brief** (linked Project status, last decisions, open `I owe` / `They owe` commitments). Jot agenda bullets in `My Notes`.
+2. **During the call:** Start `Record Meeting` (or let the optional Always-On Call Listener prompt/auto-record with a 5-second cancel countdown). Track `Mic | Sys` live levels with 12-second silence alerts and 1-click **Pause / Resume** without splitting the capture. Keep sensitive thoughts in blurred **Private Notes**.
+3. **After the call:** Local `transcribe.cpp` transcribes and diarizes Track 0 (`Self`) vs. Track 1 (`Remote/Sys`), then **Auto-Wrap** runs Hybrid Notes merge (`My Notes` + verbatim transcript without overwriting what was actually said), extracts commitments with DE+EN deadlines, auto-tags the capture, and links matching Projects and People.
+4. **Next morning & in coding agents:** Review open commitments in **Daily Scrub**, copy a clean **Client Recap** or **Notion-Ready Markdown**, sync encrypted deltas to another laptop via Syncthing/Nextcloud/iCloud/OneDrive, or query the archive directly from Claude Desktop / Cursor over stdio MCP.
 
 ---
 
-## Capabilities Shipped Today (v2.0.0)
+## Bot-Free Audio Across Linux, macOS & Windows
 
-### Virtual Audio Output, Bot-Free Capture & Cross-Platform Triggers
-- **Opt-in Virtual `Voice Harness Output` (Linux PipeWire):** Creates a low-priority `Audio/Sink` routing call/browser audio to your real headphones with zero feedback-loop guards, unplug failover, clean exit teardown, and automatic Track 1 capture on `Record Meeting`.
-- **Cross-Platform Audio Backends:** Linux PipeWire `Mic + App` dual-track capture, macOS CoreAudio Process Tap (`macOS 14.2+`) with ScreenCaptureKit fallback (`13.0–14.1`), and Windows WASAPI Process Loopback (`Win10 2004+ / Win11`) with device loopback fallback.
-- **Encrypted Local-First Multi-Device Sync:** Sync across Syncthing, Nextcloud, iCloud Drive, OneDrive, or NAS folders using append-only `XChaCha20-Poly1305` event logs (`Argon2id` key stored solely in OS keyring), HLC + CRDT merge, `Local-Only` default firewall for `capture_private_notes`, and opt-in encrypted Opus blobs (`Text & Context Only` default).
-- **Live monitoring & ergonomics:** Real-time `Mic | Sys` RMS level meters, automatic 12-second silence alert, in-banner microphone switcher, 1-click **Pause / Resume** without splitting notes, retroactive calendar linking (`±25 min`), and a 6-second Undo toast on delete.
-- **Always-On Call Listener:** Optional background detection (`Off | Notify | Auto-Record` with 5-second cancellable countdown) combining duplex streams, camera activity, and calendar matching.
-- **Global Dictation, Clipboard-Preserve Paste & System Tray:** Instant control socket (`$XDG_RUNTIME_DIR/voice-harness.ctl.sock` / `$TMPDIR` / Named Pipe), `SIGUSR2` toggle on Unix, OS-native paste (`wtype`/`dotool`/`ydotool` on Wayland, `Cmd+V` on macOS, `Ctrl+V` on Windows), 3-state tray icon, Close-to-Tray, and login autostart.
-- **60-Minute & 500-Capture Stress Benchmark:** Verified repeatable pipeline harness (`docs/benchmarks/v20-stress-report.json`) — 60 min audio decode/VAD/diarization at `4337×` real-time, `0` dropped words, `0` canary leaks across 13 firewall surfaces, and FTS5 / MCP queries (`p95 < 12 ms` across 500 captures / 50,000 blocks).
+![Cross-Platform Dual-Track Audio Graph](docs/assets/voice-harness-audio-graph.svg)
 
-### 100% Local AI — with Optional Hybrid & Cloud Modes
-- **Three setup profiles:** Switch cleanly between **`100% Local`**, **`Hybrid`**, and **`Cloud API (Low-RAM)`** (BYOK / Zero-Retention enterprise endpoints).
-- **Local Speech-to-Text & Diarization (`transcribe.cpp`):** Hardware-tiered CPU and Vulkan GPU inference with curated Parakeet, Cohere, and Whisper GGUF models, Silero VAD chunking, bleed gating, and **Nemotron-3 Diarization** (8-speaker neural diarizer).
-- **Managed `llama-server` GGUF Sidecar:** 1-click runtime installer and curated Apache-2.0 DE+EN GGUF catalog (e.g., Qwen 3.5, Gemma 4, Muse Glimmer) with live CPU (`-ngl 0`) ↔ Vulkan GPU (`-ngl 99`) switching, resumable streaming downloads (`Range` + throttled progress bars), and 3-stage GBNF anti-hallucination reconciliation.
+All three operating systems share the same lock-free SPSC ring buffers, 48 kHz mono resampler (`downmix_and_resample_to_48k_mono`), 200 ms dual-track jitter watermark (`drain_capture_rings`), live RMS meters, and crash-safe page-flushed **48 kHz Ogg Opus** writer (`OpusTrackWriter`).
 
-### Hybrid Notes, Local CRM Hub & Daily Workflows
-- **Granola-style Hybrid Notes Merge:** Write scratchpad bullets in `My Notes` before, during, or after a call; Polish merges your agenda and live notes with the verbatim transcript without ever mutating the spoken source of truth.
-- **Auto-Tagging & Auto-Sort Pipeline:** Automatically classifies captures into workspace areas, extracts tags, runs single-pass Auto-Wrap (Polish + Commitments), and links related projects and people.
-- **Editable Local CRM & Project Hub:** Unified `Files | Projects | Persons | Topics` SQLite graph tracking inline-editable Person profiles, Project status & deterministic **Rolling Briefs**, and bidirectional **`I owe` / `They owe` / `Mutual`** commitments with DE+EN deadline parsing and deferral counters.
-- **Daily / Evening Scrub & Personal Review:** Morning brief with pre-call context strips, Morning Braindump & Evening *"Speak it down"* rituals with calendar push, and a strictly local self-coaching view (talk ratio, filler/hedging cues, zero-outcome call audit).
-- **Firewalled Private Notes & Client Recap:** Blurred-by-default Private Notes stored in an isolated table (`capture_private_notes`) so 1-click **Client Recap** drafts and exports never leak internal remarks.
-- **1-Click Notion-Ready Export & Calendar Connectors:** Direct Google Calendar (ICS / OAuth REST API), Outlook / Microsoft 365 (ICS / Graph API), and Notion Database export with connection testing, property mapping, and Markdown / JSON archive exports.
-
-### Self-Improving Local Skills, Memory & MCP Server
-- **Local Self-Improving Skill Engine (`SKILL.md`):** Deterministic, 0-LLM pattern mining over confirmed edits, recurring meeting formats, and recap structures — synced atomically to human-readable YAML-frontmatter `SKILL.md` files with approval gates, `👍/👎` feedback, 1-step rollback, and stale compaction.
-- **Harness Memory Cards:** Workspace vocabulary (`HarnessVocab`), 1-click non-destructive transcript self-healing, and linked GitHub / local repo context powering optional live **Voicey** context cards.
-- **10-Tool Local MCP Server (`voice-harness --mcp`):** Stdio JSON-RPC 2.0 server for Claude Desktop, Cursor, and local coding agents:
-  - `list_workspaces`, `list_captures`, `get_capture_transcript`, `search_archive`
-  - `generate_summary_and_action_items`, `list_upcoming_calendar`, `get_project_tracking`
-  - `get_project_brief`, `get_person_context`, `daily_digest`
+| OS | System / Call Audio Capture | Mic Capture | Local ASR / LLM Accel | IPC & Autostart | Keyring |
+|---|---|---|---|---|---|
+| **Linux** | PipeWire passive link tees + opt-in Virtual `Voice Harness Output` `Audio/Sink` (`priority.session=100`, `<10 ms` passthrough, auto-failover) | PipeWire `Audio/Source` (`preferredMicDeviceId`) | CPU + Vulkan | `0600` Unix socket (`$XDG_RUNTIME_DIR/voice-harness.ctl.sock`) + `SIGUSR2` · XDG `.desktop` | `libsecret-1` |
+| **macOS 14.2+** | CoreAudio Process Tap (`AudioHardwareCreateProcessTap` via `cpal 0.18`, zero Screen Recording prompt) | CoreAudio input (`cpal 0.18` + `system_profiler` fallback) | Apple Silicon Metal (`-ngl 99`) + CPU | `0600` Unix socket (`$TMPDIR/voice-harness.ctl.sock`) · `LaunchAgents` plist | macOS Keychain (`security -i`) |
+| **Windows 10/11** | WASAPI Loopback (`AUDCLNT_STREAMFLAGS_LOOPBACK` via `cpal 0.18`) + third-party virtual cable detection (VB-Cable, VoiceMeeter) | WASAPI `eCapture` (`cpal 0.18`) | Vulkan / CPU AVX2 | Named Pipe (`\\.\pipe\voice-harness-ctl`) · `HKCU\...\Run` | Credential Manager (`CredReadW`/`CredWriteW`) |
 
 ---
 
-## Installation & Updates (Linux)
+## Privacy Firewall & Zero-Cloud Encrypted Sync
+
+![Privacy Firewall & Encrypted Sync](docs/assets/voice-harness-privacy-sync.svg)
+
+Voice Harness is built for sensitive DACH/EU work (NDA client calls, consulting, engineering, legal, research):
+
+1. **Zero meeting bots:** Audio capture runs inside your desktop audio graph. Obtain participant consent before recording conversations (§ 201 StGB / GDPR).
+2. **Hard `capture_private_notes` firewall:** Private notes live in an isolated SQLite table and stay strictly excluded from LLM Polish prompts, Auto-Wrap, Client Recap generation, Rolling Project Briefs, Skill mining, all 10 MCP tools, and default encrypted sync.
+3. **Local PII Pseudonymizer:** Replaces detected personal identifiers (`[PERSON_N]`, `[EMAIL_N]`, `[IBAN_N]`, `[PHONE_N]`) locally before optional external LLM or MCP handoff.
+4. **Encrypted Multi-Device Sync (zero proprietary cloud):** Point any workspace at a Syncthing, Nextcloud, iCloud Drive, OneDrive, or NAS folder. `Argon2id` derives the 32-byte key stored strictly in OS keyring; append-only `ops-*.jsonl.enc` segments, checkpoints, snapshots, and opt-in `blobs/<sha256>.opus.enc` files use `XChaCha20-Poly1305` with fresh 24-byte CSPRNG nonces and AAD domain binding. CRDT convergence uses Hybrid Logical Clocks (`HLC`), LWW registers, immutable transcript bases, OR-Sets (with `OrSetRemove` for detached tags/links), `TombstoneEntity` deletes, plus `harness_vocab` and `harness_skills` sync.
+5. **Per-Area Retention Policies:** Automatically prune unpinned audio after `7d`–`365d` per area (`Meetings`, `Conversations`, `Recordings`, `Journal`) while keeping transcripts, Hybrid Notes, and Polish outputs searchable.
+
+```mermaid
+flowchart LR
+    subgraph OS["OS Audio & Triggers"]
+        A["Mic + Call Audio\n(PipeWire / CoreAudio / WASAPI)"]
+        T["Global Triggers\n(Unix Socket / SIGUSR2 / Named Pipe)"]
+    end
+
+    subgraph Core["vh-core (Local Rust Engine)"]
+        R["48 kHz SPSC Rings\n+ OpusTrackWriter"]
+        ASR["transcribe.cpp\n+ Silero VAD + Nemotron-3"]
+        LLM["llama-server Sidecar\n(CPU / Vulkan / Metal)"]
+        DB[("SQLite FTS5\nArchive + CRM Hub")]
+        FW["capture_private_notes\n(Isolated Table)"]
+        SYNC["E2EE CRDT Sync\n(Argon2id + XChaCha20)"]
+    end
+
+    subgraph Out["Outputs & Integrations"]
+        UI["Tauri v2 + React Workbench\n(Smoky / Light Glassy)"]
+        MCP["10-Tool Local MCP\n(Claude Desktop / Cursor)"]
+        EXP["Client Recap\n& Notion-Ready MD"]
+    end
+
+    A --> R --> ASR --> DB
+    T --> UI
+    DB --> LLM --> DB
+    DB --> UI
+    DB --> MCP
+    DB --> EXP
+    DB <--> SYNC
+    FW -. "Blocked by default" .-x LLM
+    FW -. "Blocked" .-x MCP
+    FW -. "Blocked" .-x EXP
+    FW -. "Local-Only default" .-x SYNC
+```
+
+---
+
+## Verified Scale & Latency (`v2.0` Stress Harness)
+
+Measured by the repeatable 5-stage stress harness ([podcast_stress_harness.rs](crates/vh-core/examples/podcast_stress_harness.rs), full report in [v20-stress-report.json](docs/benchmarks/v20-stress-report.json)) on a 60-minute synthetic DE+EN multi-speaker recording and a 500-capture / 50,000-block / 1,200-commitment archive (`allPassed: true`):
+
+| Stage | Metric | Result | Budget / Target |
+|---|---|---|---|
+| **1. Decode & Waveform** | 60 min audio decode + 3,601 peaks | `464.16 ms` | Pass |
+| **2. VAD & Diarization** | 600 turns, 200 aligned blocks | `4422.7×` real-time (`813.99 ms`) | `0` dropped words · `0` phantom turns |
+| **3. Auto-Tag & Skills** | Skill match latency (50 queries) | `p50 = 0.04 ms` · `p95 = 0.08 ms` | `< 5.0 ms` p95 |
+| **4. Polish & Firewall** | GBNF schema + private canary scan | `0 / 13` canary leaks | `0` leaks |
+| **5. Archive FTS5 Search** | 500 captures / 50,000 blocks | `p50 = 3.71 ms` · `p95 = 6.84 ms` | `< 15.0 ms` p95 |
+| **5. MCP `daily_digest`** | Cross-hub digest query | `p50 = 9.15 ms` · `p95 = 9.46 ms` | `< 15.0 ms` p95 |
+| **5. MCP `get_project_brief`** | Project brief + commitments | `p50 = 9.16 ms` · `p95 = 9.32 ms` | `< 15.0 ms` p95 |
+| **5. MCP `get_person_context`** | Person profile + history | `p50 = 8.75 ms` · `p95 = 9.11 ms` | `< 15.0 ms` p95 |
+| **Memory** | Peak RSS during 60m + 500-capture run | `341.7 MiB` | Local laptop friendly |
+
+---
+
+## Capabilities Shipped (`v2.0.1`)
+
+- **Virtual Output & Bot-Free Capture:** Opt-in Linux PipeWire `Voice Harness Output` `Audio/Sink`, cross-platform `cpal 0.18` live Mic + System Loopback capture on macOS 14.2+ and Windows 10/11, live `Mic | Sys` RMS meters, 12-second silence alert, Pause/Resume, Always-On Call Listener (`Off | Notify | Auto-Record`), retroactive calendar linking (`±25 min`), and 6-second Undo toast on delete.
+- **100% Local AI (+ Optional Hybrid & Cloud Modes):** Switch cleanly between **`100% Local`**, **`Hybrid`**, and **`Cloud API (Low-RAM)`** (BYOK / Zero-Retention). Includes `transcribe.cpp` native runtime installer (`.tar.gz` on Linux/macOS, `.zip` via PowerShell `Expand-Archive` on Windows, `dlopen` / `LoadLibraryW` FFI), Silero VAD, **Nemotron-3 Diarization**, and supervised `llama-server` GGUF sidecar with CPU ↔ Vulkan/Metal switching, HTTP `Range` resume, and 3-stage GBNF anti-hallucination reconciliation.
+- **Hybrid Notes, Local CRM Hub & Daily Rituals:** Granola-style `My Notes` merge preserving verbatim transcripts, auto-tagging and auto-sort, inline-editable `Persons`, `Projects`, deterministic **Rolling Briefs**, bidirectional **`I owe` / `They owe` / `Mutual`** commitments with DE+EN deadline parsing, Morning/Evening rituals, and local self-coaching review.
+- **Self-Improving Local Skills (`SKILL.md`) & Harness Memory:** Deterministic 0-LLM pattern mining synced atomically to YAML-frontmatter `SKILL.md` files with approval gates, `👍/👎` feedback, 1-step rollback, workspace vocabulary (`HarnessVocab`), non-destructive transcript self-healing, and linked repo context powering optional **Voicey** hints.
+- **Encrypted Multi-Device Sync:** Transport-agnostic folder sync (`Syncthing`, `Nextcloud`, `iCloud Drive`, `OneDrive`, NAS) with `Argon2id` + `XChaCha20-Poly1305`, HLC + CRDT convergence (including `OrSetRemove`, `TombstoneEntity`, `harness_vocab`, and `harness_skills`), `Local-Only` private notes default, and opt-in encrypted `.opus` blobs (`Text & Context Only` default).
+- **1-Click Exports, Calendar Connectors & 10-Tool MCP Server:** Google Calendar (ICS / OAuth REST API), Outlook / M365 (ICS / Graph API), Notion Database export + Notion-ready Markdown, and stdio JSON-RPC 2.0 MCP server (`voice-harness --mcp`):
+  `list_workspaces`, `list_captures`, `get_capture_transcript`, `search_archive`, `generate_summary_and_action_items`, `list_upcoming_calendar`, `get_project_tracking`, `get_project_brief`, `get_person_context`, `daily_digest`.
+
+---
+
+## Installation & Updates
 
 Download the latest release from [GitHub Releases](https://github.com/diononline-un/voice-harness/releases):
 
-- **AppImage (recommended for 1-click in-app auto-updates):**
+### Linux
+- **AppImage (recommended for 1-click in-app updates):**
   ```bash
   chmod +x Voice-Harness_*.AppImage
   ./Voice-Harness_*.AppImage
   ```
-- **Debian / Ubuntu (`.deb`):**
-  ```bash
-  sudo apt install ./voice-harness_*.deb
-  ```
-- **Fedora / openSUSE (`.rpm`):**
-  ```bash
-  sudo dnf install ./voice-harness-*.rpm
-  ```
+- **Debian / Ubuntu (`.deb`):** `sudo apt install ./voice-harness_*.deb`
+- **Fedora / openSUSE (`.rpm`):** `sudo dnf install ./voice-harness-*.rpm`
+
+### macOS (Apple Silicon, macOS 14.2+)
+- Download **`VoiceHarness_*_aarch64.dmg`** (or `.app.tar.gz` for updater installs), drag **Voice Harness** into `/Applications`, and grant **Microphone** + **System Audio Recording** permissions when prompted.
+- Note: CoreAudio Process Tap runs on macOS 14.2+ without requiring the full Screen Recording prompt.
+
+### Windows (x64, Windows 10 2004+ / Windows 11)
+- Download **`VoiceHarness_*_x64-setup.exe`** (NSIS installer, recommended for updates) or **`VoiceHarness_*_x64_en-US.msi`** (WiX).
+- First launch uses standard user-mode WASAPI audio sessions (no admin rights or kernel audio driver required).
 
 ### Built-In 1-Click Auto-Updater
-Voice Harness checks GitHub Releases quietly on startup and shows a subtle `Update vX.Y.Z` badge in the top dock when a newer build is available:
-- **AppImage:** Downloads with resumable progress, atomically swaps `$APPIMAGE`, clears stale mount environment variables, and relaunches automatically.
-- **`.deb` / `.rpm`:** Runs `pkexec apt install -y` or `pkexec dnf install -y` (with a copyable terminal fallback if cancelled) and relaunches cleanly.
+Voice Harness checks the unified multi-OS `latest.json` manifest quietly on startup and shows a subtle `Update vX.Y.Z` badge in the top dock when a newer release exists:
+- **Linux AppImage:** Resumable download, atomic `$APPIMAGE` swap clearing stale mount env vars, clean relaunch.
+- **Linux `.deb` / `.rpm`:** Runs `pkexec apt install -y` or `pkexec dnf install -y` with a copyable terminal fallback.
+- **macOS / Windows:** Resolves the matching `darwin-aarch64` (`.app.tar.gz` / `.dmg`) or `windows-x86_64` (`-setup.exe` / `.msi`) release asset channel directly.
 
-### Wayland Global Dictation Keybinds
-Bind your compositor directly to the control socket CLI — no `input` group privileges or background keylogger hooks required:
+### Global Dictation Keybinds & CLI Triggers
+Bind your desktop hotkey directly to the IPC control CLI — zero background keylogger hooks or `input`-group permissions required:
 
 - **Hyprland (`hyprland.conf`):**
   ```conf
@@ -92,10 +165,11 @@ Bind your compositor directly to the control socket CLI — no `input` group pri
   ```conf
   bindsym $mod+d exec voice-harness --toggle-dictate
   ```
-- **Zero-fork signal toggle:** `pkill -USR2 voice-harness` (always use `SIGUSR2`, never `SIGUSR1` — WebKitGTK's JavaScriptCore GC uses `SIGUSR1` internally).
+- **Zero-fork Linux/Unix signal toggle:** `pkill -USR2 voice-harness` (always use `SIGUSR2`, never `SIGUSR1` — WebKitGTK's JavaScriptCore GC uses `SIGUSR1` internally).
+- **Windows:** Invoke `voice-harness.exe --toggle-dictate` (forwards via Named Pipe `\\.\pipe\voice-harness-ctl`). Supported flags across all OSes: `--toggle-dictate`, `--toggle-recording`, `--cancel`, `--show`, `--start-hidden`.
 
 ### Connect to Claude Desktop / Coding Agents (MCP)
-Add the local stdio server in `Settings → Connectors` (1-click install) or manually in `claude_desktop_config.json`:
+Configure automatically in `Settings → Connectors` (1-click install) or manually in `claude_desktop_config.json`:
 
 ```json
 {
@@ -110,40 +184,20 @@ Add the local stdio server in `Settings → Connectors` (1-click install) or man
 
 ---
 
-## Privacy & GDPR Architecture
-
-Voice Harness is built for sensitive DACH/EU work (NDA client calls, consulting, engineering, legal, research):
-
-1. **Zero meeting bots:** All audio capture runs locally through your desktop audio graph. Remember to obtain participant consent before recording conversations (§ 201 StGB / GDPR).
-2. **Zero cloud lock-in:** Your database (SQLite + FTS5), Opus recordings, Polish outputs, and `SKILL.md` playbooks live in standard local directories under your user profile. No account signup required.
-3. **Hard `capture_private_notes` firewall:** Private notes are stored in a dedicated table and strictly excluded from LLM Polish prompts, Client Recap generation, Rolling Project Briefs, Skill mining, and all 10 MCP tools.
-4. **Local PII Pseudonymizer:** Replaces detected personal identifiers (`[PERSON_N]`, `[EMAIL_N]`, `[IBAN_N]`, `[PHONE_N]`) locally before optional external LLM or MCP handoff.
-5. **Per-Area Retention Policies:** Automatically prune unpinned audio files after `7d`–`365d` per area (`Meetings`, `Conversations`, `Recordings`, `Journal`) while keeping transcripts, Hybrid Notes, and Polish outputs searchable.
-
----
-
-## Cross-Platform & Multi-Device Roadmap (`v2.0`)
-
-`v1.9.0` completes the Linux/Wayland daily-driver foundation. The **`v2.0`** engineering blueprint is documented in **[docs/ROADMAP_V20_VISION.md](docs/ROADMAP_V20_VISION.md)** and covers:
-
-1. **Cross-Platform Desktop (`Linux + macOS + Windows`):** Native `AudioCaptureSource` adapters (CoreAudio Process Tap / ScreenCaptureKit on macOS, WASAPI Loopback on Windows), OS-native Tray / Autostart / Text Injection, and a multi-OS GitHub Actions release matrix (`.AppImage/.deb/.rpm`, `.dmg`, `.msi/.exe`).
-2. **Local-First Encrypted Multi-Device Sync:** Zero-cloud-lock-in sync over Syncthing, Nextcloud, or iCloud Drive using encrypted append-only JSONL logs + deterministic CRDT snapshots (text & commitments always synced; audio blobs opt-in).
-3. **Virtual `Voice Harness Output` Audio Device:** Dedicated virtual `Audio/Sink` with low-latency passthrough loopback to your real headphones/DAC so browser calls (Google Meet, Teams Web, Discord, Jitsi) route cleanly without per-tab stream hunting.
-4. **Showcase UI Benchmarking & Real-Audio Stress Harness:** Automated 1h+ multi-speaker podcast ingest verification and multi-viewport visual benchmarking against `DESIGN.md`.
-
----
-
 ## Architecture & Development
 
 ### Workspace Layout
-- `crates/vh-core` — Pure Rust core library (PipeWire capture, DSP/VAD, `transcribe.cpp` & Cloud STT backends, managed `llama-server` sidecar, SQLite/FTS5 archive, Hub/CRM/Commitments, Polish & Hybrid Notes, Skills Engine, Harness Memory, MCP stdio server, Auto-Updater, seam & integration tests).
-- `src-tauri` — Thin Tauri v2 desktop shell (IPC commands, 3-state system tray, Unix control socket, `SIGUSR2` handler, Wayland paste bridge, WebKitGTK DMA-BUF / VRR tuning).
+- `crates/vh-core` — Pure Rust core library (`pipewire_linux`, `pipewire_virtual_sink`, `coreaudio_macos`, `wasapi_windows`, `cpal_audio`, DSP/VAD, `transcribe.cpp` & Cloud STT backends, managed `llama-server` sidecar, SQLite/FTS5 archive, Hub/CRM/Commitments, Polish & Hybrid Notes, Skills Engine, Harness Memory, `sync.rs` E2EE CRDT sync, MCP stdio server, Auto-Updater, stress harness).
+- `src-tauri` — Thin Tauri v2 desktop shell (IPC commands, 3-state system tray, Unix control socket / Windows Named Pipe, `SIGUSR2` handler, OS-native paste bridge, WebKitGTK DMA-BUF / VRR tuning, platform icons `.png`/`.icns`/`.ico`).
 - `src` — React 18 + TypeScript + Vite workbench with Smoky/Light Glassy & solid themes plus live user CSS canvas (`~/.config/voice-harness/theme.css`).
 - `DESIGN.md` & `GLOSSARY.md` — Binding UI design constitution and domain vocabulary (`python3 check-design.py --root .`).
-- `docs/` — Product strategy (`PRODUCT_STRATEGY_V13.md`), competitive benchmark (`ROADMAP_V17_BENCHMARK.md`), v2.0 vision (`ROADMAP_V20_VISION.md`), and engineering loop log (`DESIGN_LOOP_LOG.md`).
+- `docs/assets/` — Version-controlled architecture & problem-solution SVG diagrams.
 
-### Prerequisites (Linux)
-Install Rust stable, Node.js 22+, `pnpm`, and system headers for Tauri v2 + PipeWire + Opus + `libsecret` (see `.github/workflows/release.yml` for the exact Ubuntu/Debian package list).
+### Architecture Decisions & Roadmap
+- [docs/ROADMAP_V20_VISION.md](docs/ROADMAP_V20_VISION.md) — v2.0 engineering blueprint and current shipped status matrix (plus remaining physical macOS/Windows hardware QA checklist).
+- [docs/adr/0001-tauri-linux-pipewire-cpu-first-e1.md](docs/adr/0001-tauri-linux-pipewire-cpu-first-e1.md) — Initial E1 architecture decision (Tauri v2, Linux/PipeWire-first, CPU/RAM-first).
+- [docs/adr/0002-v20-virtual-sink-e2ee-sync-cross-platform.md](docs/adr/0002-v20-virtual-sink-e2ee-sync-cross-platform.md) — v2.0 decision record (Virtual PipeWire sink, E2EE folder CRDT sync, `cpal 0.18` + Win32 native backends).
+- [docs/DESIGN_LOOP_LOG.md](docs/DESIGN_LOOP_LOG.md) — Chronological engineering & visual verification log (`v1.0` through `v2.0.1`).
 
 ### Verification Commands
 Run all four checks before committing or cutting a release:
@@ -156,12 +210,14 @@ pnpm build                         # Typecheck (tsc) & bundle frontend (Vite)
 python3 check-design.py --root .   # Enforce DESIGN.md contrast, token & UI rules
 ```
 
-For local desktop development:
+Local desktop development:
 
 ```bash
 pnpm dev                           # Frontend dev server on :1420
 cargo tauri dev                    # Full Tauri v2 desktop app
 ```
+
+*(Requires Rust 1.85+, Node.js 22+, `pnpm`, and OS audio/webview headers — see `.github/workflows/release.yml` for exact Linux, macOS, and Windows CI dependencies.)*
 
 ## License
 

@@ -82,7 +82,13 @@ jobs:
             libsecret-1-dev \
             patchelf \
             squashfs-tools \
-            rpm
+            rpm \
+            gstreamer1.0-plugins-base \
+            gstreamer1.0-plugins-good \
+            gstreamer1.0-plugins-bad \
+            gstreamer1.0-libav \
+            gstreamer1.0-alsa \
+            gstreamer1.0-pulseaudio
 
       - name: Install frontend dependencies & verify
         run: |
@@ -303,6 +309,7 @@ jobs:
           TAG: ${{ github.ref_name }}
           REPO: ${{ github.repository }}
         run: |
+          gh release view "$TAG" -R "$REPO" --json assets > release_assets.json
           python3 - <<'PY'
           import json, os, pathlib, datetime
 
@@ -310,6 +317,21 @@ jobs:
           version = tag.lstrip("vV")
           repo = os.environ["REPO"]
           base_url = f"https://github.com/{repo}/releases/download/{tag}"
+
+          release_data = json.loads(pathlib.Path("release_assets.json").read_text())
+          uploaded_assets = release_data.get("assets", [])
+
+          def find_uploaded_url(local_name, suffix):
+              normalized = local_name.replace(" ", ".")
+              for asset in uploaded_assets:
+                  name = asset.get("name", "")
+                  if name == local_name or name == normalized:
+                      return asset.get("url")
+              for asset in uploaded_assets:
+                  name = asset.get("name", "")
+                  if name.endswith(suffix) and not name.endswith(".sig"):
+                      return asset.get("url")
+              return f"{base_url}/{normalized}"
 
           def read_sig(pattern_root, suffixes):
               root = pathlib.Path(pattern_root)
@@ -321,7 +343,8 @@ jobs:
                           continue
                       sig_file = p.with_name(p.name + ".sig")
                       sig = sig_file.read_text().strip() if sig_file.exists() else ""
-                      return f"{base_url}/{p.name}", sig
+                      url = find_uploaded_url(p.name, suffix)
+                      return url, sig
               return None, ""
 
           platforms = {}

@@ -685,17 +685,30 @@ pub fn build_relaunch_spec(
     )
 }
 
-fn sanitize_appimage_env_list(raw: &str) -> Option<String> {
+fn sanitize_appimage_env_list_with_appdir(raw: &str, appdir: Option<&str>) -> Option<String> {
+    let clean_appdir = appdir
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.trim_end_matches('/'));
     let kept: Vec<&str> = raw
         .split(':')
         .map(str::trim)
-        .filter(|entry| !entry.is_empty() && !entry.starts_with("/tmp/.mount_"))
+        .filter(|entry| {
+            !entry.is_empty()
+                && !entry.starts_with("/tmp/.mount_")
+                && !clean_appdir.is_some_and(|dir| entry.starts_with(dir))
+        })
         .collect();
     if kept.is_empty() {
         None
     } else {
         Some(kept.join(":"))
     }
+}
+
+#[cfg(test)]
+fn sanitize_appimage_env_list(raw: &str) -> Option<String> {
+    sanitize_appimage_env_list_with_appdir(raw, None)
 }
 
 fn sanitize_version_for_filename(version: &str) -> String {
@@ -738,6 +751,7 @@ pub fn spawn_detached_relaunch(binary: &Path, args: &[String]) -> VhResult<()> {
         ));
     }
 
+    let current_appdir = std::env::var("APPDIR").ok();
     let mut cmd = std::process::Command::new(binary);
     cmd.args(args)
         .stdin(Stdio::null())
@@ -750,13 +764,35 @@ pub fn spawn_detached_relaunch(binary: &Path, args: &[String]) -> VhResult<()> {
         "ARGV0",
         "OWD",
         "APPIMAGE_EXTRACT_AND_RUN",
+        "GTK_DATA_PREFIX",
+        "GTK_EXE_PREFIX",
+        "GTK_PATH",
+        "GTK_IM_MODULE_FILE",
+        "GDK_PIXBUF_MODULE_FILE",
+        "GSETTINGS_SCHEMA_DIR",
+        "GIO_MODULE_DIR",
+        "GST_PLUGIN_SCANNER",
+        "GST_PLUGIN_SCANNER_1_0",
+        "GST_PTP_HELPER_1_0",
+        "GST_REGISTRY_REUSE_PLUGIN_SCANNER",
+        "GST_REGISTRY_1_0",
     ] {
         cmd.env_remove(key);
     }
 
-    for key in ["LD_LIBRARY_PATH", "GIO_EXTRA_MODULES"] {
+    for key in [
+        "LD_LIBRARY_PATH",
+        "GIO_EXTRA_MODULES",
+        "GI_TYPELIB_PATH",
+        "XDG_DATA_DIRS",
+        "QT_PLUGIN_PATH",
+        "GST_PLUGIN_SYSTEM_PATH",
+        "GST_PLUGIN_SYSTEM_PATH_1_0",
+        "GST_PLUGIN_PATH",
+        "GST_PLUGIN_PATH_1_0",
+    ] {
         if let Ok(val) = std::env::var(key) {
-            match sanitize_appimage_env_list(&val) {
+            match sanitize_appimage_env_list_with_appdir(&val, current_appdir.as_deref()) {
                 Some(cleaned) => {
                     cmd.env(key, cleaned);
                 }
@@ -2096,6 +2132,31 @@ mod tests {
         assert_eq!(
             sanitize_appimage_env_list("/usr/lib:/opt/custom/lib"),
             Some("/usr/lib:/opt/custom/lib".to_string())
+        );
+    }
+
+    #[test]
+    fn sanitize_appimage_env_list_with_appdir_strips_extracted_gtk_and_gstreamer_paths() {
+        assert_eq!(
+            sanitize_appimage_env_list_with_appdir(
+                "/tmp/appimage_extracted_abc/usr/lib/gstreamer-1.0:/tmp/.mount_Old/usr/lib:/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+                Some("/tmp/appimage_extracted_abc/")
+            ),
+            Some("/usr/lib/x86_64-linux-gnu/gstreamer-1.0".to_string())
+        );
+        assert_eq!(
+            sanitize_appimage_env_list_with_appdir(
+                "/tmp/appimage_extracted_abc/usr/share:/usr/share",
+                Some("/tmp/appimage_extracted_abc")
+            ),
+            Some("/usr/share".to_string())
+        );
+        assert_eq!(
+            sanitize_appimage_env_list_with_appdir(
+                "/tmp/appimage_extracted_abc/usr/lib/gstreamer-1.0:",
+                Some("/tmp/appimage_extracted_abc")
+            ),
+            None
         );
     }
 }

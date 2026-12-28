@@ -98,8 +98,60 @@ pub fn run_mcp() -> vh_core::VhResult<()> {
     vh_core::mcp::run_mcp_stdio(service)
 }
 
+fn install_crash_log_panic_hook() {
+    let xdg_cfg = env::var("XDG_CONFIG_HOME").ok();
+    let xdg_data = env::var("XDG_DATA_HOME").ok();
+    let home = env::var("HOME").or_else(|_| env::var("USERPROFILE")).ok();
+    let appdata = env::var("APPDATA").ok();
+    let localappdata = env::var("LOCALAPPDATA").ok();
+    let (_, config_dir) = resolve_platform_app_paths(
+        env::consts::OS,
+        xdg_cfg.as_deref(),
+        xdg_data.as_deref(),
+        home.as_deref(),
+        appdata.as_deref(),
+        localappdata.as_deref(),
+    );
+    let crash_log_path = config_dir.join("crash.log");
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let timestamp = chrono::Utc::now().to_rfc3339();
+        let thread = std::thread::current();
+        let thread_name = thread.name().unwrap_or("unnamed");
+        let location = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "unknown".to_string());
+        let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            (*s).to_string()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "non-string panic payload".to_string()
+        };
+        let backtrace = std::backtrace::Backtrace::force_capture();
+        let entry = format!(
+            "[{timestamp}] PANIC thread={thread_name} location={location}\nmessage={payload}\nbacktrace:\n{backtrace}\n---\n"
+        );
+        if let Some(parent) = crash_log_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&crash_log_path)
+        {
+            use std::io::Write;
+            let _ = file.write_all(entry.as_bytes());
+        }
+        default_hook(info);
+    }));
+}
+
 pub fn run() {
+    install_crash_log_panic_hook();
     webkit_renderer::apply_linux_wayland_webkit_safeguard();
+    webkit_renderer::apply_linux_gstreamer_appimage_safeguard();
 
     tauri::Builder::default()
         .setup(|app| {

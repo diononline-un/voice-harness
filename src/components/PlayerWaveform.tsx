@@ -135,6 +135,9 @@ export function PlayerWaveform({
     ) {
       return;
     }
+    if (!isPlaying && el.readyState === 0) {
+      return;
+    }
     const targetSec = Math.max(0, currentTimeMs / 1000);
     if (Math.abs(el.currentTime - targetSec) > 0.35) {
       try {
@@ -143,7 +146,7 @@ export function PlayerWaveform({
         // Ignore seek errors on unloaded jsdom media elements
       }
     }
-  }, [currentTimeMs, capture.mediaType, capture.mediaStorageKind]);
+  }, [currentTimeMs, isPlaying, capture.mediaType, capture.mediaStorageKind]);
 
   useEffect(() => {
     const el =
@@ -156,6 +159,14 @@ export function PlayerWaveform({
     }
     if (isPlaying) {
       try {
+        const targetSec = Math.max(0, currentTimeMs / 1000);
+        if (
+          currentTimeMs > 0 &&
+          el.readyState >= 1 &&
+          Math.abs(el.currentTime - targetSec) > 0.35
+        ) {
+          el.currentTime = targetSec;
+        }
         const playPromise = el.play?.();
         if (playPromise && typeof playPromise.catch === "function") {
           playPromise.catch(() => {
@@ -236,6 +247,20 @@ export function PlayerWaveform({
     onPlaybackTimeUpdate?.(nextMs);
   }
 
+  function handleMediaLoadedMetadata(
+    e: React.SyntheticEvent<HTMLMediaElement>
+  ): void {
+    const el = e.currentTarget;
+    const targetSec = Math.max(0, currentTimeMs / 1000);
+    if (currentTimeMs > 0 && Math.abs(el.currentTime - targetSec) > 0.35) {
+      try {
+        el.currentTime = targetSec;
+      } catch {
+        // Ignore seek errors on unloaded jsdom media elements
+      }
+    }
+  }
+
   function handleMediaEnded(): void {
     lastMediaReportedMsRef.current = null;
     onPlaybackEnded?.();
@@ -267,8 +292,9 @@ export function PlayerWaveform({
           className="capture-video-stage"
           aria-label="Capture video stream"
           src={mediaStreamUrl}
-          preload="metadata"
+          preload="none"
           playsInline
+          onLoadedMetadata={handleMediaLoadedMetadata}
           onTimeUpdate={handleMediaTimeUpdate}
           onEnded={handleMediaEnded}
           onError={handleMediaEnded}
@@ -279,7 +305,8 @@ export function PlayerWaveform({
           ref={audioRef}
           aria-label="Capture audio stream"
           src={mediaStreamUrl}
-          preload="metadata"
+          preload="none"
+          onLoadedMetadata={handleMediaLoadedMetadata}
           onTimeUpdate={handleMediaTimeUpdate}
           onEnded={handleMediaEnded}
           onError={handleMediaEnded}

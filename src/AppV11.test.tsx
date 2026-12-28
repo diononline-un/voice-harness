@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { createInMemoryIpcClient } from "./lib/ipc";
 
 afterEach(() => {
@@ -1559,5 +1560,45 @@ describe("Voice Harness v1.2 Minimal Glassy Experience", () => {
     expect(savedPrivate?.contentMd ?? "").toContain(
       "Confidential negotiation ceiling 42k"
     );
+  });
+
+  it("navigates from Home to Notes with lazy audio preload='none'", async () => {
+    const user = userEvent.setup();
+    const client = createInMemoryIpcClient();
+    render(<App client={client} initialView="home" />);
+
+    const notesBtn = await screen.findByRole("button", { name: "Notes" });
+    await user.click(notesBtn);
+
+    const audioEl = await screen.findByLabelText("Capture audio stream");
+    expect(audioEl.tagName).toBe("AUDIO");
+    expect(audioEl).toHaveAttribute("preload", "none");
+  });
+
+  it("catches uncaught render errors in ErrorBoundary and renders recovery UI", () => {
+    const consoleErr = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const BrokenChild = (): JSX.Element => {
+        throw new Error("Simulated notes crash");
+      };
+
+      render(
+        <ErrorBoundary scope="main">
+          <BrokenChild />
+        </ErrorBoundary>
+      );
+
+      const alert = screen.getByRole("alert");
+      expect(alert).toHaveTextContent(/Something went wrong in the main view/i);
+      expect(alert).toHaveTextContent(/Simulated notes crash/i);
+      expect(
+        screen.getByRole("button", { name: "Reload Workspace" })
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Copy Error Details" })
+      ).toBeInTheDocument();
+    } finally {
+      consoleErr.mockRestore();
+    }
   });
 });

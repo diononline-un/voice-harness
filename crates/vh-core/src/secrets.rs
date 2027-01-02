@@ -217,6 +217,19 @@ fn os_keyring_explicitly_disabled() -> bool {
     false
 }
 
+/// Rejects CR/LF, NUL, and other control characters before piping into `security -i`.
+fn validate_macos_keychain_input(input: &str, field: &str) -> VhResult<()> {
+    if input
+        .chars()
+        .any(|c| matches!(c, '\0' | '\r' | '\n') || c.is_control())
+    {
+        return Err(VhError::Validation(format!(
+            "Secret {field} contains invalid control character"
+        )));
+    }
+    Ok(())
+}
+
 /// macOS Keychain adapter invoking `/usr/bin/security -i` with stdin commands so secret values
 /// never appear in process arguments (`ps`).
 #[derive(Debug, Default, Clone, Copy)]
@@ -254,6 +267,8 @@ impl SecretStore for MacOsKeychainStore {
         if !self.is_available() {
             return Err(VhError::Provider("macOS Keychain unavailable".into()));
         }
+        validate_macos_keychain_input(key, "key")?;
+        validate_macos_keychain_input(value, "value")?;
         use std::io::Write;
         use std::process::Stdio;
         let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
@@ -561,5 +576,20 @@ impl VhService {
             .get_secret(&secret_key)?
             .map(|s| !s.trim().is_empty())
             .unwrap_or(false))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_macos_keychain_input;
+
+    #[test]
+    fn macos_keychain_rejects_control_chars_and_accepts_normal_secrets() {
+        assert!(validate_macos_keychain_input("vh.llm.openai.api_key", "key").is_ok());
+        assert!(validate_macos_keychain_input("sk-proj_123\"\\abc", "value").is_ok());
+        for bad in ["a\nb", "a\rb", "a\r\nb", "a\0b", "a\x1bb", "a\tb"] {
+            assert!(validate_macos_keychain_input(bad, "key").is_err());
+            assert!(validate_macos_keychain_input(bad, "value").is_err());
+        }
     }
 }

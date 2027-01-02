@@ -6,10 +6,13 @@
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Instant;
 use tokio::io::AsyncWriteExt;
+use uuid::Uuid;
 
 use crate::error::{VhError, VhResult};
 use crate::service::VhService;
@@ -85,6 +88,8 @@ pub struct AppUpdateInfo {
     pub asset_name: Option<String>,
     pub asset_download_url: Option<String>,
     pub asset_size_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_sha256: Option<String>,
     pub linux_update_command: String,
     pub checked_at: String,
 }
@@ -98,6 +103,8 @@ pub struct DownloadedUpdateBundle {
     pub install_channel: LinuxInstallChannel,
     pub next_step_message: String,
     pub applied_in_place: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -376,6 +383,87 @@ pub fn build_linux_update_command(
     }
 }
 
+fn normalize_sha256_hex(raw: &str) -> VhResult<String> {
+    let trimmed = raw.trim();
+    let hex = if trimmed
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("sha256:"))
+    {
+        &trimmed[7..]
+    } else {
+        trimmed
+    };
+    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(VhError::Provider(
+            "Invalid SHA-256 digest format for update asset".into(),
+        ));
+    }
+    Ok(hex.to_ascii_lowercase())
+}
+
+fn extract_asset_sha256(item: &serde_json::Value) -> VhResult<Option<String>> {
+    let Some(raw) = item.get("digest").and_then(|v| v.as_str()).map(str::trim) else {
+        return Ok(None);
+    };
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    if raw
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("sha256:"))
+    {
+        return normalize_sha256_hex(raw).map(Some);
+    }
+    Ok(None)
+}
+
+fn sha256_finalize_hex(hasher: Sha256) -> String {
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn open_regular_file_no_follow(path: &Path) -> VhResult<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = opts.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(VhError::Validation(format!(
+            "Update bundle path '{}' is not a regular file",
+            path.display()
+        )));
+    }
+    Ok(file)
+}
+
+fn verify_file_sha256_no_follow(path: &Path, expected_sha256: &str) -> VhResult<()> {
+    let expected = normalize_sha256_hex(expected_sha256)?;
+    let mut file = open_regular_file_no_follow(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0_u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let actual = sha256_finalize_hex(hasher);
+    if actual != expected {
+        return Err(VhError::Provider(format!(
+            "Update bundle SHA-256 checksum mismatch (expected {expected}, got {actual})"
+        )));
+    }
+    Ok(())
+}
+
 /// Parses a GitHub Releases API JSON payload (`/repos/{owner}/{repo}/releases/latest`)
 /// into a normalized [`AppUpdateInfo`] structure.
 pub fn parse_github_release_json(
@@ -429,29 +517,43 @@ pub fn parse_github_release_json(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
-    let assets: Vec<(String, String, u64)> = body
-        .get("assets")
-        .and_then(|v| v.as_array())
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| {
-                    let name = item.get("name")?.as_str()?.trim();
-                    let url = item.get("browser_download_url")?.as_str()?.trim();
-                    if name.is_empty() || url.is_empty() {
-                        return None;
-                    }
-                    let size = item.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
-                    Some((name.to_string(), url.to_string(), size))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut asset_digests: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    let assets: Vec<(String, String, u64)> =
+        if let Some(items) = body.get("assets").and_then(|v| v.as_array()) {
+            let mut parsed = Vec::new();
+            for item in items {
+                let Some(name) = item.get("name").and_then(|v| v.as_str()).map(str::trim) else {
+                    continue;
+                };
+                let Some(url) = item
+                    .get("browser_download_url")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                else {
+                    continue;
+                };
+                if name.is_empty() || url.is_empty() {
+                    continue;
+                }
+                let size = item.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
+                if let Some(sha) = extract_asset_sha256(item)? {
+                    asset_digests.insert(name.to_string(), sha);
+                }
+                parsed.push((name.to_string(), url.to_string(), size));
+            }
+            parsed
+        } else {
+            Vec::new()
+        };
 
     let selected = select_release_asset_for_channel(&assets, channel);
-    let (asset_name, asset_download_url, asset_size_bytes) = match selected {
-        Some((name, url, size)) => (Some(name), Some(url), Some(size)),
-        None => (None, None, None),
+    let (asset_name, asset_download_url, asset_size_bytes, asset_sha256) = match selected {
+        Some((name, url, size)) => {
+            let sha = asset_digests.remove(&name);
+            (Some(name), Some(url), Some(size), sha)
+        }
+        None => (None, None, None, None),
     };
 
     let linux_update_command = build_linux_update_command(channel, asset_name.as_deref(), None);
@@ -468,6 +570,7 @@ pub fn parse_github_release_json(
         asset_name,
         asset_download_url,
         asset_size_bytes,
+        asset_sha256,
         linux_update_command,
         checked_at: now.to_rfc3339(),
     })
@@ -954,6 +1057,7 @@ async fn finalize_downloaded_bundle(
                         info.latest_version
                     ),
                     applied_in_place: true,
+                    asset_sha256: info.asset_sha256.clone(),
                 };
             }
 
@@ -976,6 +1080,7 @@ async fn finalize_downloaded_bundle(
                     target_appimage.display()
                 ),
                 applied_in_place: false,
+                asset_sha256: info.asset_sha256.clone(),
             };
         }
     }
@@ -994,6 +1099,7 @@ async fn finalize_downloaded_bundle(
         install_channel: info.install_channel,
         next_step_message,
         applied_in_place: false,
+        asset_sha256: info.asset_sha256.clone(),
     }
 }
 
@@ -1106,16 +1212,117 @@ fn sanitize_version_for_filename(version: &str) -> String {
     }
 }
 
-async fn stage_package_for_privileged_install(src: &Path, dst: &Path) -> VhResult<()> {
-    if src != dst {
-        tokio::fs::copy(src, dst).await?;
+fn is_private_owned_dir(path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !meta.file_type().is_dir() || meta.file_type().is_symlink() {
+        return false;
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        tokio::fs::set_permissions(dst, std::fs::Permissions::from_mode(0o644)).await?;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        let euid = unsafe { libc::geteuid() };
+        if meta.uid() != euid || (meta.permissions().mode() & 0o077) != 0 {
+            return false;
+        }
     }
-    Ok(())
+    true
+}
+
+fn create_private_staging_dir() -> VhResult<PathBuf> {
+    let base = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute() && is_private_owned_dir(p))
+        .or_else(|| {
+            std::env::var_os("XDG_CACHE_HOME")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute() && p.is_dir())
+        })
+        .unwrap_or_else(std::env::temp_dir);
+
+    for _ in 0..4 {
+        let candidate = base.join(format!("voice-harness-stage-{}", Uuid::new_v4()));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        match builder.create(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Err(VhError::Provider(
+        "Failed to create exclusive update staging directory".into(),
+    ))
+}
+
+fn stage_package_sync(
+    src: &Path,
+    staging_file_name: &str,
+    expected_sha256: Option<&str>,
+) -> VhResult<(PathBuf, PathBuf)> {
+    let expected = expected_sha256.map(normalize_sha256_hex).transpose()?;
+    let staging_dir = create_private_staging_dir()?;
+    let dst = staging_dir.join(staging_file_name);
+
+    let copy_res = (|| -> VhResult<()> {
+        let mut src_file = open_regular_file_no_follow(src)?;
+        let mut dst_opts = std::fs::OpenOptions::new();
+        dst_opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            dst_opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        let mut dst_file = dst_opts.open(&dst)?;
+
+        let mut hasher = Sha256::new();
+        let mut buf = [0_u8; 64 * 1024];
+        loop {
+            let n = src_file.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+            dst_file.write_all(&buf[..n])?;
+        }
+        dst_file.sync_all()?;
+
+        if let Some(ref exp) = expected {
+            let actual = sha256_finalize_hex(hasher);
+            if &actual != exp {
+                return Err(VhError::Provider(format!(
+                    "Update bundle SHA-256 checksum mismatch (expected {exp}, got {actual})"
+                )));
+            }
+        }
+        Ok(())
+    })();
+
+    if let Err(err) = copy_res {
+        let _ = std::fs::remove_dir_all(&staging_dir);
+        return Err(err);
+    }
+
+    Ok((staging_dir, dst))
+}
+
+async fn stage_package_for_privileged_install(
+    src: &Path,
+    staging_file_name: &str,
+    expected_sha256: Option<&str>,
+) -> VhResult<(PathBuf, PathBuf)> {
+    let src = src.to_path_buf();
+    let file_name = staging_file_name.to_string();
+    let expected = expected_sha256.map(str::to_string);
+    tokio::task::spawn_blocking(move || stage_package_sync(&src, &file_name, expected.as_deref()))
+        .await
+        .map_err(|e| VhError::Concurrency(format!("Staging task failed: {e}")))?
 }
 
 /// Spawns `binary` as a detached process with null stdio and stale AppImage mount environment
@@ -1302,6 +1509,9 @@ async fn apply_downloaded_update_with_promotion(
         LinuxInstallChannel::AppImage => {
             let bundle_path = Path::new(&bundle.file_path);
             if asset_has_extension(&bundle.file_path, ".appimage") && bundle_path.is_file() {
+                if let Some(ref expected_sha) = bundle.asset_sha256 {
+                    verify_file_sha256_no_follow(bundle_path, expected_sha)?;
+                }
                 if let Some(target) = appimage_env
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
@@ -1398,26 +1608,31 @@ async fn apply_downloaded_update_with_promotion(
             };
 
             let safe_version = sanitize_version_for_filename(&bundle.version);
-            let staged_pkg_path =
-                PathBuf::from(format!("/tmp/voice-harness-update-{safe_version}.{ext}"));
-            let staged_path_str = staged_pkg_path.to_string_lossy().into_owned();
-            if let Err(err) =
-                stage_package_for_privileged_install(Path::new(&bundle.file_path), &staged_pkg_path)
-                    .await
+            let staged_file_name = format!("voice-harness-update-{safe_version}.{ext}");
+            let (staging_dir, staged_pkg_path) = match stage_package_for_privileged_install(
+                Path::new(&bundle.file_path),
+                &staged_file_name,
+                bundle.asset_sha256.as_deref(),
+            )
+            .await
             {
-                return Ok(ApplyUpdateOutcome {
-                    version: bundle.version.clone(),
-                    install_channel: bundle.install_channel,
-                    file_path: bundle.file_path.clone(),
-                    applied_in_place: false,
-                    will_relaunch: false,
-                    relaunch_binary: None,
-                    message: format!(
-                        "Could not stage package bundle for automatic installation ({err}). Run manually: {fallback_cmd}"
-                    ),
-                    fallback_command: Some(fallback_cmd),
-                });
-            }
+                Ok(paths) => paths,
+                Err(err) => {
+                    return Ok(ApplyUpdateOutcome {
+                        version: bundle.version.clone(),
+                        install_channel: bundle.install_channel,
+                        file_path: bundle.file_path.clone(),
+                        applied_in_place: false,
+                        will_relaunch: false,
+                        relaunch_binary: None,
+                        message: format!(
+                            "Could not stage package bundle for automatic installation ({err}). Run manually: {fallback_cmd}"
+                        ),
+                        fallback_command: Some(fallback_cmd),
+                    });
+                }
+            };
+            let staged_path_str = staged_pkg_path.to_string_lossy().into_owned();
 
             let args: Vec<&str> = match bundle.install_channel {
                 LinuxInstallChannel::Deb => vec![
@@ -1437,9 +1652,7 @@ async fn apply_downloaded_update_with_promotion(
                 .output()
                 .await;
 
-            if Path::new(&bundle.file_path) != staged_pkg_path.as_path() {
-                let _ = tokio::fs::remove_file(&staged_pkg_path).await;
-            }
+            let _ = tokio::fs::remove_dir_all(&staging_dir).await;
 
             match output {
                 Ok(out) if out.status.success() => {
@@ -1503,6 +1716,9 @@ async fn apply_downloaded_update_with_promotion(
         LinuxInstallChannel::ArchOrSource => {
             if asset_has_extension(&bundle.file_path, ".appimage") {
                 let bundle_path = Path::new(&bundle.file_path);
+                if let Some(ref expected_sha) = bundle.asset_sha256 {
+                    verify_file_sha256_no_follow(bundle_path, expected_sha)?;
+                }
                 if let Some(env) = promotion_env {
                     if let Ok(stable_path) =
                         promote_appimage_to_stable_install(bundle_path, env).await
@@ -1613,6 +1829,7 @@ impl VhService {
                 asset_name: None,
                 asset_download_url: None,
                 asset_size_bytes: None,
+                asset_sha256: None,
                 linux_update_command: build_linux_update_command(channel, None, None),
                 checked_at: now.to_rfc3339(),
             });
@@ -1711,8 +1928,26 @@ impl VhService {
             )));
         }
 
+        let expected_sha256 = info
+            .asset_sha256
+            .as_deref()
+            .map(normalize_sha256_hex)
+            .transpose()?;
+
         let total_bytes = resp.content_length().or(info.asset_size_bytes);
-        let mut file = tokio::fs::File::create(&part_path).await?;
+        let _ = tokio::fs::remove_file(&part_path).await;
+        let std_part_file = {
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+            }
+            opts.open(&part_path)?
+        };
+        let mut file = tokio::fs::File::from_std(std_part_file);
+        let mut hasher = Sha256::new();
         let mut bytes_downloaded: u64 = 0;
 
         let started_at = Instant::now();
@@ -1748,6 +1983,7 @@ impl VhService {
                         });
                         return Err(err.into());
                     }
+                    hasher.update(&chunk);
                     bytes_downloaded = bytes_downloaded.saturating_add(chunk.len() as u64);
                     if last_emit.elapsed() >= DOWNLOAD_PROGRESS_THROTTLE {
                         let (percent, bytes_per_sec) = compute_download_percent_and_speed(
@@ -1808,6 +2044,41 @@ impl VhService {
             return Err(VhError::Provider(
                 "Downloaded update bundle was empty (0 bytes)".into(),
             ));
+        }
+
+        if let Some(expected_size) = info.asset_size_bytes.filter(|&s| s > 0) {
+            if bytes_downloaded != expected_size {
+                let _ = tokio::fs::remove_file(&part_path).await;
+                on_progress(UpdateDownloadProgress {
+                    version: info.latest_version.clone(),
+                    bytes_downloaded,
+                    total_bytes: Some(expected_size),
+                    percent: 0.0,
+                    bytes_per_sec: 0,
+                    phase: "error".into(),
+                });
+                return Err(VhError::Provider(format!(
+                    "Downloaded update bundle size mismatch (expected {expected_size} bytes, got {bytes_downloaded})"
+                )));
+            }
+        }
+
+        if let Some(ref expected_sha) = expected_sha256 {
+            let actual_sha = sha256_finalize_hex(hasher);
+            if &actual_sha != expected_sha {
+                let _ = tokio::fs::remove_file(&part_path).await;
+                on_progress(UpdateDownloadProgress {
+                    version: info.latest_version.clone(),
+                    bytes_downloaded,
+                    total_bytes: Some(bytes_downloaded),
+                    percent: 0.0,
+                    bytes_per_sec: 0,
+                    phase: "error".into(),
+                });
+                return Err(VhError::Provider(format!(
+                    "Downloaded update bundle SHA-256 mismatch (expected {expected_sha}, got {actual_sha})"
+                )));
+            }
         }
 
         let (_, final_speed) = compute_download_percent_and_speed(
@@ -2251,6 +2522,7 @@ mod tests {
             asset_name: Some(asset_name.clone()),
             asset_download_url: Some(format!("{base_url}/{asset_name}")),
             asset_size_bytes: Some(payload.len() as u64),
+            asset_sha256: None,
             linux_update_command: build_linux_update_command(
                 LinuxInstallChannel::AppImage,
                 Some(&asset_name),
@@ -2365,6 +2637,7 @@ mod tests {
             asset_name: Some(asset_name.clone()),
             asset_download_url: Some(format!("{base_url}/{asset_name}")),
             asset_size_bytes: Some(total_len as u64),
+            asset_sha256: None,
             linux_update_command: build_linux_update_command(
                 LinuxInstallChannel::AppImage,
                 Some(&asset_name),
@@ -2422,6 +2695,7 @@ mod tests {
             install_channel: LinuxInstallChannel::AppImage,
             next_step_message: String::new(),
             applied_in_place: true,
+            asset_sha256: None,
         };
         assert_eq!(
             build_relaunch_spec(&appimage_in_place, Some("/opt/VoiceHarness.AppImage"), Some(cur_exe)),
@@ -2447,6 +2721,7 @@ mod tests {
                 install_channel: channel,
                 next_step_message: String::new(),
                 applied_in_place: true,
+                asset_sha256: None,
             };
             assert_eq!(
                 build_relaunch_spec_with_system_bin(&pkg_bundle, None, Some(cur_exe), &fake_sys_bin),
@@ -2466,6 +2741,7 @@ mod tests {
             install_channel: LinuxInstallChannel::ArchOrSource,
             next_step_message: String::new(),
             applied_in_place: false,
+            asset_sha256: None,
         };
         assert_eq!(
             build_relaunch_spec(&arch_appimage, None, Some(cur_exe)),
@@ -2491,6 +2767,7 @@ mod tests {
             install_channel: LinuxInstallChannel::Deb,
             next_step_message: String::new(),
             applied_in_place: false,
+            asset_sha256: None,
         };
 
         let deb_fallback = apply_downloaded_update_with_env(
@@ -2541,6 +2818,7 @@ mod tests {
             install_channel: LinuxInstallChannel::ArchOrSource,
             next_step_message: String::new(),
             applied_in_place: false,
+            asset_sha256: None,
         };
         let arch_outcome = apply_downloaded_update_with_env(
             &arch_bundle,
@@ -2733,6 +3011,7 @@ mod tests {
             install_channel: LinuxInstallChannel::ArchOrSource,
             next_step_message: String::new(),
             applied_in_place: false,
+            asset_sha256: None,
         };
 
         let outcome = apply_downloaded_update_with_promotion(
@@ -2858,6 +3137,72 @@ mod tests {
         assert_eq!(
             std::fs::read_link(local_bin.join("voice-harness")).unwrap(),
             expected_stable
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stage_package_uses_private_0700_dir_rejects_symlinks_and_enforces_sha256() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let pkg = dir.path().join("voice-harness.deb");
+        let bytes = b"fake-deb-payload";
+        std::fs::write(&pkg, bytes).unwrap();
+        let valid_sha = sha256_finalize_hex(Sha256::new_with_prefix(bytes));
+
+        let (stage_dir, staged_pkg) =
+            stage_package_sync(&pkg, "voice-harness-update-2.1.5.deb", Some(&valid_sha))
+                .expect("valid package staging should succeed");
+        assert_eq!(
+            std::fs::metadata(&stage_dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::metadata(&staged_pkg).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(std::fs::read(&staged_pkg).unwrap(), bytes);
+        let _ = std::fs::remove_dir_all(&stage_dir);
+
+        let wrong_sha = "0".repeat(64);
+        assert!(stage_package_sync(&pkg, "bad.deb", Some(&wrong_sha)).is_err());
+        assert!(stage_package_sync(&pkg, "bad.deb", Some("sha256:not-hex")).is_err());
+
+        let link = dir.path().join("link.deb");
+        std::os::unix::fs::symlink(&pkg, &link).unwrap();
+        assert!(stage_package_sync(&link, "link.deb", None).is_err());
+    }
+
+    #[test]
+    fn parse_github_release_extracts_and_validates_sha256_digest() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 26, 23, 0, 0).unwrap();
+        let digest_hex = "a".repeat(64);
+        let payload = serde_json::json!({
+            "tag_name": "v2.2.0",
+            "assets": [{
+                "name": "voice-harness_2.2.0_amd64.deb",
+                "browser_download_url": "https://example.test/vh.deb",
+                "size": 123,
+                "digest": format!("sha256:{digest_hex}")
+            }]
+        });
+        let info = parse_github_release_json(&payload, "2.1.5", LinuxInstallChannel::Deb, now)
+            .expect("valid digest should parse");
+        assert_eq!(info.asset_sha256.as_deref(), Some(digest_hex.as_str()));
+
+        let bad_payload = serde_json::json!({
+            "tag_name": "v2.2.0",
+            "assets": [{
+                "name": "voice-harness_2.2.0_amd64.deb",
+                "browser_download_url": "https://example.test/vh.deb",
+                "size": 123,
+                "digest": "sha256:short"
+            }]
+        });
+        assert!(
+            parse_github_release_json(&bad_payload, "2.1.5", LinuxInstallChannel::Deb, now)
+                .is_err()
         );
     }
 }

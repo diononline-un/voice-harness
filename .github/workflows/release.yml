@@ -7,12 +7,14 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   prepare-release:
     name: Create Draft GitHub Release
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Ensure draft release exists before parallel platform uploads
         env:
@@ -42,23 +44,27 @@ jobs:
     name: Build Linux Release (.AppImage, .deb, .rpm)
     needs: [prepare-release]
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 12
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: pnpm
 
       - name: Setup Rust stable
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       - name: Install Linux Tauri & Audio dependencies
         run: |
@@ -102,6 +108,9 @@ jobs:
 
       - name: Configure optional signing secrets
         shell: bash
+        env:
+          SECRET_TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           export_if_set() {
             local key="$1"
@@ -114,11 +123,11 @@ jobs:
               } >> "$GITHUB_ENV"
             fi
           }
-          export_if_set TAURI_SIGNING_PRIVATE_KEY "${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}"
-          export_if_set TAURI_SIGNING_PRIVATE_KEY_PASSWORD "${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}"
+          export_if_set TAURI_SIGNING_PRIVATE_KEY "$SECRET_TAURI_SIGNING_PRIVATE_KEY"
+          export_if_set TAURI_SIGNING_PRIVATE_KEY_PASSWORD "$SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD"
 
       - name: Build Tauri v2 Linux bundles & upload release assets
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NO_STRIP: true
@@ -131,7 +140,7 @@ jobs:
           args: "--features custom-protocol"
 
       - name: Upload Linux updater manifest fragment
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: updater-linux
@@ -144,23 +153,27 @@ jobs:
     name: Build macOS Release (aarch64 .dmg, .app.tar.gz)
     needs: [prepare-release]
     runs-on: macos-15
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 12
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: pnpm
 
       - name: Setup Rust stable (aarch64-apple-darwin)
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: aarch64-apple-darwin
 
@@ -177,6 +190,15 @@ jobs:
 
       - name: Configure optional signing secrets
         shell: bash
+        env:
+          SECRET_TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          SECRET_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          SECRET_APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          SECRET_APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          SECRET_APPLE_ID: ${{ secrets.APPLE_ID }}
+          SECRET_APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          SECRET_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           export_if_set() {
             local key="$1"
@@ -189,17 +211,17 @@ jobs:
               } >> "$GITHUB_ENV"
             fi
           }
-          export_if_set TAURI_SIGNING_PRIVATE_KEY "${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}"
-          export_if_set TAURI_SIGNING_PRIVATE_KEY_PASSWORD "${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}"
-          export_if_set APPLE_CERTIFICATE "${{ secrets.APPLE_CERTIFICATE }}"
-          export_if_set APPLE_CERTIFICATE_PASSWORD "${{ secrets.APPLE_CERTIFICATE_PASSWORD }}"
-          export_if_set APPLE_SIGNING_IDENTITY "${{ secrets.APPLE_SIGNING_IDENTITY }}"
-          export_if_set APPLE_ID "${{ secrets.APPLE_ID }}"
-          export_if_set APPLE_PASSWORD "${{ secrets.APPLE_PASSWORD }}"
-          export_if_set APPLE_TEAM_ID "${{ secrets.APPLE_TEAM_ID }}"
+          export_if_set TAURI_SIGNING_PRIVATE_KEY "$SECRET_TAURI_SIGNING_PRIVATE_KEY"
+          export_if_set TAURI_SIGNING_PRIVATE_KEY_PASSWORD "$SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD"
+          export_if_set APPLE_CERTIFICATE "$SECRET_APPLE_CERTIFICATE"
+          export_if_set APPLE_CERTIFICATE_PASSWORD "$SECRET_APPLE_CERTIFICATE_PASSWORD"
+          export_if_set APPLE_SIGNING_IDENTITY "$SECRET_APPLE_SIGNING_IDENTITY"
+          export_if_set APPLE_ID "$SECRET_APPLE_ID"
+          export_if_set APPLE_PASSWORD "$SECRET_APPLE_PASSWORD"
+          export_if_set APPLE_TEAM_ID "$SECRET_APPLE_TEAM_ID"
 
       - name: Build Tauri v2 macOS bundles (.dmg, .app.tar.gz)
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
@@ -210,7 +232,7 @@ jobs:
           args: "--target aarch64-apple-darwin --features custom-protocol"
 
       - name: Upload macOS updater manifest fragment
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: updater-macos
@@ -225,23 +247,27 @@ jobs:
     name: Build Windows Release (x64 .msi, -setup.exe)
     needs: [prepare-release]
     runs-on: windows-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 12
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: pnpm
 
       - name: Setup Rust stable (x86_64-pc-windows-msvc)
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: x86_64-pc-windows-msvc
 
@@ -255,6 +281,9 @@ jobs:
 
       - name: Configure optional signing secrets
         shell: bash
+        env:
+          SECRET_TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           export_if_set() {
             local key="$1"
@@ -267,11 +296,11 @@ jobs:
               } >> "$GITHUB_ENV"
             fi
           }
-          export_if_set TAURI_SIGNING_PRIVATE_KEY "${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}"
-          export_if_set TAURI_SIGNING_PRIVATE_KEY_PASSWORD "${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}"
+          export_if_set TAURI_SIGNING_PRIVATE_KEY "$SECRET_TAURI_SIGNING_PRIVATE_KEY"
+          export_if_set TAURI_SIGNING_PRIVATE_KEY_PASSWORD "$SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD"
 
       - name: Build Tauri v2 Windows bundles (.msi, -setup.exe)
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
@@ -282,7 +311,7 @@ jobs:
           args: "--target x86_64-pc-windows-msvc --features custom-protocol"
 
       - name: Upload Windows updater manifest fragment
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: updater-windows
@@ -297,9 +326,11 @@ jobs:
     name: Publish Unified Multi-OS Updater Manifest (latest.json)
     runs-on: ubuntu-latest
     needs: [publish-linux, publish-macos, publish-windows]
+    permissions:
+      contents: write
     steps:
       - name: Download platform updater artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: artifacts
 
@@ -365,5 +396,5 @@ jobs:
           }
           pathlib.Path("latest.json").write_text(json.dumps(manifest, indent=2) + "\n")
           PY
-          gh release upload "${{ github.ref_name }}" latest.json --clobber -R "${{ github.repository }}"
-          gh release edit "${{ github.ref_name }}" --draft=false -R "${{ github.repository }}"
+          gh release upload "$TAG" latest.json --clobber -R "$REPO"
+          gh release edit "$TAG" --draft=false -R "$REPO"
